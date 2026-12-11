@@ -1,10 +1,7 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
-import type { ObjectStore } from "@permitzip/bim-object-store";
+import { scopedObjectStore, type ObjectStore } from "@permitzip/bim-object-store";
 import { diskObjectStore } from "@permitzip/bim-object-store/disk";
 import type { LinkedModelStoreys } from "@permitzip/bim-editor/contracts/building-model/linked-levels-contract";
-import { localFirmClasses, localSheetImages, localSheetPdfStore, localSheetTitle } from "../views/local";
+import { localFileLink, localFirmClasses, localSheetTitle, storeSheetImages, storeSheetPdfStore, type StoredFileLink } from "../views/local";
 import { memoryBlockSnapshotStore, type BlockSnapshotStore } from "./block-snapshots";
 import {
   NO_LINKED_BACKGROUNDS,
@@ -22,39 +19,8 @@ import {
 
 export { memoryDrawingSetFiles } from "./memory";
 
-/** A local file link does not expire; the tools still say how long it lasts, so a day is what they report. */
-const LOCAL_LINK_SECONDS = 24 * 60 * 60;
-
-/** Within `root`, or null when `relative` would leave it. */
-function inside(root: string, relative: string): string | null {
-  const base = path.resolve(root);
-  const full = path.resolve(base, relative);
-  return full.startsWith(base + path.sep) ? full : null;
-}
-
-function within(root: string, relative: string): string {
-  const full = inside(root, relative);
-  if (!full) throw new Error(`"${relative}" is outside the output folder.`);
-  return full;
-}
-
-const isExisting = (err: unknown) => typeof err === "object" && err !== null && "code" in err && err.code === "EEXIST";
-
-/** Write once under `root`: true when the file was already there (a retry). */
-async function writeOnce(root: string, relative: string, bytes: Uint8Array): Promise<{ full: string; existed: boolean }> {
-  const full = within(root, relative);
-  await mkdir(path.dirname(full), { recursive: true });
-  try {
-    await writeFile(full, bytes, { flag: "wx" });
-    return { full, existed: false };
-  } catch (err) {
-    if (isExisting(err)) return { full, existed: true };
-    throw err;
-  }
-}
-
 /** Where a stored set file is downloaded from, and for how long the link works. */
-export type DrawingSetLink = (key: string) => { readonly downloadUrl: string; readonly expiresInSeconds: number };
+export type DrawingSetLink = StoredFileLink;
 
 const NOT_FILED = "This server keeps issued sets in its output folder; there is no project Workspace to file them in. The download link still works.";
 
@@ -84,16 +50,21 @@ export function storeDrawingSetFiles(store: ObjectStore, link: DrawingSetLink): 
 
 /** Printed and issued sets as files under `dir` (the tools' own project/model paths below it), linked as file URLs. */
 export function localDrawingSetFiles(dir: string): DrawingSetFilesFor {
-  const files = storeDrawingSetFiles(diskObjectStore(dir), (key) => ({ downloadUrl: pathToFileURL(within(dir, key)).href, expiresInSeconds: LOCAL_LINK_SECONDS }));
+  const files = storeDrawingSetFiles(diskObjectStore(dir), localFileLink(dir));
   return () => files;
+}
+
+/** Write-once project files kept in an object store; `existed` when the path was already stored (a retry). */
+export function storeProjectFile(store: ObjectStore, link: StoredFileLink): StoreProjectFile {
+  return async (_extra, _projectId, key, bytes, contentType) => {
+    const { existed } = await store.put(key, bytes, { contentType, ifAbsent: true });
+    return { existed, ...link(key) };
+  };
 }
 
 /** Write-once project files under `dir`, linked as file URLs. */
 export function localStoreProjectFile(dir: string): StoreProjectFile {
-  return async (_extra, _projectId, relative, bytes) => {
-    const { full, existed } = await writeOnce(dir, relative, bytes);
-    return { existed, downloadUrl: pathToFileURL(full).href, expiresInSeconds: LOCAL_LINK_SECONDS };
-  };
+  return storeProjectFile(diskObjectStore(dir), localFileLink(dir));
 }
 
 /** No linked-model backgrounds: drawings show only this model's work. */
@@ -115,13 +86,18 @@ export function localLinkedStoreys(models: readonly LinkedModelStoreys[] = []): 
   return async () => models;
 }
 
-/** The drawing-set host for a local server: sets on disk under `dir`, no backgrounds, no Verify codes, no notices. */
-export function localDrawingSetToolsHost(dir: string, overrides: Partial<DrawingSetToolsHost> = {}): DrawingSetToolsHost {
+/**
+ * The drawing-set host for a server with one store: sets under `sets/` and
+ * pictures under `images/`, no backgrounds, no Verify codes, no notices.
+ * `link` is given each set file's key under `sets/`.
+ */
+export function storeDrawingSetToolsHost(store: ObjectStore, link: StoredFileLink, overrides: Partial<DrawingSetToolsHost> = {}): DrawingSetToolsHost {
+  const files = storeDrawingSetFiles(scopedObjectStore(store, "sets"), link);
   return {
-    setFiles: localDrawingSetFiles(path.join(dir, "sets")),
+    setFiles: () => files,
     sheetTitle: localSheetTitle(),
     backgrounds: noLinkedBackgrounds,
-    sheetImages: localSheetImages(path.join(dir, "images")),
+    sheetImages: storeSheetImages(scopedObjectStore(store, "images")),
     blockSnapshots: localBlockSnapshots(),
     issueCheck: noIssueApprovalChecks,
     questionNotices: noQuestionNotices,
@@ -129,14 +105,24 @@ export function localDrawingSetToolsHost(dir: string, overrides: Partial<Drawing
   };
 }
 
-/** The pictures and view-PDF host for a local server: PDFs and kept pictures on disk under `dir`. */
-export function localRenderToolsHost(dir: string, overrides: Partial<RenderToolsHost> = {}): RenderToolsHost {
+/** The drawing-set host for a local server: sets on disk under `dir`, linked as file URLs. */
+export function localDrawingSetToolsHost(dir: string, overrides: Partial<DrawingSetToolsHost> = {}): DrawingSetToolsHost {
+  return storeDrawingSetToolsHost(diskObjectStore(dir), (key) => localFileLink(dir)(`sets/${key}`), overrides);
+}
+
+/** The pictures and view-PDF host for a server with one store: printed PDFs under `printed/`, kept pictures under `files/`. */
+export function storeRenderToolsHost(store: ObjectStore, link: StoredFileLink, overrides: Partial<RenderToolsHost> = {}): RenderToolsHost {
   return {
-    storeSheetPdf: localSheetPdfStore(path.join(dir, "printed")),
-    storeProjectFile: localStoreProjectFile(path.join(dir, "files")),
+    storeSheetPdf: storeSheetPdfStore(scopedObjectStore(store, "printed"), (key) => link(`printed/${key}`)),
+    storeProjectFile: storeProjectFile(scopedObjectStore(store, "files"), (key) => link(`files/${key}`)),
     backgrounds: noLinkedBackgrounds,
     sheetTitle: localSheetTitle(),
     firmClasses: localFirmClasses(),
     ...overrides,
   };
+}
+
+/** The pictures and view-PDF host for a local server: PDFs and kept pictures on disk under `dir`, linked as file URLs. */
+export function localRenderToolsHost(dir: string, overrides: Partial<RenderToolsHost> = {}): RenderToolsHost {
+  return storeRenderToolsHost(diskObjectStore(dir), localFileLink(dir), overrides);
 }

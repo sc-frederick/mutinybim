@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { drawings } from '@permitzip/bim-mcp-packs';
+import type { ObjectStore } from '@permitzip/bim-object-store';
 import { NOTE_FONTS_DIR } from '@permitzip/bim-sheets';
 import { AgentSession } from '@permitzip/bim-sync';
 import { z } from 'zod';
@@ -52,19 +53,14 @@ function fileType(projectId: string, file: string): string | null {
   return /^issues\/[a-f0-9-]{36}\/manifest\.json$/.test(rest) ? 'application/json' : null;
 }
 
-export function localDrawingSets(dir: string, projectId: string, servesModel: (id: string) => Promise<boolean>) {
-  const host = drawings.localDrawingSetToolsHost(dir);
-  const local = host.setFiles({}, projectId);
+/** How long the tools say a link lasts; this server's links work while it runs. */
+const LINK_SECONDS = 24 * 60 * 60;
+
+/** Drawing sets kept in `store` (sets under `sets/`, pictures under `images/`), downloaded through this server's own route. */
+export function localDrawingSets(store: ObjectStore, projectId: string, servesModel: (id: string) => Promise<boolean>) {
   const urlOf = (file: string) => `${ROUTE}file?path=${encodeURIComponent(file)}`;
-  const files: drawings.DrawingSetFiles = {
-    ...local,
-    async put(file, bytes, type) {
-      return { ...(await local.put(file, bytes, type)), downloadUrl: urlOf(file) };
-    },
-    async link(file) {
-      return { ...(await local.link(file)), downloadUrl: urlOf(file) };
-    },
-  };
+  const host = drawings.storeDrawingSetToolsHost(store, (file) => ({ downloadUrl: urlOf(file), expiresInSeconds: LINK_SECONDS }));
+  const files = host.setFiles({}, projectId);
   // Model revisions restart with the in-memory model, but the history on disk doesn't.
   const bootId = randomUUID();
 
@@ -78,7 +74,7 @@ export function localDrawingSets(dir: string, projectId: string, servesModel: (i
     if (action === 'file' && req.method === 'GET') {
       const file = url.searchParams.get('path') ?? '';
       const type = fileType(projectId, file);
-      const bytes = type && await local.read(file);
+      const bytes = type && await files.read(file);
       if (!type || !bytes) return send(res, 404, { error: 'This drawing set file was not found.' });
       res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }).end(bytes);
       return true;

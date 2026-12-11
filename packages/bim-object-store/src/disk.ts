@@ -47,16 +47,18 @@ async function placeOnce(partial: string, target: string): Promise<boolean> {
   }
 }
 
+/** Where `key` is, or would be, kept by `diskObjectStore(root)` (for a local server's file:// links). Throws for a key no store accepts. */
+export function diskPathOf(root: string, key: string): string {
+  assertObjectKey(key);
+  const segments = key.split("/");
+  if (segments[0] === PARTIAL) throw new Error(`"${key}" can't be a stored file's name: "${PARTIAL}" is kept for writes in progress.`);
+  return path.join(path.resolve(root), ...segments);
+}
+
 /** An object store on the folder `root` (made when first written to). */
 export function diskObjectStore(root: string): ObjectStore {
   const base = path.resolve(root);
-
-  function fileOf(key: string): string {
-    assertObjectKey(key);
-    const segments = key.split("/");
-    if (segments[0] === PARTIAL) throw new Error(`"${key}" can't be a stored file's name: "${PARTIAL}" is kept for writes in progress.`);
-    return path.join(base, ...segments);
-  }
+  const fileOf = (key: string) => diskPathOf(base, key);
 
   function folderOf(folder: string): string {
     return folderPrefix(folder) === "" ? base : fileOf(folder);
