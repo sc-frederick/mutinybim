@@ -27,6 +27,17 @@
  *   MUTINYBIM_WEB_MAIL_URL        SMTP server, e.g. smtps://user:password@smtp.example.com:465 or smtp://…:587 (STARTTLS
  *                                 is required unless the server is this computer); a secret, so set it as one
  *   MUTINYBIM_WEB_MAIL_FROM       sender, e.g. "MutinyBIM <no-reply@app.example.com>"; required when mail is on
+ *   MUTINYBIM_WEB_STORAGE         where stored files (printed and issued sets, exports) are kept: "disk" (default;
+ *                                 under MUTINYBIM_WEB_DATA/assistant-files) or "s3" (any S3-compatible bucket,
+ *                                 under assistant-files/ in it). Models and the account database stay on disk.
+ *   MUTINYBIM_WEB_STORAGE_BUCKET  the bucket; required for s3
+ *   MUTINYBIM_WEB_STORAGE_ENDPOINT the service's https:// address (AWS, R2, Supabase, B2, …); required for s3.
+ *                                 http:// only for this computer (a local test server)
+ *   MUTINYBIM_WEB_STORAGE_REGION  signing region (default us-east-1; R2 uses "auto")
+ *   MUTINYBIM_WEB_STORAGE_PATH_STYLE "1"/"true": https://endpoint/bucket/key instead of https://bucket.endpoint/key
+ *   MUTINYBIM_WEB_STORAGE_ACCESS_KEY_ID, MUTINYBIM_WEB_STORAGE_SECRET_ACCESS_KEY  the bucket's keys; secrets, so set them as ones
+ *   MUTINYBIM_WEB_STORAGE_DOWNLOADS "stream" (default: the app sends the bytes after its access check) or "signed"
+ *                                 (after the same check, the app redirects to a 5-minute signed bucket link)
  *
  * Provider and quote settings are addresses and labels only. No secret is
  * read here: providers are public clients (authorization code with PKCE,
@@ -112,6 +123,25 @@ export interface WebConfig {
   readonly trustProxy?: boolean;
   /** Outgoing mail (MUTINYBIM_WEB_MAIL). Absent or null: the app sends no email. */
   readonly mail?: MailConfig | null;
+  /** Where stored files are kept (MUTINYBIM_WEB_STORAGE). Absent: on disk under the data folder. */
+  readonly storage?: StorageConfig;
+}
+
+/** Where stored files are kept. */
+export type StorageConfig = { readonly kind: "disk" } | S3StorageConfig;
+
+export interface S3StorageConfig {
+  readonly kind: "s3";
+  readonly bucket: string;
+  readonly endpoint: string;
+  readonly region: string;
+  readonly pathStyle: boolean;
+  /** Never logged. */
+  readonly accessKeyId: string;
+  /** Never logged. */
+  readonly secretAccessKey: string;
+  /** Send downloads through the app ("stream") or redirect to a short-lived signed bucket link ("signed"). */
+  readonly downloads: "stream" | "signed";
 }
 
 /** The app's own outgoing mail. Absent: the app sends no email. */
@@ -279,6 +309,48 @@ export function parseMail(env: NodeJS.ProcessEnv): MailConfig | null {
   return { kind: "smtp", url, from };
 }
 
+/** Reads MUTINYBIM_WEB_STORAGE*. Error messages name the setting, never a key. */
+export function parseStorage(env: NodeJS.ProcessEnv): StorageConfig {
+  const kind = (text(env.MUTINYBIM_WEB_STORAGE) ?? "disk").toLowerCase();
+  if (kind === "disk") return { kind: "disk" };
+  if (kind !== "s3") throw new Error("[mutinybim-web] MUTINYBIM_WEB_STORAGE must be disk or s3");
+  const bucket = text(env.MUTINYBIM_WEB_STORAGE_BUCKET);
+  const endpoint = text(env.MUTINYBIM_WEB_STORAGE_ENDPOINT);
+  const accessKeyId = text(env.MUTINYBIM_WEB_STORAGE_ACCESS_KEY_ID);
+  const secretAccessKey = text(env.MUTINYBIM_WEB_STORAGE_SECRET_ACCESS_KEY);
+  if (!bucket || !endpoint || !accessKeyId || !secretAccessKey) {
+    throw new Error("[mutinybim-web] MUTINYBIM_WEB_STORAGE=s3 needs MUTINYBIM_WEB_STORAGE_BUCKET, _ENDPOINT, _ACCESS_KEY_ID and _SECRET_ACCESS_KEY");
+  }
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    throw new Error("[mutinybim-web] MUTINYBIM_WEB_STORAGE_ENDPOINT is not an https:// address");
+  }
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK.has(url.hostname))) {
+    throw new Error("[mutinybim-web] MUTINYBIM_WEB_STORAGE_ENDPOINT must be https:// (http:// only for a server on this computer)");
+  }
+  const downloads = (text(env.MUTINYBIM_WEB_STORAGE_DOWNLOADS) ?? "stream").toLowerCase();
+  if (downloads !== "stream" && downloads !== "signed") throw new Error("[mutinybim-web] MUTINYBIM_WEB_STORAGE_DOWNLOADS must be stream or signed");
+  const pathStyle = (text(env.MUTINYBIM_WEB_STORAGE_PATH_STYLE) ?? "").toLowerCase();
+  return {
+    kind: "s3",
+    bucket,
+    endpoint: url.origin,
+    region: text(env.MUTINYBIM_WEB_STORAGE_REGION) ?? "us-east-1",
+    pathStyle: pathStyle === "1" || pathStyle === "true" || pathStyle === "yes",
+    accessKeyId,
+    secretAccessKey,
+    downloads,
+  };
+}
+
+/** What the startup log may say about storage: never a key. */
+export function storageSummary(storage: StorageConfig | undefined): string | { kind: "s3"; bucket: string; endpoint: string; downloads: string } {
+  if (!storage || storage.kind === "disk") return "disk";
+  return { kind: "s3", bucket: storage.bucket, endpoint: new URL(storage.endpoint).host, downloads: storage.downloads };
+}
+
 /** The sender's domain, which the startup log may show. */
 export function senderDomain(mail: MailConfig): string {
   return mail.from.match(/@([^\s>]+)>?$/)?.[1] ?? "?";
@@ -311,5 +383,6 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): WebConfig {
     supabase: parseSupabase(env),
     trustProxy: parseTrustProxy(env),
     mail: parseMail(env),
+    storage: parseStorage(env),
   };
 }

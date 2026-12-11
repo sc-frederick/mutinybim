@@ -20,6 +20,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { parseAgentSubject, parseBranchModelId } from "@permitzip/bim-kernel";
 import { TOOL_FAMILIES } from "@permitzip/bim-mcp";
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
+import { scopedObjectStore, type ObjectStore } from "@permitzip/bim-object-store";
 import { diskObjectStore } from "@permitzip/bim-object-store/disk";
 import {
   AnalyticalDesignDaySolver,
@@ -46,6 +47,7 @@ import { esc, formatWhen, setWaitingApprovals, type Flash } from "./ui";
 import { DEFAULT_STARTER, ModelStore, isStarterKind, previewOfStarter, summarize } from "./models";
 import { ModelCreator } from "./model-creation";
 import { createModelFileStore } from "./model-file-store";
+import { s3ObjectStore } from "./s3-object-store";
 import { downloadName } from "./model-files";
 import { finishSignIn, SignInError, startSignIn, type Fetch } from "./oauth";
 import { createLinkedHosts, LINK_STATE_PREFIX, linkedReturnFor, readLinkKeys, type LinkedProvider, type LinkKeys } from "./linked-hosts";
@@ -283,6 +285,20 @@ class Throttle {
   }
 }
 
+/** Where stored files are kept: `assistant-files` on disk under the data folder, or in the configured bucket. */
+function fileObjectStore(config: WebConfig): ObjectStore {
+  const storage = config.storage;
+  if (!storage || storage.kind === "disk") return diskObjectStore(path.join(config.dataDir, "assistant-files"));
+  const { bucket, endpoint, region, pathStyle, accessKeyId, secretAccessKey } = storage;
+  return scopedObjectStore(s3ObjectStore({ bucket, endpoint, region, pathStyle, accessKeyId, secretAccessKey }), "assistant-files");
+}
+
+/** Send a download to a short-lived signed bucket link; the access check has already passed. */
+function redirectToSigned(res: ServerResponse, url: string): void {
+  res.writeHead(302, { location: url, "cache-control": "private, no-store", "referrer-policy": "no-referrer" });
+  res.end();
+}
+
 export function createApp(config: WebConfig, options: AppOptions = {}): App {
   installFirstPartyAddOns();
   const db: Db = config.supabase?.secretKey
@@ -293,7 +309,7 @@ export function createApp(config: WebConfig, options: AppOptions = {}): App {
   });
   const creator = new ModelCreator(db, path.join(config.dataDir, "models"));
   const fileStore = createModelFileStore({
-    store: diskObjectStore(path.join(config.dataDir, "assistant-files")), files: db.files, origin: config.origin,
+    store: fileObjectStore(config), files: db.files, origin: config.origin,
     canPublishFrom: (modelId, legacy) => models.filesCanPublishFrom(modelId, legacy),
     canExportCopy: async ({ personId, modelId, approvedWrite, revision }) => {
       const copy = await copyExportAccess(personId, modelId);
@@ -301,6 +317,7 @@ export function createApp(config: WebConfig, options: AppOptions = {}): App {
       return (await models.headFor(baseModelOf(modelId), modelId))?.revision === revision;
     },
   });
+  const signedDownloads = config.storage?.kind === "s3" && config.storage.downloads === "signed";
   const throttle = new Throttle(20, 10 * 60_000);
   const mailer = options.mailer !== undefined ? options.mailer : config.mail ? smtpMailer(config.mail) : null;
   // A few reset emails per address per hour, so nobody can flood an inbox or keep replacing its link.
@@ -1421,6 +1438,11 @@ export function createApp(config: WebConfig, options: AppOptions = {}): App {
       if (!await copyExportAccess(user.id, scope)) throw new Refusal(404, NO_FILE);
       const file = await fileStore.copyExport(scope, copyFileRoute[3]);
       if (!file || !await copyExportAccess(user.id, scope)) throw new Refusal(404, NO_FILE);
+      if (signedDownloads) {
+        const signed = await fileStore.signedLink(file, { downloadName: file.download_name, contentType: file.content_type });
+        if (!signed || signed.sizeBytes !== file.size_bytes) throw new Refusal(404, NO_FILE);
+        return redirectToSigned(res, signed.url);
+      }
       const stored = await fileStore.open(file);
       if (!stored || stored.sizeBytes !== file.size_bytes) {
         await stored?.body.cancel();
@@ -1445,6 +1467,10 @@ export function createApp(config: WebConfig, options: AppOptions = {}): App {
       const file = await db.files.byId(fileRoute[1]);
       const found = file ? await db.accessTo(user.id, file.model_id) : null;
       if (!file || !found) throw new Refusal(404, NO_FILE);
+      if (signedDownloads) {
+        const signed = await fileStore.signedLink(file, { downloadName: downloadName(found.model.name, file), contentType: file.content_type });
+        if (signed) return redirectToSigned(res, signed.url);
+      }
       const stored = await fileStore.open(file);
       if (!stored) {
         console.error("[mutinybim-web] a listed file's contents are missing from the data folder", { fileId: file.id, modelId: file.model_id });

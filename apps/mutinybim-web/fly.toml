@@ -7,6 +7,9 @@
 # providers are public clients. Nothing below is secret. Fly secrets on the app: MUTINYBIM_WEB_PROVIDERS
 # (configuration), and MUTINYBIM_WEB_LINK_KEY (+ _PREVIOUS while a new one rolls in), the key linked-host
 # passes are kept under; it is written by the operator's secret rotation, never by hand.
+# To keep stored files in a bucket instead of on /data (README "Stored files"), set MUTINYBIM_WEB_STORAGE=s3
+# and its _BUCKET, _ENDPOINT and _REGION below, and the keys as secrets:
+#   fly secrets set --app mutinybim-web MUTINYBIM_WEB_STORAGE_ACCESS_KEY_ID=… MUTINYBIM_WEB_STORAGE_SECRET_ACCESS_KEY=…
 app = "mutinybim-web"
 primary_region = "iad"
 kill_signal = "SIGTERM"

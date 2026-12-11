@@ -39,6 +39,8 @@ const STORED_EXPORT = /^([^/]+)\/exports\/([^/]+)\/[^/]+$/;
 
 /** A download link is checked against the person's access every time, so it doesn't expire; the tools still say how long it lasts. */
 const LINK_SECONDS = 24 * 60 * 60;
+/** How long a signed bucket link works: long enough to start the download, short enough that a copied link is soon useless. */
+const SIGNED_LINK_SECONDS = 5 * 60;
 /** Written once every set stored before the table existed has a row, so later starts don't read them again. */
 const BACKFILL_MARKER = ".model-files-backfilled-v1";
 
@@ -96,6 +98,11 @@ export interface ModelFileStore {
   backfill(): Promise<BackfillResult | "done_before">;
   /** A file's bytes, to stream to someone already allowed to read them; null when they are no longer stored. Cancel `body` when it isn't sent. */
   open(file: Pick<ModelFile, "storage_key">): Promise<{ readonly body: ReadableStream<Uint8Array>; readonly sizeBytes: number } | null>;
+  /**
+   * A short-lived link straight to the stored bytes, for someone already allowed to read them; null when
+   * the store can't sign links or the bytes are no longer stored.
+   */
+  signedLink(file: Pick<ModelFile, "storage_key">, options: { readonly downloadName: string; readonly contentType: string }): Promise<{ readonly url: string; readonly sizeBytes: number } | null>;
   /** What each set's own record says of it (its sheets, the assistant that made it), by file id. A file whose record can't be read is left out. Never throws. */
   describe(files: readonly Pick<ModelFile, "id" | "kind" | "model_id" | "storage_key">[]): Promise<Map<string, ModelFileDetail>>;
   /** Removes a deleted model's stored sets. Never throws: what couldn't be removed is logged. */
@@ -321,6 +328,14 @@ export function createModelFileStore(options: ModelFileStoreOptions): ModelFileS
       if (!isObjectKey(file.storage_key)) return null;
       const stored = await store.get(file.storage_key);
       return stored ? { body: stored.body, sizeBytes: stored.info.sizeBytes } : null;
+    },
+
+    async signedLink(file, link) {
+      if (!store.signReadUrl || !isObjectKey(file.storage_key)) return null;
+      const info = await store.head(file.storage_key);
+      if (!info) return null;
+      const url = await store.signReadUrl(file.storage_key, { expiresInSeconds: SIGNED_LINK_SECONDS, downloadName: link.downloadName, contentType: link.contentType });
+      return { url, sizeBytes: info.sizeBytes };
     },
 
     async describe(files) {

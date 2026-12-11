@@ -19,11 +19,13 @@ import { toolFamily } from "@permitzip/bim-mcp";
 import { shareByInvitation } from "../__fixtures__/invitation";
 import { createApp, type App } from "../src/app";
 import { HOSTED_PROJECT_ID } from "../src/assistant-tools";
-import type { WebConfig } from "../src/config";
+import type { S3StorageConfig, StorageConfig, WebConfig } from "../src/config";
 import { openDb, type WebStore } from "../src/db";
 import { openSupabaseStore } from "../src/db-supabase";
 import { createModelFileStore } from "../src/model-file-store";
-import { memoryObjectStore, readAll } from "@permitzip/bim-object-store";
+import { memoryObjectStore, readAll, scopedObjectStore } from "@permitzip/bim-object-store";
+import { AwsClient } from "aws4fetch";
+import { s3ObjectStore } from "../src/s3-object-store";
 import { diskObjectStore } from "@permitzip/bim-object-store/disk";
 import { downloadName, fileGroups, fileKindHint, fileKindLabel, formatBytes, modelFileId, type ModelFile, type NewModelFile } from "../src/model-files";
 import { migrateSqliteToSupabase } from "../src/migrate-sqlite";
@@ -36,8 +38,8 @@ const REDIRECT = "https://assistant.example/oauth/callback";
 const SETS_FAMILY = toolFamily("bim_print_set_pdf") ?? "";
 const BUILDING = `projects/${HOSTED_PROJECT_ID}/building-model`;
 
-async function start(): Promise<App> {
-  const config = (port: number): WebConfig => ({ port, host: "127.0.0.1", origin: `http://127.0.0.1:${port}`, dataDir, modelLimit: 5, signupOpen: true, providers: [], quote: null, secure: false });
+async function start(storage?: StorageConfig): Promise<App> {
+  const config = (port: number): WebConfig => ({ port, host: "127.0.0.1", origin: `http://127.0.0.1:${port}`, dataDir, modelLimit: 5, signupOpen: true, providers: [], quote: null, secure: false, ...(storage ? { storage } : {}) });
   const probe = createApp(config(0), { editor: false });
   await probe.listen();
   const port = (probe.server.address() as AddressInfo).port;
@@ -584,4 +586,55 @@ test("withdrawing a live-model share denies an existing issued PDF link without 
   const retained = await get(file, owner);
   expect(retained.status).toBe(200);
   expect(sha(new Uint8Array(await retained.arrayBuffer()))).toBe(sha(bytes));
+});
+
+// Needs an S3-compatible server; see s3-object-store.test.ts for how to start one.
+const liveS3 = process.env.MUTINYBIM_TEST_S3_ENDPOINT;
+(liveS3 ? test : test.skip)("on a bucket, sets are stored there and downloads stream, or redirect to a signed link, only after the access check", async () => {
+  const storage: S3StorageConfig = {
+    kind: "s3", bucket: `mutinybim-web-${randomBytes(4).toString("hex")}`, endpoint: liveS3 ?? "", region: "us-east-1", pathStyle: true,
+    accessKeyId: process.env.MUTINYBIM_TEST_S3_KEY ?? "", secretAccessKey: process.env.MUTINYBIM_TEST_S3_SECRET ?? "", downloads: "stream",
+  };
+  const aws = new AwsClient({ accessKeyId: storage.accessKeyId, secretAccessKey: storage.secretAccessKey, service: "s3", region: storage.region });
+  expect((await aws.fetch(`${storage.endpoint}/${storage.bucket}`, { method: "PUT" })).ok).toBe(true);
+
+  const running = await start(storage);
+  const owner = await signUp("bucket-owner@example.com", "Bucket Owner");
+  const stranger = await signUp("stranger@example.com", "Stranger");
+  const modelId = await makeModel(owner, "Sample Bucket Building");
+  const person = userId("bucket-owner@example.com");
+  const bucket = scopedObjectStore(s3ObjectStore(storage), "assistant-files");
+  const sets = createModelFileStore({ store: bucket, files: running.db.files, origin: base }).setFilesFor(person)({} as never, HOSTED_PROJECT_ID);
+  const issueId = "11111111-2222-4333-8444-555555555555";
+  const pdfFile = `${BUILDING}/issues/${issueId}/set.pdf`;
+  const bytes = pdf("issued from a bucket");
+  const { downloadUrl } = await sets.put(pdfFile, bytes, "application/pdf");
+  await sets.put(`${BUILDING}/sets/${modelId}/issues/${issueId}.json`, Buffer.from(JSON.stringify({
+    issueId, name: "Issued for permit", modelRevision: 3, issuedAt: "2026-12-01T09:00:00.000Z", issuedBy: person, issuedByName: "Bucket Owner", pdfFile, sheets: [],
+  })), "application/json");
+  const file = new URL(downloadUrl).pathname;
+  // Nothing went to the data folder: the bytes are in the bucket.
+  await expect(stat(path.join(dataDir, "assistant-files"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect((await bucket.head(`${person}/sets/${pdfFile}`))?.sizeBytes).toBe(bytes.byteLength);
+
+  const streamed = await get(file, owner);
+  expect(streamed.status).toBe(200);
+  expect(sha(new Uint8Array(await streamed.arrayBuffer()))).toBe(sha(bytes));
+  expect((await get(file, stranger)).status).toBe(404);
+
+  await stop();
+  await start({ ...storage, downloads: "signed" });
+  const redirected = await get(file, owner);
+  expect(redirected.status).toBe(302);
+  expect(redirected.headers.get("cache-control")).toBe("private, no-store");
+  const location = redirected.headers.get("location") ?? "";
+  expect(location.startsWith(`${storage.endpoint}/${storage.bucket}/`)).toBe(true);
+  expect(new URL(location).searchParams.get("X-Amz-Expires")).toBe("300");
+  const fromBucket = await fetch(location);
+  expect(fromBucket.status).toBe(200);
+  expect(sha(new Uint8Array(await fromBucket.arrayBuffer()))).toBe(sha(bytes));
+  // Someone without access gets no link at all.
+  const refused = await get(file, stranger);
+  expect(refused.status).toBe(404);
+  expect(refused.headers.get("location")).toBeNull();
 });

@@ -4,7 +4,7 @@
  *   node --import tsx apps/mutinybim-web/src/server.ts      # http://127.0.0.1:3100
  */
 import { createApp } from "./app";
-import { readConfig, senderDomain } from "./config";
+import { readConfig, senderDomain, storageSummary } from "./config";
 
 const config = readConfig();
 const app = createApp(config);
@@ -30,6 +30,7 @@ app
   .then(() => {
     console.log(`[mutinybim-web] MutinyBIM at ${config.origin} (listening on ${config.host}:${config.port})`, {
       data: config.dataDir,
+      storage: storageSummary(config.storage),
       store: config.supabase?.secretKey ? "supabase-postgres" : "sqlite",
       auth: config.supabase ? (config.supabase.google ? ["supabase-email", "google"] : ["supabase-email"]) : ["email"],
       providers: config.providers.map((p) => p.id),

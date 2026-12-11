@@ -174,6 +174,13 @@ All optional; read once at start.
 | `MUTINYBIM_WEB_MAIL` | `off` | `smtp` enables address confirmation emails and, in local-account mode, password reset emails. |
 | `MUTINYBIM_WEB_MAIL_URL` | none | The SMTP server, with its sign-in: `smtps://user:password@smtp.example.com:465`, or `smtp://…:587`, which must upgrade with STARTTLS unless the server is this computer. It holds a password, so set it as a secret (for example `fly secrets set`), never in a file. Required when mail is on. |
 | `MUTINYBIM_WEB_MAIL_FROM` | none | The sender, such as `MutinyBIM <no-reply@app.example.com>`. Required when mail is on. The startup log shows only its domain. |
+| `MUTINYBIM_WEB_STORAGE` | `disk` | Where stored files (printed and issued sets, exports) are kept: `disk`, under the data folder, or `s3`, any S3-compatible bucket. See [Stored files](#stored-files). |
+| `MUTINYBIM_WEB_STORAGE_BUCKET` | none | The bucket. Required for `s3`. |
+| `MUTINYBIM_WEB_STORAGE_ENDPOINT` | none | The service's `https://` address. Required for `s3`. `http://` is allowed only for a server on this computer. |
+| `MUTINYBIM_WEB_STORAGE_REGION` | `us-east-1` | The signing region (R2: `auto`). |
+| `MUTINYBIM_WEB_STORAGE_PATH_STYLE` | off | `1` addresses the bucket as `https://endpoint/bucket/key` (self-hosted servers, and bucket names with dots). |
+| `MUTINYBIM_WEB_STORAGE_ACCESS_KEY_ID`, `MUTINYBIM_WEB_STORAGE_SECRET_ACCESS_KEY` | none | The bucket's keys. Required for `s3`. Set them as secrets, never in a file. The startup log shows only the bucket and the endpoint's host. |
+| `MUTINYBIM_WEB_STORAGE_DOWNLOADS` | `stream` | `stream`: the app sends each download after its access check. `signed`: after the same check, it redirects to a bucket link that works for 5 minutes, so large downloads don't pass through the app. |
 
 ### Supabase Auth & Google sign-in
 
@@ -338,13 +345,39 @@ tools return (`<this app>/files/<id>`) is that same checked address, so an
 assistant can hand it to the person.
 
 - The contents stay on disk under `<data>/assistant-files/<account>/sets/`, in
-  the folders the tool families use. Only the row is in the database, so a
-  deployment on Postgres still keeps the data folder.
+  the folders the tool families use, unless `MUTINYBIM_WEB_STORAGE=s3` puts
+  them in a bucket (below). Only the row is in the database.
 - Sets stored before the table existed are listed once, at the first start
   with this version. The log line `stored sets listed for their models' Files
   pages` gives the count.
 - Deleting a model deletes its rows and its stored sets. The model's own
   snapshot is still only set aside, as before.
+
+### In a bucket
+
+Set `MUTINYBIM_WEB_STORAGE=s3` to keep stored files in any S3-compatible
+bucket (AWS S3, Cloudflare R2, Supabase Storage's S3 endpoint, Backblaze B2,
+Wasabi, a self-hosted server) under `assistant-files/`, in the same folders as
+on disk. For example, on R2:
+
+```bash
+MUTINYBIM_WEB_STORAGE=s3
+MUTINYBIM_WEB_STORAGE_BUCKET=mutinybim-files
+MUTINYBIM_WEB_STORAGE_ENDPOINT=https://<account>.r2.cloudflarestorage.com
+MUTINYBIM_WEB_STORAGE_REGION=auto
+# and, as secrets: MUTINYBIM_WEB_STORAGE_ACCESS_KEY_ID, MUTINYBIM_WEB_STORAGE_SECRET_ACCESS_KEY
+```
+
+- Keep the bucket private. Downloads still go through `/files/<id>` and its
+  access check; with `MUTINYBIM_WEB_STORAGE_DOWNLOADS=signed` the app then
+  redirects to a 5-minute signed link instead of sending the bytes itself.
+- Sets are written once: a retried print or issue finds the file already
+  there and leaves it. The app checks first and also sends `If-None-Match: *`;
+  use a service that honors it on uploads.
+- Models, the account database and the editor build stay in the data folder,
+  so the deployment still needs its persistent disk.
+- Files already on disk are not moved. Copy `<data>/assistant-files/` to the
+  bucket's `assistant-files/` before switching, or they stop downloading.
 
 ## Getting back in
 
@@ -432,7 +465,8 @@ Operator commands run as the app's user:
 
 ## Limits today
 
-- One machine. Each model is written to disk within a second of each change,
+- One machine. Stored files can live in a bucket, but models can't: each
+  model is held by one process and written to disk within a second of each change,
   whole (Main with its history, branches, saved versions), so very long-lived
   models grow their file; a deployment that outgrows that points the editor at
   a model server with a Postgres commit store.
