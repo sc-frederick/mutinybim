@@ -922,8 +922,14 @@ describe("createShowcaseDemoModel", () => {
 
     // Verify E-001 renders the Standard General Notes library blocks
     const e001 = buildSheetSceneFor(model, "sheet-e001", { projectName: "MutinyBIM Showcase" });
-    const e001Svg = sceneToSvg(e001);
+    const e001Svg = sceneToSvg(e001).replace(/\u00A0/g, " ");
     expect(e001Svg).toContain("ELECTRICAL");
+    expect(e001Svg).toContain("UNDO AN EQUIPMENT TYPE CHANGE");
+    expect(e001Svg).toContain("DELETE AND UNDO");
+    expect(e001Svg).toContain("prepare-authored");
+    expect(e001Svg).toContain("prepare-defaults");
+    expect(model.elements["vp-undo-phase-review"]).toMatchObject({ kind: "viewport", sheetId: "sheet-e001", viewId: "view-undo-phase-review" });
+    expect(model.elements["group-review-already"]).toMatchObject({ kind: "wall", groupId: "bulk-review-target", phaseCreated: "phase-esc-1" });
 
     // Verify One-Line diagram renders existing-phase SD-1(E) in halftone and demolished SD-2(D) dashed + halftone,
     // AND intelligently shrinks a panel bus bar when child loads are squished closer together via nodeOffsets.
