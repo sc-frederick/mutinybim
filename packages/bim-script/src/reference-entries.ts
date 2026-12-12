@@ -552,6 +552,13 @@ export default defineScript({
     topics: ["units", "airflow", "cfm", "quantity"],
   },
   {
+    name: "units.parse",
+    summary: "Read a displayed quantity as a measure. Choose the system that printed the text. Bare lengths use feet for imperial and millimetres for metric.",
+    signature: 'parse(text: string, kind: string, unitSystem: "imperial" | "metric"): Measure',
+    example: layout(`    const width = units.parse("1 524 mm", "length", "metric");\n    ctx.report("Width in feet", units.in_(width, "ft"));`),
+    topics: ["units", "parse", "schedule", "thousands", "metric", "imperial"],
+  },
+  {
     name: "units.in_",
     summary: "A measure's value in a unit (`units.in_(width, \"in\")` is 24 for a 24 in width).",
     signature: "in_(m: Measure, unit: string): number",
