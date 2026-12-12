@@ -7,7 +7,12 @@
 import * as THREE from "three";
 import CameraControls from "camera-controls";
 import { FragmentsModels, type FragmentsModel } from "@thatopen/fragments";
-import { asElementId, DEFAULT_SITE, elementEntries, recordsOfKinds, partBaseMm, partClearances, partFloorMm, partSweep, placeClearance, siteOf, type Aabb3, type CropBox3d, type CropFace, type DisplayContext, type ElementId, type ModelState, type ParamValue, type PartInstance, type PartTypeElement, type PlacedClearance, type Point3, type RouteJoin, type View3dCamera, findLevelByName, normalizeLevelName, samePoint } from "@permitzip/bim-kernel";
+import { asElementId, DEFAULT_SITE, elementEntries, isIdentityMaterialUvTransform, MATERIAL_ID_KEY, recordsOfKinds, partBaseMm, partClearances, partFloorMm, partSweep, placeClearance, resolveElementMaterialUvTransform, resolveElementPlanarReflection, siteOf, type Aabb3, type CameraPath, type CropBox3d, type CropFace, type DisplayContext, type ElementId, type ModelState, type ParamValue, type PartInstance, type PartTypeElement, type PlacedClearance, type Point3, type RouteJoin, type SampledCameraPose, type StillRenderSpec, type View3dCamera, type ViewAtmosphere, findLevelByName, normalizeLevelName, samePoint } from "@permitzip/bim-kernel";
+import { atmosphereStateFromView, viewAtmosphereFromState } from "./view-atmosphere-sync";
+import { captureViewerStill, type StillCaptureProgress, type StillCaptureResult } from "./still-capture";
+import { recordCameraFlythrough, type FlythroughProgress, type FlythroughResult } from "./camera-path";
+import { PlanarReflectionController } from "./planar-reflections";
+import { SurfaceDecalRenderer } from "./surface-decals";
 import {
   DEFAULT_ATMOSPHERE_STATE,
   kelvinToHex,
@@ -39,7 +44,7 @@ import { robustCore } from "./framing";
 import { solidsTopMm } from "./live-view";
 import { DEFAULT_ELEVATIONS, elementSolids, modelSolids, routeJoinSolids, type ElevationRules, type RenderGroup, type Solid } from "./native-geometry";
 import { batchMeshSolids, batchOwnerAt, type MeshBatch } from "./mesh-batches";
-import { applyCeilingGridUVs, buildStudioEnvironment, cleanEdgesGeometry, disposeEnvironmentTexture, ensureBoxUVs, inflateAlongNormals } from "./procedural-textures";
+import { applyCeilingGridUVs, applyMaterialUvTransform, buildStudioEnvironment, cleanEdgesGeometry, disposeEnvironmentTexture, ensureBoxUVs, inflateAlongNormals } from "./procedural-textures";
 import { materialOf, parseHexColor } from "@permitzip/bim-kernel";
 import { readReferenceItem, type ReferenceItemProperties } from "./item-properties";
 import { nearestTurn, type Orientation, type PlanRectMm } from "./orientation";
@@ -346,6 +351,7 @@ export class ModelViewer3D {
   private sunCsm: SunCsmController | null = null;
   private readonly csmSunDirScratch = new THREE.Vector3();
   private realisticModulePromise: Promise<typeof import("./realistic-pipeline")> | null = null;
+  private pathTracerModulePromise: Promise<typeof import("./pathtracer-backend")> | null = null;
   private visualAssetManager: VisualAssetManager | null = null;
   private visualAssetModulePromise: Promise<typeof import("./visual-assets")> | null = null;
   private readonly visualAssetRoot = new THREE.Group();
@@ -357,6 +363,13 @@ export class ModelViewer3D {
       this.renderDirty = true;
     },
   });
+  private readonly surfaceDecalRenderer = new SurfaceDecalRenderer({
+    onNeedsRender: () => {
+      this.activeBackend?.resetAccumulation();
+      this.renderDirty = true;
+    },
+  });
+  private readonly planarReflectionController = new PlanarReflectionController();
   private atmosphere: AtmosphereState = { ...DEFAULT_ATMOSPHERE_STATE };
   private lastCameraEnclosure: CameraEnclosureState = { enclosed: false, windowless: false, spaceId: null, spaceName: null };
   private lastEnclosureCheckPos: [number, number, number] = [Number.NaN, Number.NaN, Number.NaN];
@@ -655,7 +668,7 @@ export class ModelViewer3D {
     this.groundShadowPlane = groundShadow;
     this.scene.add(groundShadow);
     this.visualAssetRoot.name = "visual-asset-root";
-    this.scene.add(this.referenceRoot, this.nativeRoot, this.visualAssetRoot, this.siteContextRenderer.group, this.markerRoot, this.ghostRoot, this.positionPreviewRoot, this.travelGhostRoot, this.redlineBeforeRoot, this.redlineAfterRoot, this.groupRoot, this.highlightRoot, this.joinRoot, this.planSymbolRoot, this.cadUnderlayRoot, this.scalarHeatmapRoot, this.lightEmitterRoot, this.selectedRoot, this.originAxes, this.origin);
+    this.scene.add(this.referenceRoot, this.nativeRoot, this.visualAssetRoot, this.siteContextRenderer.group, this.surfaceDecalRenderer.group, this.planarReflectionController.group, this.markerRoot, this.ghostRoot, this.positionPreviewRoot, this.travelGhostRoot, this.redlineBeforeRoot, this.redlineAfterRoot, this.groupRoot, this.highlightRoot, this.joinRoot, this.planSymbolRoot, this.cadUnderlayRoot, this.scalarHeatmapRoot, this.lightEmitterRoot, this.selectedRoot, this.originAxes, this.origin);
 
     const { width, height } = this.size();
     this.perspective = new THREE.PerspectiveCamera(45, width / height, 0.15, 3000);
@@ -819,6 +832,9 @@ export class ModelViewer3D {
     }
     const frameDirty = this.renderDirty || camMoved;
     this.renderDirty = false;
+    if (this.mode === "3d" && cam instanceof THREE.PerspectiveCamera && this.planarReflectionController.activePlaneCount() > 0) {
+      this.planarReflectionController.render(this.renderer, this.scene, cam);
+    }
     let handled = false;
     if (this.mode === "3d" && this.visualStyle === "realistic" && this.activeBackend && this.realisticStyle) {
       if (this.sunCsm?.isActive()) {
@@ -1131,6 +1147,10 @@ export class ModelViewer3D {
       this.siteContextRenderer.sync(view);
       this.siteContextRenderer.group.visible = this.mode === "3d";
     }
+    if (this.surfaceDecalRenderer) {
+      this.surfaceDecalRenderer.sync(siteOf(view).visualContext?.decals);
+      this.surfaceDecalRenderer.group.visible = this.mode === "3d";
+    }
     this.gameWalk?.invalidateColliders();
     this.renderDirty = true;
     this.nativeEntries = [];
@@ -1138,11 +1158,6 @@ export class ModelViewer3D {
     this.instanceLookup.clear();
     this.instanceSlotsByElement.clear();
     this.batchedIds = new Set();
-    // The selected element is drawn alone below (never batched), so its batch overlay goes.
-    if (this.selectedOverlayShown) {
-      this.drawOverlay(this.selectedRoot, null, this.palette.selected);
-      this.selectedOverlayShown = false;
-    }
 
     const solids = modelSolids(view, this.elevations, levels ?? undefined);
     this.lastSolids = solids;
@@ -1173,20 +1188,32 @@ export class ModelViewer3D {
       return tone ? this.toneMaterial(s.group, tone, s.tint) : this.material(s.group, s.tint, s.materialId);
     };
 
-    // Joined walls draw as one mesh per level, category and material; a selected, provisional or toned wall draws alone.
+    // Joined walls draw as one mesh per level, category and material; a provisional, toned, UV-overridden, or planar-reflective wall draws alone.
     const selectedId = this.selected?.source === "native" ? this.selected.elementId : null;
-    const { batches, rest } = batchMeshSolids(solids, (s) => (s.group === "wall" && s.tint === undefined && s.elementId !== selectedId && !provisional.has(s.elementId) && !tones.has(s.elementId) && !skip(s) ? `${view.elements[s.elementId]?.partition?.level ?? ""}:${s.group}:${s.materialId ?? ""}` : null));
+    const drawOverlaySelected = selectedId !== null && !provisional.has(selectedId);
+    this.drawOverlay(this.selectedRoot, drawOverlaySelected ? new Set([selectedId]) : null, this.palette.selected);
+    this.selectedOverlayShown = drawOverlaySelected;
+    const needsIndividualSolid = (s: Solid) => {
+      const el = view.elements[s.elementId];
+      if (!el) return false;
+      return !isIdentityMaterialUvTransform(resolveElementMaterialUvTransform(view, el)) || resolveElementPlanarReflection(view, el).enabled;
+    };
+    const { batches, rest } = batchMeshSolids(solids, (s) => {
+      const el = view.elements[s.elementId];
+      return s.group === "wall" && s.tint === undefined && !provisional.has(s.elementId) && !tones.has(s.elementId) && !needsIndividualSolid(s) && !skip(s)
+        ? `${el?.partition?.level ?? ""}:${s.group}:${s.materialId ?? ""}`
+        : null;
+    });
     for (const b of batches) this.drawBatch(b);
 
     if (rest.length > INSTANCE_THRESHOLD) {
-      this.drawInstanced(rest.filter((s) => !provisional.has(s.elementId) && !skip(s) && s.shape !== "mesh"), (s) => tones.get(s.elementId) ?? "normal", materialFor);
-      for (const s of rest) if (s.shape === "mesh" && !provisional.has(s.elementId) && !skip(s)) this.drawSolid(s, materialFor(s), true, tones.get(s.elementId) === "dashed");
+      this.drawInstanced(rest.filter((s) => !provisional.has(s.elementId) && !skip(s) && s.shape !== "mesh" && !needsIndividualSolid(s)), (s) => tones.get(s.elementId) ?? "normal", materialFor);
+      for (const s of rest) if ((s.shape === "mesh" || needsIndividualSolid(s)) && !provisional.has(s.elementId) && !skip(s)) this.drawSolid(s, materialFor(s), true, tones.get(s.elementId) === "dashed");
       for (const s of rest) if (provisional.has(s.elementId) && !skip(s)) this.drawSolid(s, this.palette.provisional, false);
     } else {
       for (const s of rest) {
         if (skip(s)) continue;
-        const selected = this.selected?.source === "native" && this.selected.elementId === s.elementId;
-        this.drawSolid(s, selected ? this.palette.selected : provisional.has(s.elementId) ? this.palette.provisional : materialFor(s), true, tones.get(s.elementId) === "dashed");
+        this.drawSolid(s, provisional.has(s.elementId) ? this.palette.provisional : materialFor(s), true, tones.get(s.elementId) === "dashed");
       }
     }
     if (preview && view.elements[preview.part.id] === preview.part && view.elements[preview.part.typeId] === previousView?.elements[preview.part.typeId]) {
@@ -1211,6 +1238,10 @@ export class ModelViewer3D {
     this.drawPlanSymbols();
     this.drawCadUnderlays();
     this.applyTerrainVisibility();
+    if (this.planarReflectionController) {
+      this.planarReflectionController.syncFromRoot(this.nativeRoot);
+      this.planarReflectionController.group.visible = this.mode === "3d";
+    }
     this.invalidateShadows();
     if (travelGhostSelection) {
       const travelPart = view.elements[travelGhostSelection.partId];
@@ -1872,11 +1903,234 @@ export class ModelViewer3D {
     return mod.exportThreeSceneToGlb(this.scene);
   }
 
+  /** Apply an interpolated camera pose (eyeMm, targetMm, fovDeg, and optional atmosphere) immediately for flythrough preview. */
+  async previewCameraPose(pose: SampledCameraPose): Promise<void> {
+    if (this.disposed) return;
+    if (this.mode !== "3d") this.setMode("3d");
+    const cam: View3dCamera = {
+      eye: pose.eyeMm,
+      target: pose.targetMm,
+      up: { x: 0, y: 0, z: 1 },
+      fovDeg: pose.fovDeg,
+      orthoHeightMm: this.camera3dState()?.orthoHeightMm ?? 12_000,
+    };
+    await this.setCamera3d(cam, false);
+    if (pose.atmosphere) {
+      this.setAtmosphere(atmosphereStateFromView(pose.atmosphere));
+    }
+    this.renderDirty = true;
+  }
+
+  /**
+   * Render and encode a deterministic high-resolution still image (PNG, JPEG, WebP, or 16-bit HDR EXR)
+   * using either realtime PBR or progressive studio/path-traced multi-sample accumulation.
+   */
+  async captureStill(
+    spec: Partial<StillRenderSpec>,
+    opts?: { readonly onProgress?: (p: StillCaptureProgress) => void; readonly signal?: AbortSignal },
+  ): Promise<StillCaptureResult> {
+    const mod = await this.loadRealisticModule();
+    if (!this.realisticStyle) {
+      this.realisticStyle = mod.DEFAULT_REALISTIC_RENDER_STYLE;
+    }
+    const prevStyle = this.visualStyle;
+    const prevMode = this.mode;
+    const prevAtmosphere = this.atmosphere;
+    if (this.mode !== "3d") this.setMode("3d");
+    if (this.visualStyle !== "realistic") this.setVisualStyle("realistic");
+
+    const applyBackendAsync = async (backendId: string | null) => {
+      const targetId = backendId ?? "viewer.realistic";
+      if (targetId === "viewer.pathtracer") {
+        await this.loadPathTracerModule();
+      }
+      this.customRenderBackendId = backendId;
+      this.activeBackend?.dispose();
+      const factory = renderBackendFactory(targetId);
+      this.activeBackend = factory
+        ? factory(this.renderer, this.scene)
+        : targetId === "viewer.studio"
+          ? new mod.StudioAccumulationBackend(this.renderer, this.scene)
+          : new mod.RealisticPostProcessBackend(this.renderer, this.scene);
+      this.activeBackendId = targetId;
+      const { width, height } = this.size();
+      this.activeBackend.resize(width, height, this.renderer.getPixelRatio());
+    };
+
+    try {
+      return await captureViewerStill(
+        {
+          renderer: this.renderer,
+          scene: this.scene,
+          camera: this.camera(),
+          getSize: () => {
+            const { width, height } = this.size();
+            return { width, height, pixelRatio: this.renderer.getPixelRatio() };
+          },
+          setSize: (width, height, pixelRatio = 1) => {
+            this.renderer.setPixelRatio(pixelRatio);
+            this.renderer.setSize(width, height, false);
+            const cam = this.camera();
+            if (cam instanceof THREE.PerspectiveCamera) {
+              cam.aspect = width / Math.max(1, height);
+              cam.updateProjectionMatrix();
+            }
+            this.activeBackend?.resize(width, height, pixelRatio);
+          },
+          renderSingleFrame: (frameOpts) => {
+            const cam = this.camera();
+            const sz = this.renderer.getSize(new THREE.Vector2());
+            const style = this.resolveEffectiveRealisticStyle(this.realisticStyle ?? mod.DEFAULT_REALISTIC_RENDER_STYLE);
+            if (this.sunCsm?.isActive()) this.sunCsm.update();
+            const handled = this.activeBackend?.render({
+              renderer: this.renderer,
+              scene: this.scene,
+              camera: cam,
+              width: sz.x,
+              height: sz.y,
+              pixelRatio: this.renderer.getPixelRatio(),
+              style,
+              quality: "high",
+              dirty: frameOpts?.dirty ?? false,
+            });
+            if (!handled) {
+              this.renderer.render(this.scene, cam);
+            }
+          },
+          getBackendId: () => this.customRenderBackendId,
+          applyBackend: applyBackendAsync,
+          setBackendTargetSamples: (samples) => {
+            const b = this.activeBackend as { setTargetSamples?: (n: number) => void } | null;
+            b?.setTargetSamples?.(samples);
+          },
+          resetAccumulation: () => {
+            this.activeBackend?.resetAccumulation();
+          },
+          getCameraPose: () => {
+            const c = this.camera3dState();
+            return c ? { eyeMm: c.eye, targetMm: c.target, fovDeg: c.fovDeg } : null;
+          },
+          applyCameraPose: async (pose) => {
+            const cur = this.camera3dState();
+            await this.setCamera3d(
+              {
+                eye: pose.eyeMm,
+                target: pose.targetMm,
+                up: { x: 0, y: 0, z: 1 },
+                fovDeg: pose.fovDeg ?? cur?.fovDeg ?? 45,
+                orthoHeightMm: cur?.orthoHeightMm ?? 12_000,
+              },
+              false,
+            );
+          },
+          getAtmosphere: () => viewAtmosphereFromState(this.atmosphere),
+          applyAtmosphere: (atm: ViewAtmosphere | undefined) => {
+            if (atm) this.setAtmosphere(atmosphereStateFromView(atm));
+          },
+        },
+        spec,
+        opts,
+      );
+    } finally {
+      this.setAtmosphere(prevAtmosphere);
+      if (prevStyle !== this.visualStyle) this.setVisualStyle(prevStyle);
+      if (prevMode !== this.mode) this.setMode(prevMode);
+      const { width, height } = this.size();
+      this.renderer.setSize(width, height, false);
+      this.activeBackend?.resize(width, height, this.renderer.getPixelRatio());
+      this.renderDirty = true;
+    }
+  }
+
+  /** Record a smooth multi-keyframe camera flythrough as WebM video or PNG frame sequence. */
+  async recordFlythrough(
+    path: CameraPath,
+    opts?: {
+      readonly mode?: "auto" | "video" | "frames";
+      readonly width?: number;
+      readonly height?: number;
+      readonly onProgress?: (p: FlythroughProgress) => void;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<FlythroughResult> {
+    const prevAtmosphere = this.atmosphere;
+    const prevMode = this.mode;
+    if (this.mode !== "3d") this.setMode("3d");
+    try {
+      return await recordCameraFlythrough(
+        {
+          getCanvas: () => this.renderer.domElement,
+          getSize: () => {
+            const { width, height } = this.size();
+            return { width, height, pixelRatio: this.renderer.getPixelRatio() };
+          },
+          setSize: (width, height, pixelRatio) => {
+            if (pixelRatio !== undefined) this.renderer.setPixelRatio(pixelRatio);
+            this.renderer.setSize(width, height, false);
+            const cam = this.camera();
+            if (cam instanceof THREE.PerspectiveCamera) {
+              cam.aspect = width / Math.max(1, height);
+              cam.updateProjectionMatrix();
+            }
+            this.activeBackend?.resize(width, height, this.renderer.getPixelRatio());
+          },
+          getCameraPose: () => {
+            const c = this.camera3dState();
+            return c ? { eyeMm: c.eye, targetMm: c.target, fovDeg: c.fovDeg } : null;
+          },
+          applyCameraPose: async (pose) => {
+            await this.previewCameraPose(pose);
+          },
+          getAtmosphere: () => viewAtmosphereFromState(this.atmosphere),
+          applyAtmosphere: (atm) => {
+            if (atm) this.setAtmosphere(atmosphereStateFromView(atm));
+          },
+          renderFrame: () => {
+            const cam = this.camera();
+            const sz = this.renderer.getSize(new THREE.Vector2());
+            if (this.mode === "3d" && this.visualStyle === "realistic" && this.activeBackend && this.realisticStyle) {
+              if (this.sunCsm?.isActive()) this.sunCsm.update();
+              const handled = this.activeBackend.render({
+                renderer: this.renderer,
+                scene: this.scene,
+                camera: cam,
+                width: sz.x,
+                height: sz.y,
+                pixelRatio: this.renderer.getPixelRatio(),
+                style: this.resolveEffectiveRealisticStyle(this.realisticStyle),
+                quality: this.renderQuality,
+                dirty: true,
+              });
+              if (handled) return;
+            }
+            this.renderer.render(this.scene, cam);
+          },
+        },
+        path,
+        opts,
+      );
+    } finally {
+      this.setAtmosphere(prevAtmosphere);
+      if (prevMode !== this.mode) this.setMode(prevMode);
+      const { width, height } = this.size();
+      this.renderer.setSize(width, height, false);
+      this.activeBackend?.resize(width, height, this.renderer.getPixelRatio());
+      this.renderDirty = true;
+    }
+  }
+
   private loadRealisticModule(): Promise<typeof import("./realistic-pipeline")> {
     if (!this.realisticModulePromise) {
       this.realisticModulePromise = import("./realistic-pipeline");
     }
     return this.realisticModulePromise;
+  }
+
+  private loadPathTracerModule(): Promise<typeof import("./pathtracer-backend")> {
+    if (!this.pathTracerModulePromise) {
+      this.pathTracerModulePromise = import("./pathtracer-backend");
+    }
+    return this.pathTracerModulePromise;
   }
 
   private loadVisualAssetModule(): Promise<typeof import("./visual-assets")> {
@@ -1941,6 +2195,8 @@ export class ModelViewer3D {
     if (this.siteContextRenderer) {
       this.siteContextRenderer.group.visible = this.mode === "3d";
     }
+    if (this.surfaceDecalRenderer) this.surfaceDecalRenderer.group.visible = this.mode === "3d";
+    if (this.planarReflectionController) this.planarReflectionController.group.visible = this.mode === "3d";
     if (!active) {
       const hadCsm = this.sunCsm?.isActive() ?? false;
       if (this.sunCsm) {
@@ -1955,13 +2211,17 @@ export class ModelViewer3D {
       this.activeBackend?.resetAccumulation();
       return;
     }
-    void this.loadRealisticModule().then((mod) => {
+    void this.loadRealisticModule().then(async (mod) => {
       if (this.disposed || this.mode !== "3d" || this.visualStyle !== "realistic") return;
       if (!this.realisticStyle) {
         this.realisticStyle = mod.DEFAULT_REALISTIC_RENDER_STYLE;
       }
       const style = this.resolveEffectiveRealisticStyle(this.realisticStyle);
       const desiredId = this.customRenderBackendId ?? (this.progressiveStudioOn || style.progressiveStudio ? "viewer.studio" : "viewer.realistic");
+      if (desiredId === "viewer.pathtracer" && !renderBackendFactory(desiredId)) {
+        await this.loadPathTracerModule();
+        if (this.disposed || this.mode !== "3d" || this.visualStyle !== "realistic") return;
+      }
       if (this.activeBackendId !== desiredId || !this.activeBackend) {
         this.activeBackend?.dispose();
         const factory = renderBackendFactory(desiredId);
@@ -2077,11 +2337,25 @@ export class ModelViewer3D {
     } else {
       ensureBoxUVs(geometry);
     }
+    if (modelEl && this.lastAuthored?.view) {
+      const uv = resolveElementMaterialUvTransform(this.lastAuthored.view, modelEl);
+      if (!isIdentityMaterialUvTransform(uv)) {
+        applyMaterialUvTransform(geometry, uv);
+      }
+    }
     const mesh = new THREE.Mesh(geometry, material);
     mesh.castShadow = s.group !== "glazing" && s.group !== "mounting_plane";
     mesh.receiveShadow = true;
     placeSolid(mesh, s);
     mesh.userData.elementId = s.elementId;
+    if (s.materialId !== undefined) mesh.userData.materialId = s.materialId;
+    if (modelEl && this.lastAuthored?.view) {
+      const refl = resolveElementPlanarReflection(this.lastAuthored.view, modelEl);
+      if (refl.enabled) {
+        mesh.userData.planarReflection = true;
+        mesh.userData.planarReflectionOpacity = refl.opacity;
+      }
+    }
     if (dashedEdges) {
       const edges = new THREE.LineSegments(cleanEdgesGeometry(geometry, 30), this.dashedEdgeMaterial());
       edges.computeLineDistances();
@@ -2105,6 +2379,8 @@ export class ModelViewer3D {
           this.visualAssetManager.configureDecoders(this.renderer);
           this.siteContextRenderer?.setAssetManager(this.visualAssetManager);
         }
+        const directVals = modelEl && "values" in modelEl ? (modelEl.values as Readonly<Record<string, unknown>> | undefined) : undefined;
+        const hasInstanceMatOverride = typeof directVals?.[MATERIAL_ID_KEY] === "string" || typeof directVals?.material_id === "string";
         this.visualAssetManager.mount(
           this.visualAssetRoot,
           s.elementId,
@@ -2128,6 +2404,7 @@ export class ModelViewer3D {
             }
             this.renderDirty = true;
           },
+          hasInstanceMatOverride ? material : undefined,
         );
       }).catch((err: unknown) => {
         console.error("[ModelViewer3D] failed to load visual asset", asset.uri, err);
@@ -2180,7 +2457,7 @@ export class ModelViewer3D {
   private drawInstanced(solids: Solid[], toneOf: (s: Solid) => string, materialFor: (s: Solid) => THREE.Material) {
     const byKey = new Map<string, Solid[]>();
     for (const s of solids) {
-      const key = `${s.group}:${s.shape}:${toneOf(s)}:${s.tint ?? ""}`;
+      const key = `${s.group}:${s.shape}:${toneOf(s)}:${s.tint ?? ""}:${s.materialId ?? ""}`;
       const list = byKey.get(key) ?? [];
       list.push(s);
       byKey.set(key, list);
@@ -4097,22 +4374,16 @@ export class ModelViewer3D {
         }
       }
     }
-    for (const entry of this.nativeEntries) {
-      if (!(entry.object instanceof THREE.Mesh) || entry.batch) continue;
-      if (pick?.source === "native" && entry.elementId === pick.elementId) entry.object.material = this.palette.selected;
-      else if (entry.object.material === this.palette.selected) entry.object.material = this.material(groupOf(entry.object), tintOf(entry.object));
-      const edges = entry.object.material === this.palette.selected ? this.palette.selectedEdge : this.palette.edge;
-      for (const child of entry.object.children) {
-        if (child instanceof THREE.LineSegments && (child.material === this.palette.edge || child.material === this.palette.selectedEdge)) child.material = edges;
-      }
-    }
-    // A wall drawn in its level's batch shows selected as an overlay of its own body.
-    if (pick?.source === "native" || this.selectedOverlayShown) {
-      const inBatch = pick?.source === "native" && this.batchedIds.has(pick.elementId) ? pick.elementId : null;
-      this.drawOverlay(this.selectedRoot, inBatch ? new Set([inBatch]) : null, this.palette.selected);
-      this.selectedOverlayShown = inBatch !== null;
+    // Draw selection uniformly as a translucent tint + opaque selection outline on `selectedRoot`
+    // so every element (individual, batched wall, or instanced) keeps its real PBR material
+    // visible live while editing materials/UVs, and deselection never strips `materialId`.
+    const nextSelectedId = pick?.source === "native" ? pick.elementId : null;
+    if (nextSelectedId !== null || this.selectedOverlayShown) {
+      this.drawOverlay(this.selectedRoot, nextSelectedId ? new Set([nextSelectedId]) : null, this.palette.selected);
+      this.selectedOverlayShown = nextSelectedId !== null;
     }
     if (this.highlightIds) this.drawHighlight();
+    this.renderDirty = true;
     // Selecting does not move the orbit point: a completed click (setOrbitPoint) or a wheel zoom sets it.
     await this.fragments.update(true);
   }
@@ -4245,6 +4516,8 @@ export class ModelViewer3D {
     this.visualAssetManager = null;
     this.visualFallbackMeshes.clear();
     this.siteContextRenderer?.dispose();
+    this.surfaceDecalRenderer?.dispose();
+    this.planarReflectionController?.dispose();
     this.atmosphereListeners.clear();
     for (const entry of this.materials.values()) entry.material.dispose();
     this.materials.clear();
@@ -4271,20 +4544,6 @@ export class ModelViewer3D {
     canvasEl.height = 0;
     canvasEl.remove();
   }
-}
-
-function groupOf(mesh: THREE.Mesh): RenderGroup {
-  const g = mesh.userData.group;
-  return isRenderGroup(g) ? g : "duct";
-}
-
-function tintOf(mesh: THREE.Mesh): number | undefined {
-  const t: unknown = mesh.userData.tint;
-  return typeof t === "number" ? t : undefined;
-}
-
-function isRenderGroup(value: unknown): value is RenderGroup {
-  return typeof value === "string" && Object.prototype.hasOwnProperty.call(GROUP_STYLE, value);
 }
 
 /** Box and cylinder solids are unit primitives; fittings carry their own sheet-metal triangles. */

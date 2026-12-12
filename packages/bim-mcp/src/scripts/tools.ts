@@ -1306,7 +1306,8 @@ function sliceSummary(slice: ModelSlice) {
 
 /** Compact one-line namespace summaries derived dynamically from `KIT_ENTRIES` — O(namespaces), never O(all functions). */
 function kitIndexLines(): string[] {
-  return kitNamespaceCatalog().map(formatKitNamespaceLine);
+  // Keep room for every example name. Namespace queries still return the full catalog.
+  return kitNamespaceCatalog(3).map(formatKitNamespaceLine);
 }
 
 const KEPT_HOURS = Math.round(KEPT_SCRIPT_KEEP_MS / 3_600_000);
