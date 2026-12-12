@@ -207,7 +207,7 @@ describe("parsing", () => {
   it("keeps fraction numerators separate and refuses incomplete groups", () => {
     expect(to(parseQuantity("1 123/128 in", "length", PROFILE_METRIC_MM), "in")).toBeCloseTo(1 + 123 / 128, 9);
     expect(to(parseQuantity("1 234 1/2 in", "length", PROFILE_METRIC_MM), "in")).toBeCloseTo(1234.5, 9);
-    for (const text of ["1 23 mm", "1 2345 mm", "12 345 67 mm"]) {
+    for (const text of ["1 23 mm", "1 2345 mm", "12 345 67 mm", "1 234 56 in", "12 34 in"]) {
       expect(() => parseQuantity(text, "length", PROFILE_METRIC_MM)).toThrow(UnitError);
     }
     expect(() => parseQuantity("1 219 mm", "length", PROFILE_US_FEET_INCHES)).toThrow(UnitError);

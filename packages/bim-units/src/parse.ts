@@ -47,6 +47,8 @@ function lengthSpecial(text: string, profile: DisplayProfile | undefined): numbe
   }
   const inch = INCHES.exec(text);
   if (inch) {
+    // Two components denote a mixed fraction, never two whole inch values.
+    if (inch[2] !== undefined && inch[3] !== undefined) return null;
     const inches = Number(inch[2] ?? 0) + (inch[3] !== undefined ? Number(inch[3]) : fraction(inch[4], inch[5]));
     const si = toSI(inches, "in");
     return inch[1] === "-" ? -si : si;
