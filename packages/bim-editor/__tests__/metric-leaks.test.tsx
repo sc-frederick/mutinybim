@@ -248,6 +248,34 @@ describe('property surfaces that follow the model (#659)', () => {
   })
 })
 
+describe('sheet, tag and schedule text that follows the model', () => {
+  const imperialModel: ModelState = { ...model, settings: { ...DEFAULT_SETTINGS, unitSystem: 'imperial' } }
+  // Sheet dimensions: a dimension style that names no units follows the model; units it names win.
+  it('sheet dimension text', () => {
+    expectMetric(formatLength(1829, styleOf(undefined, units)))
+    expect(formatLength(1829, styleOf(undefined))).toBe(`6'-0"`)
+    expect(formatLength(1829, styleOf({ style: { units: 'ft_in' } }, units))).toBe(`6'-0"`)
+  })
+  // Tags: a duct tag's length field, when its style names no units.
+  it('tag length field', () => {
+    expectMetric(tagFieldValue(model, duct, 'length'))
+    expect(tagFieldValue(imperialModel, duct, 'length')).toBe(`6'-0"`)
+    expect(tagFieldValue(model, duct, 'length', { units: 'ft_in' })).toBe(`6'-0"`)
+  })
+  // Room tags: area, when the style names no units.
+  it('tag area', () => {
+    expectMetric(tagAreaText(9.29, undefined, units))
+    expect(tagAreaText(9.29)).toBe('100 SF')
+    expect(tagAreaText(9.29, 'ft_in', units)).toBe('100 SF')
+  })
+  // Duct schedule LENGTH column (records.ts), handed the model.
+  it('duct schedule length column', () => {
+    const table = evaluateSchedule(model, { category: 'duct', columns: [{ field: 'length' }] })
+    expectMetric(table.rows[0]?.[0] ?? '')
+    expect(evaluateSchedule(imperialModel, { category: 'duct', columns: [{ field: 'length' }] }).rows[0]?.[0]).toBe(`6'-0"`)
+  })
+})
+
 /**
  * Still leaking (later PRs): wall end drag hint and draft label, session hints
  * (model-session), placement where-text, route elevation and slope, run move and
@@ -255,20 +283,9 @@ describe('property surfaces that follow the model (#659)', () => {
  * calibrate underlay, dedicated space form, part clearance editor and curb,
  * group and selection duct-size inputs' fittings, code zones, linked envelope,
  * proposed rooms and fire areas reviews, crop box, print dialog and title
- * blocks, run pressure, sheet dimensions, tags, schedules, 3D level labels.
+ * blocks, run pressure, 3D level labels.
  */
 describe('surfaces that hardcode imperial today', () => {
   // Wall end drag hint (WallEndGrips).
   it.failing('wall end drag hint', () => expectMetric(withUnits(endDragHint)(model.elements, 'w1', 'end', null, 1829, false, units)))
-  // Sheet dimensions: DEFAULT_DIMENSION_STYLE is ft_in whatever the model says.
-  it.failing('sheet dimension text', () => expectMetric(formatLength(1829, withUnits(styleOf)(undefined, units))))
-  // Tags: a duct tag's length field reads feet and inches although it is handed the model.
-  it.failing('tag length field', () => expectMetric(tagFieldValue(model, duct, 'length')))
-  // Room tags: area defaults to SF.
-  it.failing('tag area', () => expectMetric(withUnits(tagAreaText)(9.29, undefined, units)))
-  // Duct schedule LENGTH column (records.ts feetInchesLabel), also handed the model.
-  it.failing('duct schedule length column', () => {
-    const table = evaluateSchedule(model, { category: 'duct', columns: [{ field: 'length' }] })
-    expectMetric(table.rows[0]?.[0] ?? '')
-  })
 })

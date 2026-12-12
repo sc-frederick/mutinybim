@@ -131,6 +131,8 @@ export * from "./organization/commands";
 export * from "./organization/setup";
 export * from "./organization/interop";
 export * from "./site";
+export * from "./site-context-ingestion";
+export * from "./rendering-photometrics";
 export * from "./solar";
 export * from "./work-frame";
 export * from "./commands/site";
@@ -322,3 +324,6 @@ export * from "./spatial-occlusion";
 export { readActiveCodeAdoptions, type ActiveCodeAdoption, type ModelCodeAdoptionRecords } from "./basis/code-adoptions";
 export { areaConvexPieces, isConvexRing, type PlanPoint } from "./placement/area-pieces";
 export { roundBore } from "./placement/area-holes";
+// Saved 3D view lighting, solar time, HDRI, exposure, and site-context atmosphere state.
+export * from "./view-atmosphere";
+export * from "./camera-path";

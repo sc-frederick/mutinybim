@@ -1,13 +1,14 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { Download, Eye, Layers, Lightbulb, RotateCcw, Sparkles, Sun, Sunset } from 'lucide-react'
+import { BookmarkCheck, Camera, Download, Eye, Globe, Layers, Lightbulb, RotateCcw, Sparkles, Stamp, Sun, Sunset } from 'lucide-react'
 import {
   DEFAULT_SITE,
   dayOfYearFromMonthDay,
   solarPositionForSite,
   type SiteFrame,
 } from '@permitzip/bim-kernel'
+export { atmosphereControlsFromView, viewAtmosphereFromControls } from './view-atmosphere-adapter'
 import type { SceneLightingPreset } from '@permitzip/bim-viewer-3d'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
@@ -70,6 +71,8 @@ export interface AtmosphereControlsValue {
   readonly customHdriUrl: string
   /** Render the active HDRI environment directly as the scene sky background. */
   readonly hdriAsBackground: boolean
+  /** Additive exposure offset in `[-4, 4]` (default `0`). */
+  readonly exposureOffset?: number
   /** Master luminaire dimmer multiplier in `[0, 2]` (displayed as `0%–200%`). */
   readonly emitterDimmer: number
   /** Optional Kelvin color temperature override in `[2700, 6500]`; `null` preserves native luminaire CCT. */
@@ -87,6 +90,7 @@ export const DEFAULT_ATMOSPHERE_CONTROLS_VALUE: AtmosphereControlsValue = {
   hdriPreset: 'physical_sky',
   customHdriUrl: '',
   hdriAsBackground: false,
+  exposureOffset: 0,
   emitterDimmer: 1.0,
   emitterColorTempK: null,
   spotShadows: false,
@@ -116,6 +120,20 @@ export interface AtmosphereControlsPopoverProps {
   readonly onExportGlb?: () => void
   /** True while a GLB export is in flight. */
   readonly exportingGlb?: boolean
+  /** Name of the active saved 3D view, enabling "Save to View" persistence. */
+  readonly savedViewName?: string
+  /** Persist the current atmosphere settings onto the active saved 3D view. */
+  readonly onSaveToView?: () => void
+  /** True when the current user may edit and save the active 3D view. */
+  readonly canSaveToView?: boolean
+  /** Open the high-resolution Still Render & Camera Flythrough dialog. */
+  readonly onOpenRenderExport?: () => void
+  /** Open the georeferenced Site Context Import dialog. */
+  readonly onOpenSiteContext?: () => void
+  /** Open the 3D Surface Decals placement dialog. */
+  readonly onOpenDecals?: () => void
+  /** Current number of placed 3D surface decals (shown as a compact count badge). */
+  readonly decalCount?: number
 }
 
 interface PresetChip {
@@ -258,6 +276,13 @@ export function AtmosphereControlsPopover({
   onRenderQualityChange,
   onExportGlb,
   exportingGlb = false,
+  savedViewName,
+  onSaveToView,
+  canSaveToView = true,
+  onOpenRenderExport,
+  onOpenSiteContext,
+  onOpenDecals,
+  decalCount = 0,
 }: AtmosphereControlsPopoverProps) {
   const [open, setOpen] = useState(false)
   const [draftHdriUrl, setDraftHdriUrl] = useState(value.customHdriUrl)
@@ -296,7 +321,7 @@ export function AtmosphereControlsPopover({
   const statusBadgeText = value.useSolarTime
     ? `${solarTimeLabel} · ${solar.altitudeDeg.toFixed(0)}°`
     : presetLabel(value.preset)
-  const hasRenderSection = Boolean(onToggleRealistic || onRenderQualityChange || onExportGlb)
+  const hasRenderSection = Boolean(onToggleRealistic || onRenderQualityChange || onExportGlb || onOpenRenderExport)
   const triggerLabel = hasRenderSection
     ? `${value.useSolarTime ? solarTimeLabel : presetLabel(value.preset)} · ${realistic ? 'Realistic' : 'Shaded'}`
     : 'Atmosphere'
@@ -358,20 +383,37 @@ export function AtmosphereControlsPopover({
                       <Eye className="size-3.5" />
                       Render &amp; Export
                     </h3>
-                    {onExportGlb && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        disabled={exportingGlb}
-                        onClick={onExportGlb}
-                        className="h-6 gap-1 px-2 text-[11px]"
-                        data-testid="export-glb-button"
-                      >
-                        <Download className="size-3" />
-                        {exportingGlb ? 'Exporting…' : 'Export GLB'}
-                      </Button>
-                    )}
+                    <div className="flex items-center gap-1">
+                      {onSaveToView && savedViewName && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          disabled={!canSaveToView}
+                          onClick={onSaveToView}
+                          className="h-6 gap-1 px-2 text-[11px]"
+                          data-testid="atmosphere-save-to-view"
+                          title={`Save lighting & atmosphere settings onto "${savedViewName}"`}
+                        >
+                          <BookmarkCheck className="size-3" />
+                          Save to View
+                        </Button>
+                      )}
+                      {onExportGlb && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          disabled={exportingGlb}
+                          onClick={onExportGlb}
+                          className="h-6 gap-1 px-2 text-[11px]"
+                          data-testid="export-glb-button"
+                        >
+                          <Download className="size-3" />
+                          {exportingGlb ? 'Exporting…' : 'Export GLB'}
+                        </Button>
+                      )}
+                    </div>
                   </div>
                   {onToggleRealistic && (
                     <ToggleGroup
@@ -421,6 +463,22 @@ export function AtmosphereControlsPopover({
                         <ToggleGroupItem value="high" className="h-6 px-1 text-[11px]">High</ToggleGroupItem>
                       </ToggleGroup>
                     </div>
+                  )}
+                  {onOpenRenderExport && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 w-full justify-start gap-1.5 px-2.5 text-xs"
+                      data-testid="render-export-trigger"
+                      onClick={() => {
+                        setOpen(false)
+                        onOpenRenderExport()
+                      }}
+                    >
+                      <Camera className="size-3.5 text-muted-foreground" />
+                      <span>Render Stills &amp; Flythrough…</span>
+                    </Button>
                   )}
                 </section>
                 <Separator />
@@ -870,6 +928,50 @@ export function AtmosphereControlsPopover({
                   )
                 })}
               </div>
+
+              {(onOpenSiteContext || onOpenDecals) && (
+                <div className="grid grid-cols-2 gap-1.5 pt-1">
+                  {onOpenSiteContext && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 justify-start gap-1.5 px-2 text-xs"
+                      data-testid="site-context-trigger"
+                      onClick={() => {
+                        setOpen(false)
+                        onOpenSiteContext()
+                      }}
+                    >
+                      <Globe className="size-3.5 text-muted-foreground" />
+                      <span>Import Site…</span>
+                    </Button>
+                  )}
+                  {onOpenDecals && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 justify-between gap-1 px-2 text-xs"
+                      data-testid="decal-placement-trigger"
+                      onClick={() => {
+                        setOpen(false)
+                        onOpenDecals()
+                      }}
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <Stamp className="size-3.5 text-muted-foreground" />
+                        <span>Decals</span>
+                      </span>
+                      {decalCount > 0 && (
+                        <Badge variant="secondary" className="h-4 px-1 text-[10px] tabular-nums">
+                          {decalCount}
+                        </Badge>
+                      )}
+                    </Button>
+                  )}
+                </div>
+              )}
             </section>
           </div>
         </div>

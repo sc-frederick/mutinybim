@@ -216,11 +216,38 @@ export interface SiteScatterGroup {
   readonly instances: readonly SiteScatterInstance[];
 }
 
+export type SurfaceDecalKind = "signage" | "artwork" | "marking" | "pavement" | "custom";
+
+/** Projected flat graphic decal placed onto a surface in 3D (signage, artwork, striping, markings). */
+export interface SurfaceDecal {
+  readonly id: string;
+  readonly label?: string;
+  /** Image URI (`https://`, `/...`, `data:image/...;base64,...`, or deterministic `preset:<slug>`). */
+  readonly imageUri: string;
+  /** Decal center in model millimetres. */
+  readonly positionMm: { readonly x: number; readonly y: number; readonly z: number };
+  /** Outward surface normal unit vector in model coordinates (e.g. `{ x: 0, y: 0, z: 1 }` for upward floor). */
+  readonly normal: { readonly x: number; readonly y: number; readonly z: number };
+  /** Decal width along local tangent U axis, millimetres (> 0). */
+  readonly widthMm: number;
+  /** Decal height along local tangent V axis, millimetres (> 0). */
+  readonly heightMm: number;
+  /** Optional in-plane rotation around `normal`, degrees (default `0`). */
+  readonly rotationDeg?: number;
+  /** Opacity in `(0, 1]` (default `1`). */
+  readonly opacity?: number;
+  /** Surface roughness in `[0, 1]` (default `0.65`). */
+  readonly roughness?: number;
+  /** Semantic display classification (`signage`, `artwork`, `marking`, `pavement`, `custom`). */
+  readonly kind?: SurfaceDecalKind;
+}
+
 /** Optional georeferenced 3D visual context anchored to `SiteElement` (`basePoint` + `trueNorthDeg`). */
 export interface SiteVisualContext {
   readonly imageryDrape?: SiteImageryDrape;
   readonly surroundingMassing?: readonly SiteContextMassing[];
   readonly scatterGroups?: readonly SiteScatterGroup[];
+  readonly decals?: readonly SurfaceDecal[];
 }
 
 export interface SiteElement extends ModelElementBase {
