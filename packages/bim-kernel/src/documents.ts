@@ -7,6 +7,7 @@ import type { DiagramDefinition } from "./diagrams/definition";
 import type { FieldBlockSpec } from "./blocks/types";
 import type { Discipline, ElementId, ModelElementBase, Partition, Vec2, ViewElement, BimElement } from "./types";
 import type { CropBox3d, View3dCamera } from "./view3d";
+import type { ViewAtmosphere } from "./view-atmosphere";
 import type { FormScheduleDefinition } from "./schedules/forms/types";
 import type { ScheduleDefinition, ScheduleDefinitionV2 } from "./schedules/definition";
 import type { CategoryOverrides } from "./categories/types";
@@ -353,6 +354,7 @@ const KNOWN_TEMPLATE_KERNEL_KEYS: ReadonlySet<string> = new Set([
   "linkedElementIds",
   "linkedSystemIds",
   "lastReviewedRevision",
+  "atmosphere",
 ]);
 
 /**
@@ -394,7 +396,7 @@ export function resolveViewProps(
     copyIfDefined(["detailLevel", "scale", "symbolScale", "showLineCodes", "offsetStackedRuns", "cutPattern"]);
   }
   if (locked.has("visual_style")) {
-    copyIfDefined(["visualStyle", "showHiddenLines", "hiddenLineCategories"]);
+    copyIfDefined(["visualStyle", "showHiddenLines", "hiddenLineCategories", "atmosphere"]);
   }
   if (locked.has("discipline")) {
     copyIfDefined(["discipline", "browserGroup", "showReferenceDisciplines"]);
@@ -555,6 +557,8 @@ export interface ViewProps extends ViewGraphicsHints {
   readonly camera3d?: View3dCamera;
   /** 3D views only: the 3D crop box; it crops while `cropView` is on and shows while `showCropBox` is on. */
   readonly cropBox3d?: CropBox3d;
+  /** 3D views only: saved lighting, solar time, HDRI environment, exposure, emitter override, and site-context visibility (`view-atmosphere.ts`). */
+  readonly atmosphere?: ViewAtmosphere;
   /** 3D views only: the user id whose working 3D view this is. */
   readonly workingFor?: string;
 }

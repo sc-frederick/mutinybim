@@ -897,4 +897,40 @@ describe("enclosed-interior lighting & ladder cable tray geometry", () => {
     expect(buswaySolids.length).toBe(3);
     expect(buswaySolids.every((s) => s.materialId === "electrical.switchgear_ansi61")).toBe(true);
   });
+
+  test("atmosphereStateFromView and viewAtmosphereFromState round-trip persisted ViewAtmosphere (#902)", async () => {
+    const { atmosphereStateFromView, viewAtmosphereFromState } = await import("../src/view-atmosphere-sync");
+    const restored = atmosphereStateFromView({
+      lightingPreset: "dusk",
+      useSolarTime: true,
+      localTimeHours: 19.25,
+      dayOfYear: 172,
+      hdriMode: "golden_hour",
+      hdriIntensity: 1.3,
+      hdriRotationDeg: 45,
+      hdriAsBackground: true,
+      exposureOffset: 0.2,
+      emitterDimmer: 1.5,
+      emitterColorTempK: 2700,
+      interiorSpotShadows: false,
+      siteContext: { terrain: true, imagery: false, massing: true, scatter: false },
+    });
+    expect(restored.preset).toBe("evening");
+    expect(restored.useSolarTime).toBe(true);
+    expect(restored.localTimeHours).toBe(19.25);
+    expect(restored.hdriMode).toBe("golden_hour");
+    expect(restored.hdriAsBackground).toBe(true);
+    expect(restored.exposureOffset).toBe(0.2);
+    expect(restored.emitterColorTempK).toBe(2700);
+    expect(restored.siteContext.imagery).toBe(false);
+    expect(restored.siteContext.scatter).toBe(false);
+
+    const persisted = viewAtmosphereFromState(restored);
+    expect(persisted.lightingPreset).toBe("evening");
+    expect(persisted.useSolarTime).toBe(true);
+    expect(persisted.localTimeHours).toBe(19.25);
+    expect(persisted.hdriMode).toBe("golden_hour");
+    expect(persisted.exposureOffset).toBe(0.2);
+    expect(persisted.siteContext).toEqual({ terrain: true, imagery: false, massing: true, scatter: false });
+  });
 });

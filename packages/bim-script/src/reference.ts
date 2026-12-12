@@ -4352,15 +4352,118 @@ export interface RenderingVisualAssetSpec {
   readonly offsetMm?: readonly [number, number, number]; readonly rotationDeg?: readonly [number, number, number];
   readonly castShadow?: boolean; readonly receiveShadow?: boolean;
 }
+export type ViewLightingPreset = "morning" | "noon" | "afternoon" | "evening" | "dusk" | "night" | "night_blackout" | "overcast";
+export type ViewHdriMode = "auto" | "overcast" | "golden_hour" | "studio" | "custom";
+export interface ViewSiteContextVisibility {
+  readonly terrain?: boolean; readonly imagery?: boolean; readonly massing?: boolean; readonly scatter?: boolean;
+}
+export interface ViewAtmosphere {
+  readonly lightingPreset?: ViewLightingPreset;
+  readonly useSolarTime?: boolean; readonly localTimeHours?: number; readonly dayOfYear?: number;
+  readonly hdriMode?: ViewHdriMode; readonly hdriUri?: string | null;
+  readonly hdriIntensity?: number; readonly hdriRotationDeg?: number; readonly hdriAsBackground?: boolean;
+  readonly exposureOffset?: number;
+  readonly emitterDimmer?: number; readonly emitterColorTempK?: number | null;
+  readonly interiorSpotShadows?: boolean;
+  readonly siteContext?: ViewSiteContextVisibility;
+}
 export interface RenderingRealisticViewSpec {
   readonly id?: string; readonly name: string;
   readonly eye: readonly [Measure, Measure, Measure]; readonly target: readonly [Measure, Measure, Measure];
-  readonly fovDeg?: number; readonly lightingPreset?: string; readonly level?: string; readonly discipline?: string;
+  readonly fovDeg?: number; readonly lightingPreset?: ViewLightingPreset;
+  readonly localTimeHours?: number; readonly dayOfYear?: number; readonly exposureOffset?: number;
+  readonly atmosphere?: ViewAtmosphere;
+  readonly level?: string; readonly discipline?: string;
 }
 export interface RenderingWalkthroughPresetSpec {
   readonly id?: string; readonly roomId?: string; readonly roomName?: string; readonly name?: string;
-  readonly eyeHeight?: Measure; readonly lookDirectionDeg?: number; readonly lightingPreset?: string;
+  readonly eyeHeight?: Measure; readonly lookDirectionDeg?: number; readonly lightingPreset?: ViewLightingPreset;
+  readonly localTimeHours?: number; readonly dayOfYear?: number; readonly exposureOffset?: number;
+  readonly atmosphere?: ViewAtmosphere;
   readonly fovDeg?: number; readonly discipline?: string;
+}
+export type StillRenderFormat = "png" | "jpeg" | "webp" | "exr";
+export type StillResolutionPreset = "hd_1080p" | "qhd_1440p" | "uhd_4k" | "square_2k";
+export type StillRenderBackendId = "viewer.realistic" | "viewer.studio" | "viewer.pathtracer";
+export type CameraPathEasing = "linear" | "smoothstep" | "ease_in_out";
+export interface StillSpecInput {
+  readonly viewId?: string; readonly preset?: StillResolutionPreset;
+  readonly width?: number; readonly height?: number; readonly format?: StillRenderFormat;
+  readonly samples?: number; readonly backendId?: StillRenderBackendId; readonly quality?: number;
+  readonly eye?: readonly [Measure, Measure, Measure]; readonly target?: readonly [Measure, Measure, Measure];
+  readonly fovDeg?: number; readonly atmosphere?: ViewAtmosphere; readonly filename?: string;
+}
+export interface StillRenderSpec {
+  readonly viewId?: string; readonly width: number; readonly height: number;
+  readonly format: StillRenderFormat; readonly samples: number; readonly backendId: StillRenderBackendId;
+  readonly quality: number; readonly fovDeg?: number; readonly atmosphere?: ViewAtmosphere; readonly filename?: string;
+}
+export interface CameraPathKeyframeInput {
+  readonly timeSec: number; readonly eye: readonly [Measure, Measure, Measure];
+  readonly target: readonly [Measure, Measure, Measure]; readonly fovDeg?: number;
+  readonly easing?: CameraPathEasing; readonly label?: string; readonly atmosphere?: ViewAtmosphere;
+}
+export interface CameraPathSpecInput {
+  readonly id?: string; readonly name: string; readonly fps?: number; readonly loop?: boolean;
+  readonly keyframes: readonly CameraPathKeyframeInput[];
+}
+export interface MaterialUvInput {
+  readonly scaleU?: number; readonly scaleV?: number;
+  readonly offsetU?: number; readonly offsetV?: number; readonly rotationDeg?: number;
+}
+export interface SiteGeoOrigin {
+  readonly latitudeDeg: number; readonly longitudeDeg: number;
+  readonly elevationMm?: number; readonly trueNorthDeg?: number;
+  readonly basePointMm?: { readonly x: number; readonly y: number };
+}
+export interface GeoBoundingBoxWgs84 {
+  readonly south: number; readonly west: number; readonly north: number; readonly east: number;
+}
+export interface DemElevationGrid {
+  readonly cols: number; readonly rows: number;
+  readonly boundsWgs84: GeoBoundingBoxWgs84;
+  readonly elevationsM: readonly number[];
+  readonly datumOffsetM?: number; readonly nodataValue?: number;
+}
+export interface ImportSiteBuildingsGeoJsonOptions {
+  readonly origin?: SiteGeoOrigin; readonly defaultHeight?: Measure; readonly floorHeight?: Measure;
+  readonly excludeRadius?: Measure; readonly maxFootprints?: number;
+  readonly defaultMaterialId?: string; readonly replace?: boolean;
+}
+export interface ImportSiteDemGridOptions {
+  readonly origin?: SiteGeoOrigin; readonly id?: string; readonly name?: string;
+  readonly role?: "existing" | "proposed"; readonly maxGridDim?: number;
+}
+export interface SiteImageryGeoBoundsSpec {
+  readonly uri: string; readonly boundsWgs84: GeoBoundingBoxWgs84;
+  readonly opacity?: number; readonly origin?: SiteGeoOrigin;
+}
+export type SurfaceDecalKind = "signage" | "artwork" | "marking" | "pavement" | "custom";
+export interface SurfaceDecal {
+  readonly id: string; readonly label?: string; readonly imageUri: string;
+  readonly positionMm: { readonly x: number; readonly y: number; readonly z: number };
+  readonly normal: { readonly x: number; readonly y: number; readonly z: number };
+  readonly widthMm: number; readonly heightMm: number; readonly rotationDeg?: number;
+  readonly opacity?: number; readonly roughness?: number; readonly kind?: SurfaceDecalKind;
+}
+export interface SurfaceDecalInput {
+  readonly id?: string; readonly label?: string; readonly imageUri: string;
+  readonly position: readonly [Measure, Measure, Measure];
+  readonly normal: readonly [number, number, number];
+  readonly width: Measure; readonly height: Measure; readonly rotationDeg?: number;
+  readonly opacity?: number; readonly roughness?: number; readonly kind?: SurfaceDecalKind;
+}
+export interface MaterialPlanarReflectionInput {
+  readonly enabled: boolean; readonly opacity?: number;
+}
+export interface CameraPath {
+  readonly id: string; readonly name: string; readonly fps: number; readonly loop: boolean;
+  readonly keyframes: readonly {
+    readonly timeSec: number;
+    readonly eyeMm: { readonly x: number; readonly y: number; readonly z: number };
+    readonly targetMm: { readonly x: number; readonly y: number; readonly z: number };
+    readonly fovDeg: number; readonly easing?: CameraPathEasing; readonly label?: string; readonly atmosphere?: ViewAtmosphere;
+  }[];
 }
 export interface RenderingExportGlbSummaryOptions {
   readonly detail?: "coarse" | "medium" | "fine"; readonly includeBase64?: boolean;
@@ -4420,12 +4523,13 @@ export interface SiteContextSpec {
   }[];
   readonly replace?: boolean;
 }
+export interface SiteImageryDrape {
+  readonly uri: string;
+  readonly boundsMm: { readonly minX: number; readonly minY: number; readonly maxX: number; readonly maxY: number };
+  readonly opacity?: number;
+}
 export interface SiteVisualContext {
-  readonly imageryDrape?: {
-    readonly uri: string;
-    readonly boundsMm: { readonly minX: number; readonly minY: number; readonly maxX: number; readonly maxY: number };
-    readonly opacity?: number;
-  };
+  readonly imageryDrape?: SiteImageryDrape;
   readonly surroundingMassing?: readonly {
     readonly id: string; readonly label?: string;
     readonly outline: readonly { readonly x: number; readonly y: number }[];
