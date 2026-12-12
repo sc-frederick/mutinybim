@@ -6,7 +6,7 @@ Generated from the code on every change, for people and for agents. For guides a
 
 ## Writing scripts
 
-- [Example scripts](examples.md): 46 whole scripts to copy
+- [Example scripts](examples.md): 47 whole scripts to copy
 - [Recipes](recipes.md): 59 worked tasks
 - Script kit: 473 functions
   - [ctx: the script context](script-kit/ctx.md): 33 functions
