@@ -153,7 +153,7 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
   },
   {
     name: "grouped-lengths",
-    title: "Read grouped lengths",
+    title: "Grouped lengths",
     builds: "Create a window using a metric width or read W101 on the metric Showcase Window Schedule. Check the grouped feet and inches from a site measurement too.",
     topics: ["units", "length", "metric", "parse", "schedule"],
   },

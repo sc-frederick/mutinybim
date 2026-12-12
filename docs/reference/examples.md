@@ -1185,7 +1185,7 @@ export default defineScript({
 });
 ```
 
-## Read grouped lengths
+## Grouped lengths
 
 Create a window using a metric width or read W101 on the metric Showcase Window Schedule. Check the grouped feet and inches from a site measurement too.
 
