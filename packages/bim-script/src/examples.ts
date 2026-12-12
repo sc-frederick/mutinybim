@@ -188,6 +188,13 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["change type", "panelboard", "disconnect", "single line", "equipment"],
   },
   {
+    name: "undo-delete-keeps-phase",
+    title: "Undo a deletion in a different group and phase",
+    builds: "On Showcase E-001, prepare and inspect an isolated review wall, delete it in another active group and phase, then undo your own delete. Check the implicit defaults and explicitly authored membership.",
+    fixture: "showcase",
+    topics: ["undo", "delete", "restore", "active group", "active phase", "wall", "showcase"],
+  },
+  {
     name: "mechanical-details",
     title: "Mechanical details sheet",
     builds: "Two permit-ready CAD mechanical details (RTU on 14 in insulated roof curb with concentric diffuser dog-leg, and ceiling toilet exhaust fan with 6 in hooded exterior wall cap) using halftone/screened hatches, mechanical 2D components, break lines, CAD dimensions, aligned callout stacks, and automated overlap QA on sheet M-501.",

@@ -4418,6 +4418,16 @@ function buildShowcase(modelId: string): ModelState {
       width: 320,
       paragraphs: standardNoteParagraphs("electrical-demolition"),
     },
+    // One existing, isolated review wall; no circuit, systems or protected proof records to delete.
+    {
+      type: "create_view",
+      viewId: "view-undo-phase-review",
+      name: "Undo exercise wall",
+      viewType: "floor_plan",
+      crop: { min: pt(3500, 28300), max: pt(8600, 29700) },
+      props: { discipline: "architecture", level: "Level 1", scale: 50, phaseId: "phase-new", phaseFilterId: "pf-all" },
+    },
+    { type: "place_viewport", viewportId: "vp-undo-phase-review", sheetId: "sheet-e001", viewId: "view-undo-phase-review", center: { x: 150, y: 450 } },
     {
       type: "create_text_note",
       itemId: "note-e001-type-undo-demo",
@@ -4428,6 +4438,10 @@ function buildShowcase(modelId: string): ModelState {
         { runs: [{ text: "SHOWCASE EXERCISE: UNDO AN EQUIPMENT TYPE CHANGE", bold: true }] },
         { runs: [{ text: "In a demo copy, swap SD-RTU-1 to the 60 A fused disconnect from the starter library. Compare the rating labels on E-201." }] },
         { runs: [{ text: "Undo that change. The original disconnect and its circuit return, and the newly added type is removed if no other equipment uses it." }] },
+        { runs: [{ text: "SHOWCASE EXERCISE: DELETE AND UNDO IN ANOTHER PHASE", bold: true }] },
+        { runs: [{ text: "In a fresh demo copy run undo-delete-keeps-phase (prepare-defaults). The inset wall is General / New construction; Undo exercise / Existing is active." }] },
+        { runs: [{ text: "Open the Undo exercise wall view, delete its wall, then Undo your own delete without switching context. Inspect: General / New construction returns." }] },
+        { runs: [{ text: "Optional named case: prepare-authored, delete and Undo. Review target / Site E&SC 2 must return." }] },
       ],
     },
     // Mark SD-1(E) as Existing (halftone solid) and SD-2(D) as Demolished (dashed halftone + TO BE DEMOLISHED) on the One-Line Diagram
