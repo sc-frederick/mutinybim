@@ -208,6 +208,8 @@ jobs:
           cache: npm
       - name: Install
         run: $REPORT --kind lines --name "Install" -- bash -c "$INSTALL"
+      - name: Typecheck the hosted app and its storage tests
+        run: $REPORT --kind tsc --name "Web typecheck" -- node --max-old-space-size=6144 node_modules/typescript/bin/tsc -p apps/mutinybim-web/tsconfig.json
       - name: Start an S3-compatible server (RustFS 1.0.7)
         run: |
           docker run -d --name s3 -p 127.0.0.1:19000:9000 -e RUSTFS_ACCESS_KEY="$MUTINYBIM_TEST_S3_KEY" -e RUSTFS_SECRET_KEY="$MUTINYBIM_TEST_S3_SECRET" \

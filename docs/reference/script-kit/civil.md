@@ -8,6 +8,8 @@ Every example below is a complete script that passes the kit's checks; the kit's
 
 - [`civil.importLandXml`](#civilimportlandxml): Imports LandXML 1.2 TIN surfaces into the model as `civil.grading_surface` elements (`civil.import_landxml_surfaces`).
 - [`civil.featureLine`](#civilfeatureline): Authors a 3D grading feature line (`civil.feature_line`) with absolute elevations, grade-from-previous vertices, or surface-relative offsets; returns its element id.
+- [`civil.terrainWallContact`](#civilterrainwallcontact): Declares which terrain must reach the left or right face of a straight wall, between two plan points along it.
+- [`civil.terrainWallFindings`](#civilterrainwallfindings): Checks one saved terrain-to-wall contact with a length tolerance.
 - [`civil.buildGradingSurface`](#civilbuildgradingsurface): Triangulates feature lines and spot elevations into a Constrained Delaunay TIN (`civil.grading_surface`) with breaklines, pad exclusions, and surface compositing; returns its element id.
 - [`civil.earthwork`](#civilearthwork): Computes prismoidal cut/fill earthwork balance (`civil.earthwork_balance`) with topsoil strip, cut shrink / fill swell factors, subgrade strata, and phase/zone breakdowns.
 - [`civil.gradingDiagnostics`](#civilgradingdiagnostics): Reads authored feature lines, live grading spot/slope annotation counts, and drainage/ADA compliance findings (`civil.grading_diagnostics`).
@@ -47,7 +49,7 @@ Topics: civil, landxml, tin, grading, surface, topography
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true },
@@ -74,7 +76,7 @@ Topics: civil, grading, feature line, building pad, curb, swale, ada, daylight
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true },
@@ -82,6 +84,58 @@ export default defineScript({
   run(ctx) {
     const pad = civil.featureLine(ctx, { name: "Building Pad", role: "building_pad", closed: true, level: "L1", vertices: [{ x: units.ft(10), y: units.ft(10), elevation: units.ft(102), label: "FFE" }, { x: units.ft(50), y: units.ft(10), elevation: units.ft(102), label: "FFE" }, { x: units.ft(50), y: units.ft(40), elevation: units.ft(102), label: "FFE" }, { x: units.ft(10), y: units.ft(40), elevation: units.ft(102), label: "FFE" }] });
     ctx.report("Pad", { pad });
+  },
+});
+```
+
+</details>
+
+## civil.terrainWallContact
+
+Declares which terrain must reach the left or right face of a straight wall, between two plan points along it. The points stay where they are in plan when the wall is later lengthened, moved or turned end for end. Supply an open design feature line with its own elevations, drawn within 5 mm of that face, to also check grade along it.
+
+```ts
+terrainWallContact(ctx: ScriptContext, spec: CivilTerrainWallContactSpec): string
+```
+
+Topics: terrain, grading, exterior wall, junctions
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "civil.grading_surface", "civil.feature_line"] },
+  parameters: {},
+  run(ctx) {
+    civil.terrainWallContact(ctx, { id: "frontage", wallId: "wall-1", wallSide: "left", terrainId: "gs-site", from: { x: units.mm(0), y: units.mm(0) }, to: { x: units.mm(3000), y: units.mm(0) }, gradeLineId: "facade-design" });
+  },
+});
+```
+
+</details>
+
+## civil.terrainWallFindings
+
+Checks one saved terrain-to-wall contact with a length tolerance. Returns status checked with findings, or unavailable when the script cannot read the required model data. The contact check excludes door and window openings at the elevation of the terrain edge. The grade check compares elevations wherever the terrain reaches the wall face.
+
+```ts
+terrainWallFindings(ctx: ScriptContext, id: string, tolerance: Measure): unknown
+```
+
+Topics: terrain, grading, exterior wall, junctions
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "opening", "civil.terrain_wall_contact", "civil.grading_surface", "civil.feature_line"] },
+  parameters: {},
+  run(ctx) {
+    ctx.report("Facade contact and grade", civil.terrainWallFindings(ctx, "frontage", units.mm(10)));
   },
 });
 ```
@@ -101,7 +155,7 @@ Topics: civil, grading, tin, delaunay, surface, breakline, composite, contours
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true },
@@ -129,7 +183,7 @@ Topics: civil, earthwork, cut, fill, shrink, swell, topsoil, subgrade, takeoff
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true, calc: ["civil.earthwork_balance"] },
@@ -158,7 +212,7 @@ Topics: civil, grading, ada, slope, spot elevation, diagnostics, drainage
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true, kinds: ["civil.feature_line", "civil.grading_surface"] },
@@ -186,7 +240,7 @@ Topics: civil, hydrology, tc, time of concentration, kirpich, tr-55, idf, ration
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true },
@@ -213,7 +267,7 @@ Topics: civil, storm, hec-22, hgl, egl, hydraulics, pipe capacity, backwater
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true, kinds: ["part", "run_segment", "zone", "mep_system", "civil.grading_surface"] },
@@ -240,7 +294,7 @@ Topics: civil, hec-22, hgl, egl, backwater, energy loss, freeboard, surcharge
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true },
@@ -267,7 +321,7 @@ Topics: civil, inlet, hec-22, gutter spread, bypass, grate, curb opening, sag
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true },
@@ -294,7 +348,7 @@ Topics: civil, detention, pond, chamber, tr-55, curve number, modified puls, rou
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true },
@@ -321,7 +375,7 @@ Topics: civil, storm, network, runoff, manning, catchment, inlet
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true, kinds: ["part", "run_segment", "zone", "mep_system"] },
@@ -348,7 +402,7 @@ Topics: civil, cover depth, utility crossing, clearance, storm, diagnostics
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true, kinds: ["part", "run_segment", "civil.grading_surface"] },
@@ -375,7 +429,7 @@ Topics: civil, inlet, chart, hec-22, sheet chart, inlet capacity curve
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { ids: [] },
@@ -402,7 +456,7 @@ Topics: civil, fire flow, iso, ifc appendix b, fire water, hydrant, utilities
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true },
@@ -429,7 +483,7 @@ Topics: civil, water demand, sanitary demand, gpd, harmon, utilities, peaking fa
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true },
@@ -456,7 +510,7 @@ Topics: civil, hazen williams, pressure, fire main, water main, thrust block, aw
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true },
@@ -483,7 +537,7 @@ Topics: civil, sanitary, sewer, ten states, manning, slope, self cleansing, pvc
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true },
@@ -510,7 +564,7 @@ Topics: civil, site utilities, water, fire main, sanitary, separation, cover, ha
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true, kinds: ["part", "run_segment", "mep_system", "civil.grading_surface"] },
@@ -537,7 +591,7 @@ Topics: civil, landxml, pipe network, import, alignment, civil 3d, storm, sanita
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true },
@@ -564,7 +618,7 @@ Topics: civil, landxml, export, pipe network, surface, alignment, round-trip
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true, kinds: ["part", "run_segment", "mep_system", "civil.grading_surface"] },
@@ -591,7 +645,7 @@ Topics: civil, parcel, setback, easement, parking bay, open space, esc, lod, lan
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true },
@@ -617,7 +671,7 @@ Topics: civil, site statistics, zoning, far, impervious, open space, ada parking
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true, kinds: ["zone", "slab", "room", "space", "part"], calc: ["civil.site_statistics"] },
@@ -644,7 +698,7 @@ Topics: civil, esc, erosion control, silt fence, lod, inlet protection, soils, p
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true, kinds: ["zone", "part", "construction_stage", "civil.feature_line"], calc: ["civil.esc_quantities"] },
@@ -671,7 +725,7 @@ Topics: civil, landscaping, plant schedule, trees, shrubs, parking buffer, inter
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true, kinds: ["zone", "part"], calc: ["civil.landscape_compliance"] },
@@ -698,7 +752,7 @@ Topics: civil, swept path, autoturn, turning radius, fire apparatus, wb-67, refu
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true, kinds: ["zone", "slab", "civil.feature_line"], calc: ["civil.swept_path"] },
@@ -725,7 +779,7 @@ Topics: civil, zoning, code study, setback, far, impervious, open space, parking
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true, kinds: ["zone"] },
@@ -752,7 +806,7 @@ Topics: civil, site compliance, zoning, esc, landscaping, summary
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: { levels: true, kinds: ["zone", "slab", "room", "space", "part", "construction_stage", "civil.feature_line"] },

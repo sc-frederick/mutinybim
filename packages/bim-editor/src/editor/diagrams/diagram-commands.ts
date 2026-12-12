@@ -1,5 +1,35 @@
-import { PIPING_DIAGRAM_KINDS, diagramKindLabel, diagramNodes, documentIndex, type Command, type DiagramHints, type ModelState, type PipeLabel, type StoredDiagramKind, type ViewElement } from '@permitzip/bim-kernel'
-import { requireAddOns } from '../../contracts/building-model/add-ons'
+import { DIAGRAM_KINDS, PIPING_DIAGRAM_KINDS, diagramGraphDef, diagramKindLabel, diagramKinds, diagramNodes, documentIndex, type Command, type DiagramHints, type DiagramScopePreset, type ModelState, type PipeLabel, type StoredDiagramKind, type ViewElement } from '@permitzip/bim-kernel'
+
+export type { DiagramScopePreset }
+
+/** Return the built-in `systemScope` presets declared by the diagram's add-on, or an empty list for free-form scopes. */
+export function scopePresetsForDiagramKind(kind: StoredDiagramKind): readonly DiagramScopePreset[] {
+  return diagramGraphDef(kind)?.ui?.scopePresets ?? []
+}
+
+/** True when a diagram kind supports composable schematic hints (`showInternalSections`, `showControls`, `systemScope`). */
+export function supportsSchematicHints(kind: StoredDiagramKind): boolean {
+  const ui = diagramGraphDef(kind)?.ui
+  if (ui?.schematicHints !== undefined) return ui.schematicHints
+  return !PIPING_DIAGRAM_KINDS.has(kind) && ui?.treeOrdering !== true
+}
+
+/** True when a diagram kind draws a source-to-load tree supporting load visibility and sibling reordering. */
+export function supportsTreeOrdering(kind: StoredDiagramKind): boolean {
+  return diagramGraphDef(kind)?.ui?.treeOrdering === true
+}
+
+/** Empty-state guidance contributed by the diagram's add-on, with a generic fallback. */
+export function diagramEmptyMessage(kind: StoredDiagramKind): string {
+  return diagramGraphDef(kind)?.ui?.emptyMessage ?? 'nothing to draw yet. Add connected equipment in the model to populate this diagram.'
+}
+
+/** Every live diagram kind available from active `DIAGRAM_GRAPH_POINT` packs (with built-in fallback). */
+export function availableDiagramKinds(): readonly { readonly kind: StoredDiagramKind; readonly label: string }[] {
+  const registered = diagramKinds()
+  if (registered.length > 0) return registered
+  return DIAGRAM_KINDS.map((kind) => ({ kind, label: diagramKindLabel(kind) }))
+}
 
 /** Which systems a piping diagram draws: the risers on a plumbing set (sanitary with its vents, domestic water, gas), or all of them. */
 export const PIPING_SYSTEM_PRESETS = [
@@ -30,6 +60,16 @@ export const PIPE_LABEL_CHOICES: ReadonlyArray<{ readonly id: PipeLabel; readonl
 export const isPipingDiagram = (view: ViewElement): boolean => {
   const kind = view.props?.diagram?.kind
   return kind !== undefined && PIPING_DIAGRAM_KINDS.has(kind)
+}
+
+export const isTreeOrderingDiagram = (view: ViewElement): boolean => {
+  const kind = view.props?.diagram?.kind
+  return kind !== undefined && supportsTreeOrdering(kind)
+}
+
+export const isComposableSchematicDiagram = (view: ViewElement): boolean => {
+  const kind = view.props?.diagram?.kind
+  return kind !== undefined && supportsSchematicHints(kind)
 }
 
 /**
@@ -72,8 +112,9 @@ export function hintsCommand(view: ViewElement, patch: Partial<{ [K in keyof Dia
 /** Where a piece of equipment sits among what its source feeds: the parent and the siblings in drawing order. */
 export function siblingsOf(model: ModelState, view: ViewElement, elementId: string): { parentId: string; ids: string[] } | null {
   const def = view.props?.diagram
-  if (!def || PIPING_DIAGRAM_KINDS.has(def.kind)) return null
-  const graph = requireAddOns().electrical.electricalDiagramGraph(model.elements, def.hints)
+  const graphDef = def ? diagramGraphDef(def.kind) : null
+  if (!def || !graphDef?.ui?.treeOrdering) return null
+  const graph = graphDef.build(model.elements, def.hints ?? {})
   for (const n of diagramNodes(graph)) {
     const i = n.children.findIndex((c) => c.id === elementId)
     if (i >= 0 && n.elementId) return { parentId: n.elementId, ids: n.children.filter((c) => !c.placeholder && c.elementId).map((c) => c.id) }

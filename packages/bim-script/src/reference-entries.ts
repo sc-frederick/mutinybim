@@ -36,7 +36,7 @@ export interface KitRecipe {
   readonly needsModelContent?: boolean;
 }
 
-const KIT = 'import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, branches } from "@permitzip/bim-script";';
+const KIT = 'import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";';
 
 const layout = (body: string, reads = "{ levels: true }") => `${KIT}\nexport default defineScript({\n  kind: "layout",\n  reads: ${reads},\n  parameters: {},\n  run(ctx) {\n${body}\n  },\n});\n`;
 const route = (body: string, reads = "{ levels: true }") => `${KIT}\nexport default defineScript({\n  kind: "route",\n  reads: ${reads},\n  parameters: {},\n  run(ctx) {\n${body}\n  },\n});\n`;
@@ -249,9 +249,9 @@ export default defineScript({
   },
   {
     name: "cost.price",
-    summary: "Price the working model's QTO quantities in-memory with one party's private CostSourceDef (supports Material, Crew Labor Hours, Equipment, Subcontract, Indirects & OH&P breakdowns). Nothing is ever written to the model.",
+    summary: "Price the working model's QTO quantities in-memory with one party's private CostSourceDef (supports Material, Crew Labor Hours, Equipment, Subcontract, Indirects & OH&P breakdowns). Rates can target either `classification` codes OR native model selectors (`classId`, `groupKey`, `typeId`) with optional specificity filters (`sizeGroup`, `systemId`, `systemKind`, `stageId`, `typeId`). Reports `breakdownGaps` whenever a priced rate's breakdown does not sum to its `unitRate` within one minor unit (pricing still uses `unitRate`), and reports `coverage.status: \"unpriced\"` when measured takeoff groups exist but none match the book. Nothing is ever written to the model.",
     signature: "price(ctx: ScriptContext, sourceId: string, reader: ReaderParty, options?: PriceTakeoffOptions): PricedTakeoff",
-    topics: ["cost", "price", "labor", "material", "breakdown", "takeoff", "5d"],
+    topics: ["cost", "price", "labor", "material", "breakdown", "breakdownGaps", "rate breakdown", "takeoff", "5d", "classId", "systemKind", "sizeGroup", "coverage"],
     example: `import { cost, defineScript } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
@@ -283,9 +283,9 @@ export default defineScript({
   },
   {
     name: "cost.takeoff",
-    summary: "Compute native QTO totals from the working model grouped by classification code, stage, and type (quantities only — never prices). Supports CSI 2018, UniFormat II, and custom firm systems.",
+    summary: "Compute native QTO totals from the working model grouped by classification code, stage, type/class, sizeGroup, and MEP system (`classId`, `systemId`, `systemKind` — separating e.g. domestic water vs refrigerant copper and sanitary vs condensate PVC). Electrical branch circuits also emit 3D Manhattan `qto.conductor_length` / `qto.ground_length` when explicit `lengthFt` is unset. Quantities only — never prices.",
     signature: "takeoff(ctx: ScriptContext, options?: TakeoffOptions): readonly TakeoffTotal[]",
-    topics: ["cost", "qto", "takeoff", "quantities", "csi", "uniformat", "5d"],
+    topics: ["cost", "qto", "takeoff", "quantities", "csi", "uniformat", "5d", "systemId", "systemKind", "conductor_length"],
     example: `import { cost, defineScript } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
@@ -414,7 +414,7 @@ export default defineScript({
   },
   {
     name: "schedule.analyzeGantt",
-    summary: "Run the kernel Critical Path Method (CPM) engine on the working model: computes critical path, total/free float, WBS parent Design Phase summary rollups, baseline slippage, unscheduled stages, dependency violations, and cycle checks.",
+    summary: "Run the kernel Critical Path Method (CPM) engine on the working model: computes critical path, total/free float, WBS parent Design Phase summary rollups, baseline slippage, unscheduled stages, dependency violations, and cycle checks. `dataDate` is the option, else 35% through the planned span, else null with `dataDateSource: \"none\"`; the kit never reads the clock.",
     signature: "analyzeGantt(ctx: ScriptContext, options?: { readonly dataDate?: string }): GanttScheduleAnalysis",
     topics: ["schedule", "4d", "gantt", "cpm", "critical path", "float", "wbs", "baseline", "variance"],
     example: `import { defineScript, schedule } from "@permitzip/bim-script";
@@ -423,7 +423,7 @@ export default defineScript({
   reads: { kinds: ["construction_stage", "organization", "part"] },
   parameters: {},
   run(ctx) {
-    const analysis = schedule.analyzeGantt(ctx);
+    const analysis = schedule.analyzeGantt(ctx, { dataDate: "2026-08-15" });
     ctx.report("CPM summary", { stages: analysis.stages.length, critical: analysis.criticalStageIds.length, violations: analysis.dependencyViolations.length });
   },
 });
@@ -723,10 +723,10 @@ export default defineScript({
   },
   {
     name: "routes.along",
-    summary: "A duct, pipe or conduit run through the points in order; the kernel places elbows (conduit: bends at the trade size's minimum radius), and `slope` makes a drain fall along it. `capEnd: true` closes the run's free end with a cap (an end cap). Starting on a straight piece's open end (`from: routes.atRunEnd(…)`), the first leg has to leave it straight out, or the kernel refuses the route; `turnAtStart: true` lets that first leg turn with its elbow right on the end instead (the kernel refuses a turn it can't make there and says why, for example a piece too short for the elbow, a size change, or a rectangular duct turning up or down; it has no effect on any other start, such as a fitting's open port). A height change between two points rises straight up (`riseStyle: \"vertical\"`, the default) or on a slope of 60°, 45° or 22½° (`riseStyle: \"60\" | \"45\" | \"22.5\"`) where the run's fittings make that bend (PVC and cast iron drains have 1/6 and 1/16 bends; the kernel refuses an angle the fittings don't make, in words). When `from` or `to` is a side `run_branch` on a level trunk, the point at that end must be on the trunk in plan (see routes.branch).",
+    summary: "A duct, pipe or conduit run through the points in order; the kernel places elbows (conduit: bends at the trade size's minimum radius), and `slope` makes a drain fall along it. Pass `pumped: true` for pressurized or lifted discharge on gravity systems (sets `flow.pumped: true` and skips gravity slope pitching and slope checks; auto-detected when starting from a pump discharge connector or continuing a pumped run). Inline accessories (`duct_accessory`, `pipe_accessory`, or connectors with explicit `role: \"passthrough\"`) pass downstream flow upstream automatically, and saving a `part_type` refreshes serving run flows in the same commit. `capEnd: true` closes the run's free end with a cap (an end cap). Starting on a straight piece's open end (`from: routes.atRunEnd(…)`), the first leg has to leave it straight out, or the kernel refuses the route; `turnAtStart: true` lets that first leg turn with its elbow right on the end instead (the kernel refuses a turn it can't make there and says why, for example a piece too short for the elbow, a size change, or a rectangular duct turning up or down; it has no effect on any other start, such as a fitting's open port). A height change between two points rises straight up (`riseStyle: \"vertical\"`, the default) or on a slope of 60°, 45° or 22½° (`riseStyle: \"60\" | \"45\" | \"22.5\"`) where the run's fittings make that bend (PVC and cast iron drains have 1/6 and 1/16 bends; the kernel refuses an angle the fittings don't make, in words). When `from` or `to` is a side `run_branch` on a level trunk, the point at that end must be on the trunk in plan (see routes.branch).",
     signature: "along(ctx: ScriptContext, spec: RouteSpec): RouteHandle",
     example: route(`    routes.along(ctx, { level: "L1", domain: "pipe", size: routes.pipe(units.in(3), "pvc"), system: { id: "san-1", kind: "sanitary" }, height: units.ft(-1), slope: { rise: units.in(0.25), per: units.ft(1) }, points: [{ x: units.ft(0), y: units.ft(0) }, { x: units.ft(40), y: units.ft(0) }] });`),
-    topics: ["route", "duct", "pipe", "run", "slope", "drain", "sanitary", "gravity", "conduit", "rise", "60 degree", "22.5 degree", "offset", "cap", "end cap", "close the end"],
+    topics: ["route", "duct", "pipe", "run", "slope", "drain", "sanitary", "gravity", "pumped", "force main", "sump pump", "lifted discharge", "passthrough", "conduit", "rise", "60 degree", "22.5 degree", "offset", "cap", "end cap", "close the end"],
   },
   {
     name: "routes.conduit",
@@ -744,10 +744,10 @@ export default defineScript({
   },
   {
     name: "routes.branch",
-    summary: "The kernel places a tap, tee or wye where the branch leaves the trunk. For a side branch on a level trunk, put the first point within its drawn width in plan. On single-line pipe, put the point on the centreline. The connector tolerance applies in both cases. With `face: \"top\" | \"bottom\"` and `to`, `points` may be omitted for a straight vertical drop or rise directly off the trunk centreline.",
+    summary: "The kernel places a tap, tee or wye where the branch leaves the trunk. For a side branch on a level trunk, put the first point within its drawn width in plan. On single-line pipe, put the point on the centreline. The connector tolerance applies in both cases. With `face: \"top\" | \"bottom\"` and `to`, `points` may be omitted for a straight vertical drop or rise directly off the trunk centreline. Pass `pumped: true` for pressurized/lifted discharge on gravity systems (`flow.pumped: true`, skips gravity slope pitching/checks; auto-detected when branching from or continuing a pumped run).",
     signature: "branch(ctx: ScriptContext, spec: Omit<RouteSpec, \"points\" | \"turnAtStart\"> & { trunk: string; face?: \"top\" | \"bottom\"; points?: RouteSpec[\"points\"] }): RouteHandle",
     example: route(`    const main = routes.along(ctx, { level: "L1", domain: "duct", size: routes.rect(units.in(16), units.in(10)), system: { id: "sa-1", kind: "supply_air" }, height: units.ft(9), points: [{ x: units.ft(0), y: units.ft(0) }, { x: units.ft(40), y: units.ft(0) }] });\n    routes.branch(ctx, { trunk: main.segment(1), level: "L1", domain: "duct", size: routes.round(units.in(8)), system: { id: "sa-1", kind: "supply_air" }, points: [{ x: units.ft(10), y: units.ft(0) }, { x: units.ft(10), y: units.ft(10) }] });`),
-    topics: ["branch", "tee", "tap", "wye", "takeoff", "vertical drop", "top face", "bottom face"],
+    topics: ["branch", "tee", "tap", "wye", "takeoff", "vertical drop", "top face", "bottom face", "pumped", "force main"],
   },
   {
     name: "routes.removeBranch",
@@ -765,17 +765,17 @@ export default defineScript({
   },
   {
     name: "routes.drop",
-    summary: "The route, then straight down (or up) at its last point to a height above another level; the kernel cuts the riser at each floor.",
+    summary: "The route, then straight down (or up) at its last point to a height above another level; the kernel cuts the riser at each floor. Pass `pumped: true` for pressurized/lifted discharge on gravity systems (`flow.pumped: true`, skips gravity slope pitching/checks; auto-detected when starting from a pump discharge connector or continuing a pumped run).",
     signature: "drop(ctx: ScriptContext, spec: RouteSpec & { toLevel: string; heightAbove: Measure }): RouteHandle",
     example: route(`    routes.drop(ctx, { level: "L2", toLevel: "L1", heightAbove: units.ft(1), domain: "pipe", size: routes.pipe(units.in(2), "copper"), system: { id: "dcw-1", kind: "domestic_cold_water" }, height: units.ft(9), points: [{ x: units.ft(0), y: units.ft(0) }, { x: units.ft(5), y: units.ft(0) }] });`),
-    topics: ["riser", "drop", "vertical", "stack"],
+    topics: ["riser", "drop", "vertical", "stack", "pumped", "force main"],
   },
   {
     name: "routes.connectInto",
-    summary: "Connects open ends (fixture connectors, run ends) into a run or the nearest one, with the system's fittings and slope.",
-    signature: "connectInto(ctx: ScriptContext, spec: { from: { elementId: string; port: string }[]; into: string; id?: string }): string",
+    summary: "Connects open ends (fixture connectors, pump discharges, run ends) into a run or the nearest one, with the system's fittings and slope. Pass `pumped: true` for pressurized/lifted discharge on gravity systems (`flow.pumped: true`, skips gravity slope pitching/checks; auto-detected when starting from a pump discharge connector or continuing a pumped run).",
+    signature: "connectInto(ctx: ScriptContext, spec: { from: readonly { elementId: string; port: string }[]; into: string; id?: string; pumped?: boolean }): string",
     example: route(`    routes.connectInto(ctx, { from: [{ elementId: "wc-1", port: "waste" }, { elementId: "lav-1", port: "waste" }], into: "nearest" });`),
-    topics: ["connect fixtures", "drain", "into", "auto connect", "many fixtures"],
+    topics: ["connect fixtures", "drain", "into", "auto connect", "many fixtures", "pumped", "force main", "sump pump", "lifted discharge"],
   },
   {
     name: "routes.legalAngles",
@@ -797,6 +797,24 @@ export default defineScript({
     signature: "setSystemGraphics(ctx: ScriptContext, systemId: string, changes: { colour?: string | null; pattern?: SystemLinePattern | null; weight?: SystemLineWeight | null; lineCode?: string | null }): void",
     example: route(`    routes.along(ctx, { level: "L1", domain: "pipe", size: routes.pipe(units.in(4), "pvc"), system: { id: "san-1", kind: "sanitary" }, height: units.ft(-1), points: [{ x: units.ft(0), y: units.ft(0) }, { x: units.ft(40), y: units.ft(0) }] });\n    routes.setSystemGraphics(ctx, "san-1", { pattern: "solid", weight: "medium", lineCode: "SAN" });`),
     topics: ["system graphics", "line pattern", "line weight", "line code", "schematic", "colour", "piping style"],
+  },
+  {
+    name: "routes.reachableFrom",
+    summary: "Every part, segment and fitting reachable from `seeds`, and the segments and fittings (of `system`, when given) none of them reaches. Walks part.links, run_fitting.ports[].link, run_fitting.host and run_segment.links/branches both ways, so equipment joined through a fitting port counts as connected. Reads part, run_segment, run_fitting (and mep_system to name a system).",
+    signature: "reachableFrom(ctx: ScriptContext, options: ReachableFromOptions): RunReachability",
+    topics: ["reachability", "connectivity", "orphan", "disconnected", "fitting port", "run graph", "routes"],
+    example: `import { defineScript, routes } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { kinds: ["part", "run_segment", "run_fitting", "mep_system"] },
+  parameters: {},
+  run(ctx) {
+    const seeds = ctx.model.ofKind("part").map((p) => p.id);
+    const r = routes.reachableFrom(ctx, { seeds });
+    ctx.report("Reachability", { reached: r.reachable.length, unreachable: r.unreachable });
+  },
+});
+`,
   },
   {
     name: "parts.previewTypeReload",
@@ -839,10 +857,10 @@ export default defineScript({
   },
   {
     name: "PartBuilder.planSymbol",
-    summary: "Adds 2D plan symbol primitives (`circle`, `rect`, `line`, `arc`, `polyline`, `text`) with `units: \"paper\"` (pure annotative symbols like receptacles/switches), `units: \"model\"` (true 1:1 scale like 2×4 fixtures/equipment, with proportional text `heightMm / viewScale`), `minPaperMm` (hybrid floor that uniformly scales geometry + embedded text together on small-scale 1/8\" plans), `detailLevels`, `fill: \"mask\" | \"solid\"`, conditional `when` rules, `mask: true` text wipeouts, and `upright` / `uprightOffset` wall-safe subscripts. `polyline` defaults `closed` to `false` when omitted; `rect` also accepts `{ min: [x1, y1], max: [x2, y2] }` as a shorthand for `center` + `size`.",
+    summary: "Adds 2D plan symbol primitives (`circle`, `rect`, `line`, `arc`, `polyline`, `text`) with `units: \"paper\"` (pure annotative symbols like receptacles/switches), `units: \"model\"` (true 1:1 scale like 2×4 fixtures/equipment, with proportional text `heightMm / viewScale`), `minPaperMm` (hybrid floor that uniformly scales geometry + embedded text together on small-scale 1/8\" plans), `detailLevels`, `fill: \"mask\" | \"solid\"`, conditional `when` rules, `mask: true` text wipeouts, `orientation: \"upright\" | \"with_part\"` on `text` (so glyphs like wall-switch symbols can rotate with the element), and `upright` / `uprightOffset` wall-safe subscripts/superscripts. `polyline` defaults `closed` to `false` when omitted; `rect` also accepts `{ min: [x1, y1], max: [x2, y2] }` as a shorthand for `center` + `size`.",
     signature: "planSymbol(primitives: readonly PlanSymbolPrimitive[]): PartBuilder",
     example: part(`    const b = parts.part("Wall Sensor", { type: "24V", category: "electrical_device", hosting: "wall_face" });\n    b.box({ length: units.in(3), width: units.in(1), height: units.in(4.5) });\n    b.planSymbol([{ kind: "line", from: [0, 0], to: [0, 1.4], pen: "medium", units: "paper" }, { kind: "circle", center: [0, 2.8], radius: 1.4, fill: "mask", pen: "medium", units: "paper" }, { kind: "text", at: [0, 2.8], text: "WS", heightMm: 1.5, mask: true, units: "paper" }]);\n    ctx.parts.define("acme.wall_sensor.24v", b.build());`),
-    topics: ["plan symbol", "annotative", "paper units", "minPaperMm", "conditional symbol", "when", "mask", "circle", "wall_face"],
+    topics: ["plan symbol", "annotative", "paper units", "minPaperMm", "conditional symbol", "when", "mask", "circle", "wall_face", "orientation", "with_part", "rotate text"],
   },
   {
     name: "parts.setPlanSymbol",
@@ -889,10 +907,10 @@ export default defineScript({
   {
     name: "PartBuilder.connector",
     summary:
-      'A connector on a face, pointing out of it: duct, pipe, gas or electrical, with its registered `systemKind` (e.g. `"supply_air"`, `"domestic_cold_water"`, `"natural_gas"`, `"compressed_air"`, `"vacuum"`, `"process_water"`, `"power"`, `"other"` — inspect live via `parts.systemKinds(domain?)` or `bim_script_reference({ topic: "Connector system kinds" })`), size, and `endType` (use exact add-on IDs for duct and pipe — e.g. `"mechanical.slip"`, `"mechanical.flanged"`, `"plumbing_gas.sweat"`, `"plumbing_gas.threaded"`, `"plumbing_gas.flare"`, `"mechanical.brazed"`; full live list via `bim_script_reference({ topic: "Connector end types" })`; omit `endType` for electrical `shape: "none"`). Faces are the first body\'s (envelope) or, with of "body", the box around everything built.',
-    signature: "connector(face: Face, c: ConnectorSpec & { offset?: [Length, Length] }, of?: \"envelope\" | \"body\"): PartBuilder",
-    example: part(`${BOX}\n    b.connector("top", { id: "supply", label: "Supply", domain: "duct", systemKind: "supply_air", shape: "rect", width: units.in(12), height: units.in(8), endType: "mechanical.slip" });\n    b.connector("front", { id: "cw", label: "Cold water", domain: "pipe", systemKind: "domestic_cold_water", shape: "round", diameter: units.in(0.75), endType: "plumbing_gas.sweat" });\n    b.connector("back", { id: "air", label: "Compressed air", domain: "pipe", systemKind: "compressed_air", shape: "round", diameter: units.in(0.75), endType: "plumbing_gas.threaded" });\n    b.connector("left", { id: "power", label: "Power", domain: "electrical", systemKind: "power", shape: "none" });\n    ctx.parts.define("acme.box.24", b.build());`),
-    topics: ["connector", "systemKind", "system kind", "compressed_air", "vacuum", "process_water", "endType", "end type", "duct connection", "duct connector", "pipe connection", "pipe connector", "gas", "refrigerant", "flare", "brazed", "electrical connection", "power"],
+      'A connector on a face, pointing out of it: duct, pipe, gas or electrical, with its registered `systemKind` (e.g. `"supply_air"`, `"domestic_cold_water"`, `"natural_gas"`, `"compressed_air"`, `"vacuum"`, `"process_water"`, `"power"`, `"other"` — inspect live via `parts.systemKinds(domain?)` or `bim_script_reference({ topic: "Connector system kinds" })`), size, explicit network `role` (`"source" | "load" | "passthrough"` — e.g. `"source"` on discharge, `"load"` on equipment water/power inlets, `"passthrough"` on inline devices), optional `openAsDesigned: true` for ports intentionally open to atmosphere/space, and `endType` (use exact add-on IDs for duct and pipe — e.g. `"mechanical.slip"`, `"mechanical.flanged"`, `"plumbing_gas.sweat"`, `"plumbing_gas.threaded"`, `"plumbing_gas.flare"`, `"mechanical.brazed"`; full live list via `bim_script_reference({ topic: "Connector end types" })`; omit `endType` for electrical `shape: "none"`). Faces are the first body\'s (envelope) or, with of "body", the box around everything built.',
+    signature: "connector(face: Face, c: ConnectorOnFace, of?: \"envelope\" | \"body\"): PartBuilder",
+    example: part(`${BOX}\n    b.connector("top", { id: "supply", label: "Supply", domain: "duct", systemKind: "supply_air", shape: "rect", width: units.in(12), height: units.in(8), role: "source", endType: "mechanical.slip" });\n    b.connector("front", { id: "cw", label: "Cold water", domain: "pipe", systemKind: "domestic_cold_water", shape: "round", diameter: units.in(0.75), role: "load", endType: "plumbing_gas.sweat" });\n    b.connector("back", { id: "air", label: "Compressed air", domain: "pipe", systemKind: "compressed_air", shape: "round", diameter: units.in(0.75), role: "passthrough", endType: "plumbing_gas.threaded" });\n    b.connector("left", { id: "power", label: "Power", domain: "electrical", systemKind: "power", shape: "none", role: "load" });\n    ctx.parts.define("acme.box.24", b.build());`),
+    topics: ["connector", "connector role", "role", "source", "load", "passthrough", "openAsDesigned", "open_as_designed", "systemKind", "system kind", "compressed_air", "vacuum", "process_water", "endType", "end type", "duct connection", "duct connector", "pipe connection", "pipe connector", "gas", "refrigerant", "flare", "brazed", "electrical connection", "power"],
   },
   {
     name: "PartBuilder.build",
@@ -1016,10 +1034,10 @@ export default defineScript({
   {
     name: "PartBuilder.connectorAt",
     summary:
-      'A connector at an exact point of the part (x to the front, y to the left, z up), facing out of a face: an outlet on a section, a stub on a hood. Pass an exact add-on `endType` ID for duct and pipe connectors (see `bim_script_reference({ topic: "Connector end types" })`).',
-    signature: "connectorAt(c: ConnectorSpec & { at: [Length, Length, Length]; facing: Face }): PartBuilder",
-    example: part(`${BOX}\n    b.connectorAt({ id: "supply", label: "Supply air", domain: "duct", systemKind: "supply_air", shape: "rect", width: units.in(10), height: units.in(6), at: [units.in(0), units.in(0), units.in(12)], facing: "top", endType: "mechanical.flanged" });\n    b.connectorAt({ id: "drain", label: "Condensate drain", domain: "pipe", systemKind: "condensate", shape: "round", diameter: units.in(0.75), at: [units.in(12), units.in(-4), units.in(2)], facing: "front", endType: "plumbing_gas.threaded" });\n    b.connectorAt({ id: "line", label: "Refrigerant suction", domain: "pipe", systemKind: "refrigerant", shape: "round", diameter: units.in(0.5), at: [units.in(12), units.in(4), units.in(2)], facing: "front", endType: "plumbing_gas.flare" });\n    ctx.parts.define("acme.box.24", b.build());`),
-    topics: ["connector", "endType", "end type", "pipe connector", "duct connector", "condensate", "drain connection", "refrigerant", "flare", "brazed", "exact position"],
+      'A connector at an exact point of the part (x to the front, y to the left, z up), facing out of a face: an outlet on a section, a stub on a hood. Accepts explicit network `role` (`"source" | "load" | "passthrough"`), optional `openAsDesigned: true` for ports intentionally open to atmosphere/space, and an exact add-on `endType` ID for duct and pipe connectors (see `bim_script_reference({ topic: "Connector end types" })`).',
+    signature: "connectorAt(c: ConnectorAtSpec): PartBuilder",
+    example: part(`${BOX}\n    b.connectorAt({ id: "supply", label: "Supply air", domain: "duct", systemKind: "supply_air", shape: "rect", width: units.in(10), height: units.in(6), at: [units.in(0), units.in(0), units.in(12)], facing: "top", role: "source", endType: "mechanical.flanged" });\n    b.connectorAt({ id: "drain", label: "Condensate drain", domain: "pipe", systemKind: "condensate", shape: "round", diameter: units.in(0.75), at: [units.in(12), units.in(-4), units.in(2)], facing: "front", role: "load", endType: "plumbing_gas.threaded" });\n    b.connectorAt({ id: "line", label: "Refrigerant suction", domain: "pipe", systemKind: "refrigerant", shape: "round", diameter: units.in(0.5), at: [units.in(12), units.in(4), units.in(2)], facing: "front", role: "passthrough", endType: "plumbing_gas.flare" });\n    ctx.parts.define("acme.box.24", b.build());`),
+    topics: ["connector", "connector role", "role", "source", "load", "passthrough", "openAsDesigned", "open_as_designed", "endType", "end type", "pipe connector", "duct connector", "condensate", "drain connection", "refrigerant", "flare", "brazed", "exact position"],
   },
   {
     name: "PartBuilder.instanceParam",
@@ -1038,7 +1056,7 @@ export default defineScript({
   {
     name: "building.walls",
     summary:
-      'Walls along the points, one per leg; `closed` joins the last point to the first. A fixed `height`, or a `top`: `{ level, offset }` (up to a level; `topLevel` / `topOffset` say the same), "structure above" (the underside of the slab or deck over it), "ceiling", "roof" (sloped under a pitched roof), or `{ to, offset }`. The height then follows it. `base`: "slab below" (the top of the floor under it) or `{ offset }` off the level. Returns the chain (element(1) is the first wall).',
+      'Walls along the points, one per leg; `closed` joins the last point to the first. A fixed `height`, or a `top`: `{ level, offset }` (up to a level; `topLevel` / `topOffset` say the same), "structure above" (the underside of the slab or deck over it), "ceiling", "roof" (sloped under a pitched roof), or `{ to, offset }`. To attach the wall to a particular slab, use `top: { to: "structure above", elementId: slabId, offset }`. The height then follows it. `base`: "slab below" (the top of the floor under it) or `{ offset }` off the level. Returns the chain (element(1) is the first wall).',
     signature: "walls(ctx: ScriptContext, spec: ChainSpec): ChainHandle",
     example: layout(
       `${WALLS}\n    // Exterior walls on Level 1 that run up to Level 2 and follow it if its elevation changes.\n    building.walls(ctx, { level: "L1", points: [{ x: units.ft(0), y: units.ft(30) }, { x: units.ft(30), y: units.ft(30) }], thickness: units.in(8), topLevel: "L2" });\n    // A floor on Level 2, partitions run to its underside, and one 6 in under Level 2 standing on the slab below.\n    building.floor(ctx, { level: "L2", points: [{ x: units.ft(0), y: units.ft(0) }, { x: units.ft(30), y: units.ft(0) }, { x: units.ft(30), y: units.ft(20) }, { x: units.ft(0), y: units.ft(20) }], thickness: units.in(8) });\n    building.walls(ctx, { level: "L1", points: [{ x: units.ft(10), y: units.ft(0) }, { x: units.ft(10), y: units.ft(20) }], thickness: units.in(5), top: "structure above" });\n    building.walls(ctx, { level: "L1", points: [{ x: units.ft(20), y: units.ft(0) }, { x: units.ft(20), y: units.ft(20) }], thickness: units.in(5), top: { level: "L2", offset: units.in(-6) }, base: "slab below" });`,
@@ -1103,10 +1121,10 @@ export default defineScript({
   },
   {
     name: "building.beam",
-    summary: "A structural beam from `from` to `to` (top aligned to `level` + optional `baseOffset`) with AISC `section`, `grade`, `elasticModulus` (E), `camber`, and `mark`; returns its id.",
-    signature: "beam(ctx: ScriptContext, spec: { readonly level: string; readonly from: PlanPoint; readonly to: PlanPoint; readonly section?: string; readonly grade?: string; readonly elasticModulus?: Measure; readonly camber?: Measure; readonly mark?: string; readonly baseOffset?: Measure; readonly typeId?: string; readonly classId?: string; readonly material?: string; readonly values?: Readonly<Record<string, number | string | boolean>>; readonly id?: string }): string",
+    summary: "A structural beam from `from` to `to` (top aligned to `level` + optional `baseOffset`) with rectangular `width`/`depth` or AISC `section`, `grade`, `elasticModulus` (E), `camber`, and `mark`; returns its id.",
+    signature: "beam(ctx: ScriptContext, spec: { readonly level: string; readonly from: PlanPoint; readonly to: PlanPoint; readonly width?: Measure; readonly depth?: Measure; readonly section?: string; readonly grade?: string; readonly elasticModulus?: Measure; readonly camber?: Measure; readonly mark?: string; readonly baseOffset?: Measure; readonly typeId?: string; readonly classId?: string; readonly material?: string; readonly values?: Readonly<Record<string, number | string | boolean>>; readonly id?: string }): string",
     example: layout(`    building.beam(ctx, { level: "L2", from: { x: units.ft(0), y: units.ft(14) }, to: { x: units.ft(18), y: units.ft(14) }, section: "W16X26", grade: "A992", elasticModulus: units.of("stress", 29000, "ksi"), mark: "B1" });`),
-    topics: ["beam", "framing", "steel", "wide flange", "structure", "deflection", "elastic modulus"],
+    topics: ["beam", "framing", "steel", "concrete", "wide flange", "structure", "width", "depth", "deflection", "elastic modulus"],
   },
   {
     name: "building.footing",
@@ -1365,7 +1383,7 @@ export default defineScript({
     summary: "Points placed equipment at another type. Each part stays where it is, with its mark and its connections. The new type supplies the geometry, the parameters and, for electrical equipment, the single-line symbol.",
     signature: "changeType(ctx: ScriptContext, spec: { parts: string | readonly string[]; type: string }): void",
     example: layout(`    const level = building.level(ctx, { name: "Level 1", elevation: units.ft(0) });\n    const placed = equipment.place(ctx, { level, type: "builtin:disconnect-fused-60-480@1", at: { x: units.ft(8), y: units.ft(4) }, mark: "P2", values: { panel_name: "P2" } });\n    equipment.changeType(ctx, { parts: placed.id, type: "builtin:panelboard-225-mcb@1" });`),
-    topics: ["change type", "panelboard", "disconnect", "single line", "symbol", "equipment type"],
+    topics: ["change type", "panelboard", "swap disconnect", "single line", "symbol", "equipment type"],
   },
   {
     name: "documents.reviewAudienceDates",
@@ -1427,6 +1445,20 @@ export default defineScript({
     topics: ["sheet", "rename", "title block fields", "sheet group", "sort order"],
   },
   {
+    name: "documents.inspectSheet",
+    summary: "Returns normalized `SheetSummary` metadata for one sheet looked up by id, number, or title, reading `sheet.props` cleanly (`id`, `number`, `title`, `discipline`, `group`, `sortOrder`, `titleBlock`, `fields`, `viewportCount`).",
+    signature: "inspectSheet(ctx: ScriptContext, sheetRef: string): SheetSummary",
+    example: layout(`    documents.sheet(ctx, { number: "M-101", name: "Mechanical plan, Level 1", discipline: "mechanical", group: "Mechanical", sortOrder: 401 });\n    const info = documents.inspectSheet(ctx, "M-101");\n    ctx.report("Sheet metadata", { id: info.id, discipline: info.discipline, group: info.group, viewportCount: info.viewportCount });`, '{ levels: true, kinds: ["sheet", "viewport"] }'),
+    topics: ["sheet", "inspect sheet", "sheet metadata", "discipline", "sheet group", "sort order", "viewport count", "title block"],
+  },
+  {
+    name: "documents.sheets",
+    summary: "Lists normalized `SheetSummary` metadata (`id`, `number`, `title`, `discipline`, `group`, `sortOrder`, `titleBlock`, `fields`, `viewportCount`) for every live sheet in the model, sorted by `sortOrder` then numeric sheet number.",
+    signature: "sheets(ctx: ScriptContext): readonly SheetSummary[]",
+    example: layout(`    documents.sheet(ctx, { number: "M-101", name: "Mechanical plan", discipline: "mechanical", sortOrder: 401 });\n    documents.sheet(ctx, { number: "P-101", name: "Plumbing plan", discipline: "plumbing", sortOrder: 601 });\n    const list = documents.sheets(ctx);\n    ctx.report("Sheets", list.map((s) => ({ number: s.number, discipline: s.discipline, viewports: s.viewportCount })));`, '{ levels: true, kinds: ["sheet", "viewport"] }'),
+    topics: ["sheets", "list sheets", "sheet index", "sheet metadata", "discipline", "sort order"],
+  },
+  {
     name: "documents.planView",
     summary: "A floor plan of one level (for a discipline, scale, Revit-standard `viewTopRef`: \"level_above\" | \"associated_level\" | \"unlimited\", `viewTop`/`cutHeight`/`viewBottom`/`viewDepth`, `browserGroup`, `sortOrder`, detailLevel, symbolScale, showLineCodes, `offsetStackedRuns`, `showReferenceDisciplines`, per-category/service overrides including singleLineBelow, and `hideDrafting`); returns the view's id. `hideDrafting: [\"tags\"]` hides this plan's equipment labels and automatic marks; enlarged-plan callouts stay until `\"callouts\"` is listed. Ceiling plans take the same fields. Under-slab plumbing note: `viewBottom` is signed height above the level (pass negative, e.g. `viewBottom: units.ft(-4)`, to include under-slab drains), while `viewDepth` is ALWAYS non-negative (`>= 0`, extra depth below `viewBottom`, e.g. `viewDepth: units.ft(0)` or `viewBottom: units.ft(0), viewDepth: units.ft(4)` — negative `viewDepth` fails `viewDepthMm >= 0`).",
     signature: "planView(ctx: ScriptContext, spec: PlanViewSpec): string",
@@ -1435,10 +1467,10 @@ export default defineScript({
   },
   {
     name: "documents.setView",
-    summary: "Changes a view's `viewTopRef` (\"level_above\" | \"associated_level\" | \"unlimited\"), `viewTop`/`cutHeight`/`viewBottom`/`viewDepth`, `browserGroup`, `sortOrder`, detail level (coarse/medium/fine), visual style, annotative `symbolScale` (0.5–3.0), inline service codes, `offsetStackedRuns`, `showReferenceDisciplines`, scale, discipline, per-category/service graphics overrides (including singleLineBelow), or drafting visibility (`hideDrafting`). `hideDrafting: [\"tags\"]` hides this view's equipment labels and automatic marks; enlarged-plan callouts stay until `\"callouts\"` is listed. For under-slab plumbing views, set negative `viewBottom` (e.g. `units.ft(-4)`) and non-negative `viewDepth` (`>= 0`); never pass negative `viewDepth`.",
+    summary: "Changes a view's `viewTopRef` (\"level_above\" | \"associated_level\" | \"unlimited\"), `viewTop`/`cutHeight`/`viewBottom`/`viewDepth`, `browserGroup`, `sortOrder`, detail level (coarse/medium/fine), visual style, annotative `symbolScale` (0.5–3.0), inline service codes, `offsetStackedRuns`, `showReferenceDisciplines`, scale, discipline, per-category/service graphics overrides (including singleLineBelow), drafting visibility (`hideDrafting`), or partial live-diagram `diagramHints` (merged in place into `view.props.diagram.hints`, e.g. `compact`, `maxWidthMm`, `labels`, `textOffsets`, `pins`; refused on non-diagram views). `hideDrafting: [\"tags\"]` hides this view's equipment labels and automatic marks; enlarged-plan callouts stay until `\"callouts\"` is listed. For under-slab plumbing views, set negative `viewBottom` (e.g. `units.ft(-4)`) and non-negative `viewDepth` (`>= 0`); never pass negative `viewDepth`.",
     signature: "setView(ctx: ScriptContext, viewId: string, changes: ViewChanges): void",
     example: layout(`    const plan = documents.planView(ctx, { level: "L1", name: "Level 1 - Plumbing", discipline: "plumbing" });\n    documents.setView(ctx, plan, { viewTopRef: "level_above", viewBottom: units.ft(-4), viewDepth: units.ft(0), browserGroup: "Plumbing", sortOrder: 300, detailLevel: "medium", showLineCodes: true, offsetStackedRuns: true, scale: 48 });\n    documents.setView(ctx, plan, { hideDrafting: ["tags"] });`),
-    topics: ["view", "view range", "under-slab", "viewBottom", "viewDepth", "viewDepthMm", "level above", "browser group", "sort order", "detail level", "symbolScale", "annotative", "category overrides", "single line", "double line", "schematic", "line code", "stacked runs", "section references", "tags", "callouts", "hide drafting", "enlarged plan"],
+    topics: ["view", "view range", "under-slab", "viewBottom", "viewDepth", "viewDepthMm", "level above", "browser group", "sort order", "detail level", "symbolScale", "annotative", "category overrides", "single line", "double line", "schematic", "line code", "stacked runs", "section references", "tags", "callouts", "hide drafting", "enlarged plan", "diagramHints", "diagram hints", "compact", "maxWidthMm"],
   },
   {
     name: "documents.viewTemplate",
@@ -1664,10 +1696,10 @@ export default defineScript({
   },
   {
     name: "documents.tagStyles",
-    summary: "Lists the project's existing tag styles (`id`, `name`, `lines`, `columns`, `box`, `appliesTo`, `defaultFor`, `units`, `arrow`) so scripts can reuse or update them.",
+    summary: "Lists both built-in (`builtIn: true`) and saved project (`builtIn: false`) tag styles (`id`, `name`, `builtIn`, `lines`, `columns`, `box`, `appliesTo`, `defaultFor`, `units`, `arrow`) so scripts can inspect, reuse, or update them.",
     signature: "tagStyles(ctx: ScriptContext): readonly TagStyleSummary[]",
-    example: layout(`    const styles = documents.tagStyles(ctx);\n    ctx.report("Tag styles", styles.map((s) => s.name));`, "{}"),
-    topics: ["tag styles", "list tag styles", "tag style", "reuse tag style"],
+    example: layout(`    const styles = documents.tagStyles(ctx);\n    ctx.report("Tag styles", styles.map((s) => ({ name: s.name, builtIn: s.builtIn })));`, "{}"),
+    topics: ["tag styles", "list tag styles", "tag style", "reuse tag style", "builtIn", "built-in tag styles"],
   },
   {
     name: "documents.tagStyle",
@@ -2119,17 +2151,17 @@ export default defineScript({
   },
   {
     name: "ctx.reads",
-    summary: "The computed reads the model's add-ons offer, by id: panel loads (electrical.loads), the electrical check, rebalance and room-template plans, a feeder size, the electrical and plumbing catalogues, duct size advice (mechanical.duct_size).",
+    summary: "The computed reads the model's add-ons offer, by id: panel loads (`electrical.loads`), the electrical check (`electrical.check`), feeder sizing (`electrical.feeder_proposal`), rebalance and room-template plans, the electrical and plumbing catalogues, duct size advice (`mechanical.duct_size`). `electrical.loads`, `electrical.check`, and `electrical.feeder_proposal` resolve NEC demand rules in unified code-of-record order: explicit `nec_edition` -> model's active `code_of_record.electrical` determination -> model's active `jurisdiction` adoption -> connected-load-only fallback (`electrical.feeder_proposal` requires an NEC edition from one of the first three sources).",
     signature: "reads(): readonly { id: string; label: string }[]",
     example: layout(`    const ids = ctx.reads().map((r) => r.id);\n    ctx.label(\`Reads here: \${ids.length}\`);\n${ROOF}`),
-    topics: ["what can I read", "reads", "add-on reads", "catalogue", "panel loads"],
+    topics: ["what can I read", "reads", "add-on reads", "catalogue", "panel loads", "electrical.loads", "electrical.check", "electrical.feeder_proposal", "code_of_record", "nec_edition"],
   },
   {
     name: "ctx.read",
-    summary: "Runs one add-on read on the model as the script has it so far and returns its answer (plain data; type it with read<T>). A plan's command is sent with ctx.editSteps when the script keeps it. A refusal fails the run with the add-on's words.",
+    summary: "Runs one add-on read on the model as the script has it so far and returns its answer (plain data; type it with read<T>). For `electrical.loads`, `electrical.check`, and `electrical.feeder_proposal`, omit `nec_edition` to follow the model's active `code_of_record.electrical` (or `jurisdiction` adoption, else connected-load-only fallback); passing an explicit `nec_edition` that differs from the model's recorded code appends a concise override note. A plan's command is sent with ctx.editSteps when the script keeps it. A refusal fails the run with the add-on's words.",
     signature: "read<T = unknown>(id: string, input?: unknown): T",
     example: route(`    const advice = ctx.read<{ suggested: { size: { width: number; height: number } } }>("mechanical.duct_size", { cfm: 1200, shape: "rect", height_mm: 305 });\n    const { width, height } = advice.suggested.size;\n    ctx.label(\`Supply main \${Math.round(width / 25.4)}x\${Math.round(height / 25.4)} for 1200 CFM\`);\n    routes.along(ctx, { level: "L1", domain: "duct", size: routes.rect(units.mm(width), units.mm(height)), system: { id: "sa-1", kind: "supply_air" }, height: units.ft(9), points: [{ x: units.ft(0), y: units.ft(10) }, { x: units.ft(30), y: units.ft(10) }] });`),
-    topics: ["duct size", "suggest duct size", "panel loads", "phase totals", "read", "computed", "catalogue", "feeder size"],
+    topics: ["duct size", "suggest duct size", "panel loads", "phase totals", "read", "computed", "catalogue", "feeder size", "electrical.loads", "electrical.check", "electrical.feeder_proposal", "code_of_record", "nec_edition"],
   },
   {
     name: "ctx.proposers",
@@ -2279,6 +2311,13 @@ export default defineScript({
     topics: ["query decisions", "provenance", "determinations", "rules"],
   },
   {
+    name: "building.setUnitSystem",
+    summary: 'Sets the model display unit system (`"imperial"` or `"metric"`) via `set_model_unit_system`, reading the current unit system automatically and acting as a no-op when already set.',
+    signature: 'setUnitSystem(ctx: ScriptContext, unitSystem: "imperial" | "metric"): void',
+    example: layout(`    building.setUnitSystem(ctx, "metric");`),
+    topics: ["unit system", "units", "imperial", "metric", "display units", "model settings", "setUnitSystem", "set_model_unit_system"],
+  },
+  {
     name: "building.setSiteCrs",
     summary: "Sets projected CRS (`crsCode`, `crsLabel`), horizontal/vertical datum (`NAD83`/`NAVD88`), linear unit (`m`/`ft`/`ftUS`), combined grid-to-ground scale factor, and survey benchmarks on the project site. Pass `null` to clear.",
     signature: "setSiteCrs(ctx: ScriptContext, spec: SiteCrsSpec | null): void",
@@ -2384,12 +2423,19 @@ export default defineScript({
     topics: ["refresh symbols", "upgrade part types", "built-in symbols", "annotative symbols", "stale symbols", "refreshBuiltins"],
   },
   {
+    name: "parts.setConnectorDisposition",
+    summary: "Marks one connector on a placed part as intentionally open (`open_as_designed`, `capped`, or `future`) with an optional reason, or passes `null` to clear an instance disposition so `checks.openEnds` and `open-part-connector` check it again.",
+    signature: "setConnectorDisposition(ctx: ScriptContext, partId: string, connectorId: string, disposition: ConnectorDisposition | null): void",
+    example: layout(`    const rtuType = parts.starterTypes(ctx, "rooftop")[0];\n    if (!rtuType) throw new Error("No starter rooftop unit");\n    const unit = equipment.place(ctx, { level: "L1", type: rtuType.id, at: { x: units.ft(10), y: units.ft(10) }, mark: "RTU-1" });\n    parts.setConnectorDisposition(ctx, unit.id, "return", { status: "open_as_designed", reason: "plenum return" });`),
+    topics: ["connector disposition", "connectorDispositions", "open_as_designed", "future port", "free connector", "unconnected port"],
+  },
+  {
     name: "checks.clashes",
-    summary: "Configurable coordination & clash check on the model as the script has it so far: filter by clash types (hard, self, soft, clearance, dedicated_space, ceiling, placement, connectors, junctions), minSeverity, level, ids, tolerances and maxFindings. The junctions filter reports wall ends that no longer meet their named wall end or face, missing named roofs, missing wall-base targets, uncovered wall-top spans in roof plan, and differences between the modelled wall edge and its intended height at a named roof or slab. The height checks use the saved offset and the named element's authored footprint. Slab checks cover native horizontal slabs at their standard level placement, account for authored holes, and treat slabs hosting a registered slab-cutting kind as unmeasurable.",
+    summary: "Configurable coordination & clash check on the model as the script has it so far: filter by clash types (hard, self, soft, clearance, dedicated_space, ceiling, placement, connectors, junctions), minSeverity, level, ids, tolerances and maxFindings. The junctions filter reports wall ends that no longer meet their named wall end or face, missing named wall-top targets (a roof or other structure), missing wall-base targets, uncovered wall-top spans in roof plan, and differences between the modelled wall edge and its intended height at a named roof or slab. The height checks use the saved offset and the named element's authored footprint. A wall attached to a slab uses the selected face (by default, the slab top for a wall base and the slab underside for a wall top). Slab checks cover native horizontal slabs at their standard level placement, account for authored holes, and treat slabs hosting a registered slab-cutting kind as unmeasurable.",
     signature:
       'clashes(ctx: ScriptContext, spec?: { ruleset?: "default" | "coordination" | "documents" | "issue"; types?: readonly ClashType[]; minSeverity?: "error" | "warning" | "info"; scope?: "touched" | "level" | "all"; level?: string; ids?: readonly string[]; tolerance?: Measure; softClearance?: Measure; structureClearance?: Measure; maxFindings?: number; skipRules?: readonly string[] }): readonly Finding[]',
     example: route(`${DUCTS}\n    const found = checks.clashes(ctx, { types: ["hard", "clearance", "dedicated_space"], minSeverity: "error" });\n    ctx.label(found.length > 0 ? \`Ducts routed; \${found.length} hard clash to resolve: \${found[0]?.message ?? ""}\` : "Ducts routed, no clashes");`),
-    topics: ["clash", "clash check", "coordination", "lint", "interference", "clearance", "dedicated space", "wall junction", "roof attachment", "vertical roof clearance", "wall base", "slab attachment"],
+    topics: ["clash", "clash check", "overlap", "service overlap", "coordination", "lint", "interference", "clearance", "dedicated space", "wall junction", "roof attachment", "vertical roof clearance", "wall base", "wall top", "slab underside", "slab attachment"],
   },
   {
     name: "checks.clashReport",
@@ -2397,15 +2443,22 @@ export default defineScript({
     signature:
       'clashReport(ctx: ScriptContext, spec?: ClashCheckSpec & { detail?: "summary" | "compact" | "full" }): ClashReport',
     example: route(`${DUCTS}\n    const report = checks.clashReport(ctx, { types: ["hard", "self", "clearance"], detail: "compact", maxFindings: 15 });\n    ctx.report("clashes", report);`),
-    topics: ["clash", "clash report", "coordination", "bim_run_script", "clearance", "summary", "wall junction", "vertical roof clearance", "wall base", "slab attachment"],
+    topics: ["clash", "clash report", "coordination", "bim_run_script", "clearance", "summary", "wall junction", "vertical roof clearance", "wall base", "wall top", "slab underside", "slab attachment"],
+  },
+  {
+    name: "checks.openEnds",
+    summary: "Unified inventory of open duct/pipe run ends and unconnected placed-part connectors (duct, pipe, electrical), omitting ports marked `open_as_designed` / `capped` / `future` or hooded intakes unless `includeIntentional: true`.",
+    signature: "openEnds(ctx: ScriptContext, spec?: OpenEndsSpec): OpenEndsReport",
+    example: route(`${DUCTS}\n    const open = checks.openEnds(ctx, { domains: ["duct", "pipe", "electrical"] });\n    ctx.report("open_ends", open);`),
+    topics: ["open ends", "unconnected connectors", "free connectors", "open ports", "open_as_designed", "connector dispositions", "open-part-connector", "open-run-end"],
   },
   {
     name: "checks.mergeBranches",
-    summary: "Field-level 3-way merge of two branch snapshots against a common base: auto-merges disjoint field edits on the same element, reports structured per-field conflicts (base / ours / theirs), and accepts explicit `resolutions` (`ours` | `theirs` | `custom`) so agents can inspect and resolve merge conflicts deterministically. When calling this helper with a partial read, supply the complete `ours` snapshot explicitly.",
+    summary: "Field-level 3-way merge of two branch snapshots against a common base: auto-merges disjoint field edits on the same element (and optional `baseSettings` / `oursSettings` / `theirsSettings` via `threeWayMergeSettings`, returned on `settings`), reports structured per-field conflicts (base / ours / theirs), and accepts explicit `resolutions` (`ours` | `theirs` | `custom`) so agents can inspect and resolve merge conflicts deterministically. When calling this helper with a partial read, supply the complete `ours` snapshot explicitly.",
     signature:
-      'mergeBranches(ctx: ScriptContext, spec: { base: Record<string, unknown>; ours?: Record<string, unknown>; theirs: Record<string, unknown>; resolutions?: readonly { elementId: string; field?: string; choose: "ours" | "theirs" | "custom"; value?: unknown }[] }): { clean: boolean; autoMerged?: readonly string[]; writes: readonly { elementId: string; record: unknown }[]; alreadyOnMain: readonly string[]; conflicts: readonly { elementId: string; words: string; kind?: string; fields?: readonly { path: string; base: unknown; ours: unknown; theirs: unknown }[] }[] }',
-    example: layout(`    const base = {};\n    const ours = {};\n    const theirs = {};\n    const report = checks.mergeBranches(ctx, { base, ours, theirs });\n    ctx.report("merge", { clean: report.clean, autoMerged: report.autoMerged, conflicts: report.conflicts });`),
-    topics: ["merge", "branch merge", "merge conflicts", "three-way merge", "resolve conflict", "rebase"],
+      'mergeBranches(ctx: ScriptContext, spec: { base: Record<string, unknown>; ours?: Record<string, unknown>; theirs: Record<string, unknown>; changedOnTheirs?: readonly string[]; changedOnOurs?: readonly string[]; resolutions?: readonly { elementId: string; field?: string; choose: "ours" | "theirs" | "custom"; value?: unknown }[]; baseSettings?: ModelSettings; oursSettings?: ModelSettings; theirsSettings?: ModelSettings }): { clean: boolean; autoMerged?: readonly string[]; writes: readonly { elementId: string; record: unknown }[]; alreadyOnMain: readonly string[]; conflicts: readonly { elementId: string; words: string; kind?: string; fields?: readonly { path: string; base: unknown; ours: unknown; theirs: unknown }[] }[]; settings?: SettingsMergeResult }',
+    example: layout(`    const base = {};\n    const ours = {};\n    const theirs = {};\n    const report = checks.mergeBranches(ctx, {\n      base,\n      ours,\n      theirs,\n      baseSettings: { minStraightMm: 100, tapEndClearanceMm: 100, minTapSpacingMm: 100, connectorToleranceMm: 2, unitSystem: "imperial" },\n      oursSettings: { minStraightMm: 100, tapEndClearanceMm: 100, minTapSpacingMm: 100, connectorToleranceMm: 2, unitSystem: "imperial", strictProvenance: true },\n      theirsSettings: { minStraightMm: 100, tapEndClearanceMm: 100, minTapSpacingMm: 100, connectorToleranceMm: 2, unitSystem: "metric" },\n    });\n    ctx.report("merge", { clean: report.clean, autoMerged: report.autoMerged, conflicts: report.conflicts, settings: report.settings });`),
+    topics: ["merge", "branch merge", "merge conflicts", "three-way merge", "resolve conflict", "rebase", "model settings", "settings merge", "unitSystem", "threeWayMergeSettings"],
   },
   {
     name: "checks.rebaseCommands",
@@ -2432,11 +2485,28 @@ export default defineScript({
     topics: ["history graph", "collapse commits", "commit groups", "branch history"],
   },
   {
+    name: "checks.orphanRuns",
+    summary: "Segments and fittings that reach no equipment: by default no part joined to a run of `system`, directly (run_segment.links) or through a fitting port (run_fitting.ports[].link). Check this before deleting 'orphan' runs. Note: ctx.model.ofKind records are flat (mark, typeId, levelId, position, values, links on parts; shape, points, tag on drawing items) — there is no `facts` object as in bim_query_elements.",
+    signature: "orphanRuns(ctx: ScriptContext, options?: OrphanRunsOptions): OrphanRunsReport",
+    topics: ["orphan runs", "disconnected", "unconnected", "dead runs", "cleanup", "reachability", "fitting port"],
+    example: `import { defineScript, checks } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { kinds: ["part", "run_segment", "run_fitting", "mep_system"] },
+  parameters: {},
+  run(ctx) {
+    const r = checks.orphanRuns(ctx);
+    ctx.report("Orphan runs", { segments: r.segments, fittings: r.fittings });
+  },
+});
+`,
+  },
+  {
     name: "documents.scheduleRows",
-    summary: "A schedule's rows as numbers and words, on the model as the script has it so far: cells by column id (quantities in SI), grand totals, the row count. Form schedules (panels, feeders) are add-on reads (electrical.loads).",
-    signature: "scheduleRows(ctx: ScriptContext, schedule: string, window?: { offset?: number; limit?: number }): ScheduleRows",
-    example: layout(`${UNIT}\n    const rooms = documents.schedule(ctx, { name: "Room schedule", classes: ["arch.room"], columns: ["number", "name", "area"], sort: ["number"], totals: true });\n    const read = documents.scheduleRows(ctx, rooms);\n    const m2 = read.rows.reduce((sum, r) => sum + Number(r.cells.area ?? 0), 0);\n    ctx.label(\`\${read.totalRows} rooms, \${Math.round(m2 * 10.7639)} sq ft\`);`),
-    topics: ["schedule rows", "read a schedule", "totals", "room areas", "schedule values"],
+    summary: "A schedule's rows as numbers and formatted display strings, on the model as the script has it so far: `rows[i].cells` (quantities in canonical SI by default, or converted into each column's resolved display unit when `{ units: \"display\" }` is passed), `rows[i].display` (formatted display-unit strings), `columns[i].unit` (resolved display unit), grand `totals` and formatted `displayTotals`, and `totalRows`. Form schedules (panels, feeders) are add-on reads (`electrical.loads`).",
+    signature: "scheduleRows(ctx: ScriptContext, schedule: string, window?: ScheduleRowsOptions): ScheduleRows",
+    example: layout(`${UNIT}\n    const rooms = documents.schedule(ctx, { name: "Room schedule", classes: ["arch.room"], columns: ["number", "name", "area"], sort: ["number"], totals: true });\n    const read = documents.scheduleRows(ctx, rooms, { units: "display" });\n    const areaUnit = read.columns.find((c) => c.id === "area")?.unit ?? "";\n    ctx.label(\`\${read.totalRows} rooms, total \${read.displayTotals.area ?? ""} (\${areaUnit})\`);`),
+    topics: ["schedule rows", "read a schedule", "totals", "displayTotals", "display units", "formatted schedule", "room areas", "schedule values"],
   },
   {
     name: "documents.editScheduleCells",
@@ -2629,10 +2699,10 @@ export default defineScript({
   },
   {
     name: "documents.scheduleFields",
-    summary: "What a schedule can list and show: every class (no argument), or each named class's fields (path, label, type, unit, how it totals) and relationships for aggregate columns.",
-    signature: "scheduleFields(ctx: ScriptContext, classes?: readonly string[]): readonly ScheduleClassFields[]",
-    example: layout(`    const space = documents.scheduleFields(ctx, ["gen.space"])[0];\n    const fields = (space?.fields ?? []).filter((f) => f.path === "area" || f.path === "occupants").map((f) => f.path);\n    documents.schedule(ctx, { name: "Space schedule", classes: ["gen.space"], columns: ["number", "name", ...fields], totals: true });`),
-    topics: ["schedule fields", "schedule classes", "what can a schedule show", "columns"],
+    summary: "What a schedule can list and show: pass no argument for every registered class (including `mep.pipe`, `mep.riser`, `mep.load_point`), a single class id string, or a list of class ids; always returns each class's populated `fields` (path, label, valueType, kind, unit, totals) and `relationships` for aggregate columns.",
+    signature: "scheduleFields(ctx: ScriptContext, classes?: string | readonly string[]): readonly ScheduleClassFields[]",
+    example: layout(`    const pipe = documents.scheduleFields(ctx, "mep.pipe")[0];\n    const space = documents.scheduleFields(ctx, ["gen.space"])[0];\n    const fields = (space?.fields ?? []).filter((f) => f.path === "area" || f.path === "occupants").map((f) => f.path);\n    documents.schedule(ctx, { name: "Space schedule", classes: ["gen.space"], columns: ["number", "name", ...fields], totals: true });\n    ctx.report("Pipe fields", pipe?.fields.length ?? 0);`),
+    topics: ["schedule fields", "schedule classes", "what can a schedule show", "columns", "mep.pipe", "mep.riser", "mep.load_point"],
   },
   {
     name: "documents.autoTag",
@@ -2668,6 +2738,13 @@ export default defineScript({
     signature: "diagram(ctx: ScriptContext, spec: { name: string; kind: string; hints?: DiagramHints; id?: string }): string",
     example: layout(`    const sld = documents.diagram(ctx, { name: "E-201 One-Line Diagram", kind: "one_line", hints: { faultCurrent: true, lengthMode: "shortest", showLoads: true } });\n    const sheet = documents.sheet(ctx, { number: "E-201", name: "Electrical Diagrams", discipline: "electrical", sortOrder: 502 });\n    documents.place(ctx, sheet, sld, { x: units.mm(300), y: units.mm(300) }, 1);`),
     topics: ["diagram", "live diagram", "controls diagram", "lighting controls diagram", "one-line", "fault current", "afc", "feeder length", "riser", "isometric", "air schematic"],
+  },
+  {
+    name: "documents.setDiagram",
+    summary: "Updates an existing live diagram view in place: merges partial `hints` into `view.props.diagram.hints` (e.g. `{ compact: true, maxWidthMm: 760 }` to fit wide risers on paper without replacing other hints) and optionally updates `name`, `discipline`, `browserGroup`, or `sortOrder`. Returns `{ viewId, name, kind, hints }`.",
+    signature: "setDiagram(ctx: ScriptContext, viewRef: string, spec: SetDiagramSpec): SetDiagramResult",
+    example: layout(`    const riser = documents.diagram(ctx, { name: "Water Riser", kind: "plumbing_riser", hints: { systemKinds: ["domestic_cold_water", "domestic_hot_water"] } });\n    const updated = documents.setDiagram(ctx, riser, { discipline: "plumbing", browserGroup: "Riser Diagrams", sortOrder: 10, hints: { compact: true, maxWidthMm: 760 } });\n    ctx.report("Updated diagram", { name: updated.name, kind: updated.kind, hints: updated.hints });`, '{ levels: true, kinds: ["view"] }'),
+    topics: ["diagram", "set diagram", "diagram hints", "compact", "maxWidthMm", "paper fit", "riser", "one-line", "live diagram"],
   },
   {
     name: "documents.setDiagramLabel",
@@ -2840,7 +2917,7 @@ export default defineScript({
   {
     name: "drafting.editNote",
     summary:
-      "Changes or patches a text note (`edit_text_note`) on a view or sheet: either full `text`/`paragraphs`, OR targeted `replace: [{ old, new, all? }]`, `append`, `insertAt`, `removeParagraphs` (preserving bold/italic/size/list formatting without resending the whole note). Reads the content fingerprint automatically; refuses on concurrent conflict.",
+      "Changes or patches a text note (`edit_text_note`) on a view or sheet: either full `text`/`paragraphs`, OR targeted `replace: [{ old, new, all? }]`, `append`, `insertAt`, `removeParagraphs` (preserving bold/italic/size/list formatting without resending the whole note). Reads the content fingerprint automatically; refuses on concurrent conflict. A raw edit_text_note command takes the fingerprint, never the note's text.",
     signature: "editNote(ctx: ScriptContext, spec: DraftEditNoteSpec): void",
     example: layout(`    const detail = drafting.view(ctx, { name: "Edit Note Example", scale: 16 });\n    const n = drafting.note(ctx, { view: detail, at: { x: units.in(0), y: units.in(0) }, text: "SEAL JOINTS\\nTEST TO 1 IN. WG" });\n    drafting.editNote(ctx, { note: n, replace: [{ old: "1 IN. WG", new: "2 IN. WG" }], append: "VERIFY WITH TAB REPORT" });`),
     topics: ["edit note", "patch note", "replace text", "edit note text", "change note", "reword note", "text note", "fingerprint", "expectedContent", "edit_text_note", "annotation"],
@@ -2987,17 +3064,17 @@ export default defineScript({
   },
   {
     name: "mechanical.placeDamper",
-    summary: "Inserts an inline volume, fire, smoke, combination fire/smoke, or backdraft damper on a straight duct segment (`at`, `fromEnd`, or `fraction`), auto-sized to the duct and tagged with `damper_kind` for rated-wall checks.",
+    summary: "Inserts an inline volume, fire, smoke, combination fire/smoke, or backdraft damper on a straight duct segment (`at`, `fromEnd`, or `fraction`), auto-sized to the duct and tagged with `damper_kind` for rated-wall checks. Inline accessories (`duct_accessory`, `pipe_accessory`, or explicit `role: \"passthrough\"`) pass downstream airflow/flow upstream automatically, and saving a `part_type` refreshes serving run flows in the same commit.",
     signature: "placeDamper(ctx: ScriptContext, spec: PlaceDamperSpec): PlaceMechanicalAccessoryResult",
     example: route(`    const main = routes.along(ctx, { level: "L1", domain: "duct", size: routes.rect(units.in(20), units.in(12)), system: { id: "sa-1", kind: "supply_air", name: "Supply Air" }, height: units.ft(10), points: [{ x: units.ft(0), y: units.ft(0) }, { x: units.ft(24), y: units.ft(0) }] });\n    mechanical.placeDamper(ctx, { segment: main.segment(1), at: units.ft(12), kind: "fire", mark: "FD-1" });`),
-    topics: ["mechanical", "hvac", "damper", "fire damper", "smoke damper", "volume damper", "backdraft damper", "duct accessory"],
+    topics: ["mechanical", "hvac", "damper", "fire damper", "smoke damper", "volume damper", "backdraft damper", "duct accessory", "passthrough", "airflow"],
   },
   {
     name: "mechanical.placeAccessory",
-    summary: "Inserts an inline mechanical accessory part (`typeId`, e.g. inline fan, VAV box, silencer) on a straight duct/pipe run via `insertPartOnRun`, or a hosted pipe accessory (`family`) via `place_run_accessory`.",
+    summary: "Inserts an inline mechanical accessory part (`typeId`, e.g. inline fan, VAV box, silencer) on a straight duct/pipe run via `insertPartOnRun`, or a hosted pipe accessory (`family`) via `place_run_accessory`. Inline accessories (`duct_accessory`, `pipe_accessory`, or connectors with explicit `role: \"passthrough\"`) pass downstream flow upstream automatically, and saving a `part_type` refreshes serving run flows in the same commit.",
     signature: "placeAccessory(ctx: ScriptContext, spec: PlaceMechanicalAccessorySpec): PlaceMechanicalAccessoryResult",
     example: route(`    const exh = routes.along(ctx, { level: "L1", domain: "duct", size: routes.round(units.in(10)), system: { id: "ea-1", kind: "exhaust_air", name: "Exhaust Air" }, height: units.ft(10), points: [{ x: units.ft(0), y: units.ft(0) }, { x: units.ft(24), y: units.ft(0) }] });\n    mechanical.placeAccessory(ctx, { segment: exh.segment(1), at: units.ft(12), typeId: "builtin:inline-fan-10@1", mark: "EF-1" });`),
-    topics: ["mechanical", "hvac", "accessory", "inline fan", "vav", "duct accessory", "insert part"],
+    topics: ["mechanical", "hvac", "accessory", "inline fan", "vav", "duct accessory", "pipe accessory", "passthrough", "insert part"],
   },
   {
     name: "mechanical.connectDiffusers",
@@ -3055,6 +3132,20 @@ export default defineScript({
     signature: "featureLine(ctx: ScriptContext, spec: CivilFeatureLineSpec): string",
     example: layout(`    const pad = civil.featureLine(ctx, { name: "Building Pad", role: "building_pad", closed: true, level: "L1", vertices: [{ x: units.ft(10), y: units.ft(10), elevation: units.ft(102), label: "FFE" }, { x: units.ft(50), y: units.ft(10), elevation: units.ft(102), label: "FFE" }, { x: units.ft(50), y: units.ft(40), elevation: units.ft(102), label: "FFE" }, { x: units.ft(10), y: units.ft(40), elevation: units.ft(102), label: "FFE" }] });\n    ctx.report("Pad", { pad });`),
     topics: ["civil", "grading", "feature line", "building pad", "curb", "swale", "ada", "daylight"],
+  },
+  {
+    name: "civil.terrainWallContact",
+    summary: "Declares which terrain must reach the left or right face of a straight wall, between two plan points along it. The points stay where they are in plan when the wall is later lengthened, moved or turned end for end. Supply an open design feature line with its own elevations, drawn within 5 mm of that face, to also check grade along it.",
+    signature: "terrainWallContact(ctx: ScriptContext, spec: CivilTerrainWallContactSpec): string",
+    example: layout(`    civil.terrainWallContact(ctx, { id: "frontage", wallId: "wall-1", wallSide: "left", terrainId: "gs-site", from: { x: units.mm(0), y: units.mm(0) }, to: { x: units.mm(3000), y: units.mm(0) }, gradeLineId: "facade-design" });`, '{ levels: true, kinds: ["wall", "civil.grading_surface", "civil.feature_line"] }'),
+    topics: ["terrain", "grading", "exterior wall", "junctions"],
+  },
+  {
+    name: "civil.terrainWallFindings",
+    summary: "Checks one saved terrain-to-wall contact with a length tolerance. Returns status checked with findings, or unavailable when the script cannot read the required model data. The contact check excludes door and window openings at the elevation of the terrain edge. The grade check compares elevations wherever the terrain reaches the wall face.",
+    signature: "terrainWallFindings(ctx: ScriptContext, id: string, tolerance: Measure): unknown",
+    example: layout(`    ctx.report("Facade contact and grade", civil.terrainWallFindings(ctx, "frontage", units.mm(10)));`, '{ levels: true, kinds: ["wall", "opening", "civil.terrain_wall_contact", "civil.grading_surface", "civil.feature_line"] }'),
+    topics: ["terrain", "grading", "exterior wall", "junctions"],
   },
   {
     name: "civil.buildGradingSurface",
@@ -3273,6 +3364,76 @@ export default defineScript({
     example: layout(`    branches.rebaseFromMain(ctx, {\n      summary: "Pull latest Main updates into this branch",\n      // Optional explicit conflict resolutions (ours = Main, theirs = branch):\n      // resolutions: [{ elementId: "part-1", choose: "ours" }],\n    });\n    ctx.label("Rebase current branch from Main");`, "{}"),
     topics: ["branch", "branches", "rebase", "pull from main", "update from main", "sync main", "hosted branch", "resolutions", "conflicts"],
   },
+  {
+    name: "rendering.materials",
+    summary: "Lists registered PBR materials (including clearcoat, IOR, transmission, sheen, emissive, and external texture map URIs) with optional pattern or search filter.",
+    signature: "materials(ctx: ScriptContext, filter?: RenderingMaterialFilter): readonly RenderingMaterialInfo[]",
+    example: layout(`    const mats = rendering.materials(ctx, { pattern: "wood" });\n    ctx.report("Wood PBR materials", { count: mats.length, ids: mats.map((m) => m.id) });`, "{}"),
+    topics: ["rendering", "pbr", "materials", "textures", "realistic", "clearcoat", "sheen"],
+  },
+  {
+    name: "rendering.material",
+    summary: "Looks up one registered PBR material by id or case-insensitive name/alias, returning null if unknown.",
+    signature: "material(ctx: ScriptContext, id: string): RenderingMaterialInfo | null",
+    example: layout(`    ctx.report("Walnut PBR", rendering.material(ctx, "architecture.walnut_wood"));`, "{}"),
+    topics: ["rendering", "pbr", "material", "lookup"],
+  },
+  {
+    name: "rendering.layerSets",
+    summary: "Lists registered multi-layer material assemblies (`kernel.material_layer_set`) with total thickness, ISO 6946 R-value / U-value, and exterior/interior finish material ids.",
+    signature: "layerSets(ctx: ScriptContext, filter?: RenderingLayerSetFilter): readonly RenderingLayerSetInfo[]",
+    example: layout(`    const sets = rendering.layerSets(ctx, { query: "cedar" });\n    ctx.report("Cedar assemblies", sets);`, "{}"),
+    topics: ["rendering", "assembly", "layer set", "envelope", "r-value", "u-value", "wall", "slab", "roof"],
+  },
+  {
+    name: "rendering.setMaterial",
+    summary: "Validates a registered material id and assigns `values[\"material.id\"]` on one or more elements.",
+    signature: "setMaterial(ctx: ScriptContext, elementIds: string | readonly string[], materialId: string): void",
+    example: layout(`    const lv = building.level(ctx, { name: "Level 1", elevation: units.m(0) });\n    const w = building.wall(ctx, { level: lv, from: { x: units.m(0), y: units.m(0) }, to: { x: units.m(6), y: units.m(0) }, height: units.m(3), thickness: units.mm(200) });\n    rendering.setMaterial(ctx, w, "architecture.plaster_warm");`, "{ levels: true }"),
+    topics: ["rendering", "material", "assign", "finish", "pbr"],
+  },
+  {
+    name: "rendering.setLayerSet",
+    summary: "Validates a registered `kernel.material_layer_set` id and assigns (or clears with null) `values[\"material.layer_set\"]` on one or more elements, driving automatic exterior/interior/top/bottom 3D face finishes and thermal calcs.",
+    signature: "setLayerSet(ctx: ScriptContext, elementIds: string | readonly string[], layerSetId: string | null): void",
+    example: layout(`    const lv = building.level(ctx, { name: "Level 1", elevation: units.m(0) });\n    const w = building.wall(ctx, { level: lv, from: { x: units.m(0), y: units.m(0) }, to: { x: units.m(6), y: units.m(0) }, height: units.m(3), thickness: units.mm(200) });\n    rendering.setLayerSet(ctx, w, "architecture.ext_wall_cedar_rainscreen");`, "{ levels: true }"),
+    topics: ["rendering", "assembly", "layer set", "multi-face", "thermal", "r-value", "wall", "slab", "roof"],
+  },
+  {
+    name: "rendering.setFaceMaterials",
+    summary: "Assigns per-face PBR materials (exterior/interior wall faces, top/bottom slab faces, primary finish, and exteriorSide) on one or more elements.",
+    signature: "setFaceMaterials(ctx: ScriptContext, elementIds: string | readonly string[], faces: RenderingFaceMaterialsSpec): void",
+    example: layout(`    const lv = building.level(ctx, { name: "Level 1", elevation: units.m(0) });\n    const w = building.wall(ctx, { level: lv, from: { x: units.m(0), y: units.m(0) }, to: { x: units.m(6), y: units.m(0) }, height: units.m(3), thickness: units.mm(200) });\n    rendering.setFaceMaterials(ctx, w, {\n      exterior: "architecture.wood_oak",\n      interior: "architecture.plaster_warm",\n      exteriorSide: "left",\n    });`, "{ levels: true }"),
+    topics: ["rendering", "materials", "multi-face", "exterior", "interior", "slab", "wall", "finish"],
+  },
+  {
+    name: "rendering.attachVisualAsset",
+    summary: "Attaches a validated glTF/GLB (including Draco/KTX2 compressed) visualAsset mesh to an existing part_type while keeping its parametric fallback geometry, connectors, and params intact.",
+    signature: "attachVisualAsset(ctx: ScriptContext, partTypeId: string, asset: RenderingVisualAssetSpec): void",
+    example: layout(`    const b = parts.part("Lounge Chair", { type: "Accent", category: "generic" });\n    b.box({ length: units.mm(780), width: units.mm(820), height: units.mm(760) });\n    ctx.edit({ type: "save_part_types", types: [{ typeId: "studio:lounge-chair@1", definition: b.build() }] });\n    rendering.attachVisualAsset(ctx, "studio:lounge-chair@1", {\n      uri: "https://assets.example.com/models/lounge-chair.glb",\n      format: "glb",\n      scale: 1,\n    });`, "{}"),
+    topics: ["rendering", "gltf", "glb", "draco", "ktx2", "visual asset", "furniture", "mesh", "part_type", "realistic"],
+  },
+  {
+    name: "rendering.realisticView",
+    summary: "Creates a saved perspective 3D view with `visualStyle: \"realistic\"` (physical sky / HDRI/EXR environment lighting, CSM cascaded sun shadows, GTAO ambient occlusion, and calibrated PBR), fine detail, and exact eye/target camera coordinates.",
+    signature: "realisticView(ctx: ScriptContext, spec: RenderingRealisticViewSpec): string",
+    example: layout(`    const viewId = rendering.realisticView(ctx, {\n      name: "3D — Exterior Hero (Realistic)",\n      eye: [units.m(24), units.m(-14), units.m(7)],\n      target: [units.m(10), units.m(6), units.m(2.5)],\n      fovDeg: 45,\n    });\n    ctx.report("Created realistic view", { viewId });`, "{}"),
+    topics: ["rendering", "realistic", "photorealistic", "hdri", "exr", "csm", "shadow", "shadows", "cascaded shadows", "sky", "sun", "3d view", "camera", "perspective", "presentation"],
+  },
+  {
+    name: "rendering.walkthroughPreset",
+    summary: "Creates a saved realistic eye-level walkthrough 3D view centered inside a room or space (default 1.68 m eye height) ready for first-person Game Walk.",
+    signature: "walkthroughPreset(ctx: ScriptContext, spec: RenderingWalkthroughPresetSpec): string",
+    example: layout(`    const lv = building.level(ctx, { name: "Level 1", elevation: units.m(0) });\n    building.room(ctx, { level: lv, number: "101", name: "Reception", outline: [{ x: units.m(0), y: units.m(0) }, { x: units.m(8), y: units.m(0) }, { x: units.m(8), y: units.m(6) }, { x: units.m(0), y: units.m(6) }] });\n    const viewId = rendering.walkthroughPreset(ctx, {\n      roomName: "Reception",\n      eyeHeight: units.m(1.68),\n      lookDirectionDeg: 35,\n    });\n    ctx.report("Walkthrough view", { viewId });`, "{ levels: true }"),
+    topics: ["rendering", "walkthrough", "game walk", "first-person", "camera", "interior", "realistic"],
+  },
+  {
+    name: "rendering.exportGlbSummary",
+    summary: "Builds a kernel glTF 2.0 binary (.glb) mesh scene for the model, level, or element subset and returns byte/node/material/triangle counts and optional capped base64.",
+    signature: "exportGlbSummary(ctx: ScriptContext, opts?: RenderingExportGlbSummaryOptions): RenderingGlbExportSummary",
+    example: layout(`    const lv = building.level(ctx, { name: "Level 1", elevation: units.m(0) });\n    building.wall(ctx, { level: lv, from: { x: units.m(0), y: units.m(0) }, to: { x: units.m(6), y: units.m(0) }, height: units.m(3), thickness: units.mm(200) });\n    const summary = rendering.exportGlbSummary(ctx, { detail: "medium", includeBase64: false });\n    ctx.report("GLB export summary", summary);`, "{ levels: true }"),
+    topics: ["rendering", "glb", "gltf", "export", "blender", "unreal", "twinmotion"],
+  },
 ];
 
 export const KIT_ENTRIES: readonly KitEntry[] = KIT_ENTRIES_ALL;
@@ -3325,10 +3486,10 @@ export const KIT_RECIPES: readonly KitRecipe[] = [
       "ctx.propose(\"electrical.receptacles\") on the rooms, then ctx.acceptGhosts.",
       "Save a room template (save_catalog_entry, type circuit_template); ctx.read(\"electrical.circuit_template_plan\") plans the circuits for whole rooms and ctx.editSteps sends them.",
       "One circuit by hand: each circuit is a service link from the panel to the devices it feeds, sent with ctx.edit({ type: \"create_service_link\", sourceId: panel.id, positions: [1], members: [{ elementId, connector: \"power\" }], electrical: { ratingA: 20 } }) (bim_script_reference({ command: \"create_service_link\" }) lists its fields).",
-      "ctx.read(\"electrical.loads\") for connected and demand loads per phase; \"electrical.rebalance_plan\" to even the phases; \"electrical.check\" for overloads and unbalance. A panel schedule is a form: make it with documents.formSchedule and documents.place it on an E sheet. documents.editSchedule refuses a form; use it on list schedules such as the lighting fixture schedule.",
+      "ctx.read(\"electrical.loads\") for connected and demand loads per phase, \"electrical.rebalance_plan\" to even the phases, \"electrical.check\" for overloads and unbalance, and \"electrical.feeder_proposal\" for feeder sizing. All three code-aware reads resolve demand factors in unified code-of-record order: explicit nec_edition -> model code_of_record.electrical -> model jurisdiction -> connected-load-only fallback (feeder_proposal requires an NEC edition from one of the first three). A panel schedule is a form: make it with documents.formSchedule and documents.place it on an E sheet. documents.editSchedule refuses a form; use it on list schedules such as the lighting fixture schedule.",
     ],
     uses: ["equipment.place", "ctx.propose", "ctx.acceptGhosts", "ctx.read", "ctx.editSteps", "documents.place"],
-    topics: ["electrical panel", "panelboard", "panel schedule", "circuits", "circuit", "panel loads", "receptacles"],
+    topics: ["electrical panel", "panelboard", "panel schedule", "circuits", "circuit", "panel loads", "receptacles", "electrical.loads", "electrical.check", "electrical.feeder_proposal", "code_of_record", "nec_edition"],
   },
   {
     name: "What is on each circuit of a panel",
@@ -3338,7 +3499,7 @@ export const KIT_RECIPES: readonly KitRecipe[] = [
     summary: "A read-only script: the circuits a panel feeds, the devices on each (by id), and each circuit's connected load. Nothing changes.",
     steps: [
       "A circuit is a service link: source.elementId is the panel, source.positions its slots, members the devices it serves. Read them with reads: { kinds: [\"part\", \"service_link\", \"service_catalog\"] } and ctx.model.ofKind(\"service_link\") (include service_catalog so catalog-backed loads resolve).",
-      "ctx.read(\"electrical.loads\", { panel, nec_edition }) gives each circuit's connected load (links[].inventory.va) and the panel's (connectedVa).",
+      "ctx.read(\"electrical.loads\", { panel }) gives each circuit's connected load (links[].inventory.va) and the panel's (connectedVa); nec_edition is optional when code_of_record.electrical or jurisdiction is recorded on the model (falls back to connected-only otherwise).",
       "ctx.report each answer; with no edits the run reports and changes nothing. Without a script, bim_model_summary lists the same circuits under serviceLinks and bim_query_elements reads one circuit's members.",
     ],
     uses: ["ctx.model", "ctx.read", "ctx.report"],
@@ -3348,10 +3509,10 @@ export const KIT_RECIPES: readonly KitRecipe[] = [
     name: "Drains with slope",
     task: "pipe routing",
     example: route(`    routes.along(ctx, { level: "L1", domain: "pipe", size: routes.pipe(units.in(3), "pvc"), system: { id: "san-1", kind: "sanitary" }, height: units.ft(1), slope: { rise: units.in(0.25), per: units.ft(1) }, flow: "with_points", points: [{ x: units.ft(0), y: units.ft(0) }, { x: units.ft(40), y: units.ft(0) }] });`),
-    summary: "Sanitary or storm piping that falls along its run, or many fixtures connected into a main at once.",
-    steps: ["One route script: routes.along with slope { rise, per } (absent: the system's minimum); routes.connectInto for many fixtures at once."],
+    summary: "Sanitary or storm piping that falls along its run, pumped discharge lifted to an overhead gravity main, or many fixtures connected into a main at once.",
+    steps: ["One route script: routes.along with slope { rise, per } (absent: the system's minimum); pass pumped: true (or start from a pump discharge connector) to lift pressurized discharge into an overhead gravity main without gravity slope checks; routes.connectInto for many fixtures or pumps at once."],
     uses: ["routes.along", "routes.connectInto", "routes.pipe"],
-    topics: ["drain", "slope", "sanitary", "storm", "connect fixtures to drain"],
+    topics: ["drain", "slope", "sanitary", "storm", "pumped", "force main", "sump pump", "connect fixtures to drain"],
   },
   {
     name: "Walls, doors and windows",
@@ -3439,9 +3600,9 @@ export const KIT_RECIPES: readonly KitRecipe[] = [
       "Draw the run with `capEnd: true`; its last point gets a cap. A branch: routes.branch({ …, capEnd: true }).",
       "There is no separate command or kit function that places a cap. The caps routes.fittingTypes lists (duct.cap.flat) are what capEnd places; ctx.edit's route_run takes the same capEnd.",
       "A run already in the model that ends open: continue it from that end with routes.along({ from: routes.atRunEnd(segmentId, \"end\"), points: […], capEnd: true }).",
-      "bim_validation_issues doesn't list open ends. Run checks.clashes(ctx, { ruleset: \"issue\" }) for informational open-run-end findings, and say which ends are intentionally open.",
+      "bim_validation_issues doesn't list open ends. Run checks.openEnds(ctx) or checks.clashes(ctx, { ruleset: \"issue\" }) for open-run-end and open-part-connector findings, and mark intentionally open part ports with parts.setConnectorDisposition.",
     ],
-    uses: ["routes.along", "routes.branch", "routes.drop", "routes.atRunEnd", "checks.clashes"],
+    uses: ["routes.along", "routes.branch", "routes.drop", "routes.atRunEnd", "checks.openEnds", "checks.clashes"],
     topics: ["cap", "caps", "end cap", "capped", "cap end", "capEnd", "open end", "close end", "closed end", "blank off", "plug", "duct.cap.flat", "cap fitting", "place cap", "place fitting", "fitting at end", "end of run", "terminate"],
     example: route(`    const main = routes.along(ctx, { level: "L1", domain: "duct", size: routes.rect(units.in(24), units.in(12)), system: { id: "sa-1", kind: "supply_air" }, height: units.ft(11), points: [{ x: units.ft(0), y: units.ft(15) }, { x: units.ft(40), y: units.ft(15) }], capEnd: true });\n    routes.branch(ctx, { trunk: main.segment(1), level: "L1", domain: "duct", size: routes.round(units.in(14)), system: { id: "sa-1", kind: "supply_air" }, points: [{ x: units.ft(12), y: units.ft(15) }, { x: units.ft(12), y: units.ft(23) }], capEnd: true });`),
   },
@@ -3477,14 +3638,28 @@ export const KIT_RECIPES: readonly KitRecipe[] = [
     task: "lint and checks",
     summary: "Find what is wrong with bim_validation_issues (a core read), then fix it in one script; a calculation can check a design before it is drawn.",
     steps: [
-      "bim_validation_issues lists the model's own checks (a run not connected to equipment, a missing size, a slope below the minimum). It doesn't list an open duct or pipe end: to close one, route it with `capEnd: true` (bim_script_reference({ search: \"cap\" })).",
+      "bim_validation_issues lists model-invariant checks (broken links, missing sizes, slopes below minimum). It doesn't list open duct/pipe ends or unconnected part connectors: inspect them with checks.openEnds(ctx) or checks.clashes(ctx, { ruleset: \"issue\" }), and close open run ends with `capEnd: true` (bim_script_reference({ search: \"cap\" })).",
       "One script fixes them (ctx.edit with the command that corrects each); ctx.calc checks a size or a slope before the script draws it.",
       "checks.clashes runs the coordination check (clashes, clearances) on the model as the script has it, so a script can route, check and move in one run.",
       "Accepting a coordination finding and lint settings are kept by the host app: not a script's job.",
     ],
-    uses: ["ctx.calc", "checks.clashes", "ctx.edit", "ctx.model"],
+    uses: ["ctx.calc", "checks.clashes", "checks.openEnds", "ctx.edit", "ctx.model"],
     topics: ["lint", "check", "checks", "validation", "issues", "fix issues"],
     example: route(`    const check = ctx.calc({ calc: "mech.duct_friction", inputs: { cfm: 400, diameter_in: 10, material: "galvanized" } });\n    if (!check.ok) throw new Error(check.reason);\n    const fpm = Number(check.run.values.find((v) => v.key === "velocity_fpm")?.value);\n    const diameter = fpm > 900 ? 12 : 10;\n    ctx.label(\`Branch at \${diameter} in (\${Math.round(fpm)} fpm at 10 in)\`);\n    routes.along(ctx, { level: "L1", domain: "duct", size: routes.round(units.in(diameter)), system: { id: "sa-1", kind: "supply_air" }, height: units.ft(10), points: [{ x: units.ft(0), y: units.ft(0) }, { x: units.ft(20), y: units.ft(0) }] });`),
+  },
+  {
+    name: "Open ends and connector dispositions",
+    task: "open ends and connectors",
+    summary: "Audit open run ends and unconnected placed-part connectors with checks.openEnds(ctx), declare per-connector source/load/passthrough roles and openAsDesigned ports on custom parts, and mark intentionally open ports on placed parts with parts.setConnectorDisposition.",
+    steps: [
+      'Call checks.openEnds(ctx) (or checks.clashes(ctx, { ruleset: "issue" })) to inspect every open run end and unconnected part connector across duct, pipe, and electrical domains.',
+      'On custom part definitions, pass explicit role ("source" | "load" | "passthrough") on PartBuilder.connector and PartBuilder.connectorAt so flow and load propagation classify equipment inlets as loads and discharge ports as sources, and pass openAsDesigned: true on ports intentionally open to atmosphere or space.',
+      'On placed parts, mark intentionally open ports via parts.setConnectorDisposition(ctx, partId, connectorId, { status: "open_as_designed" | "capped" | "future", reason }), or pass null to clear an instance disposition so open-end checks inspect it again.',
+      'bim_inspect_network also returns openConnectors on placed parts showing each free port and its disposition.',
+    ],
+    uses: ["checks.openEnds", "parts.setConnectorDisposition", "PartBuilder.connector", "PartBuilder.connectorAt", "checks.clashes"],
+    topics: ["open ends", "unconnected connectors", "free connectors", "connector disposition", "open_as_designed", "open-part-connector", "open-run-end", "connector role"],
+    example: layout(`    const b = parts.part("Inline Fan", { type: "12in", category: "mechanical_equipment" });\n    b.box({ length: units.in(24), width: units.in(24), height: units.in(18) });\n    b.connector("front", { id: "discharge", label: "Discharge", domain: "duct", systemKind: "exhaust_air", shape: "round", diameter: units.in(12), flowDirection: "out", role: "source", openAsDesigned: true });\n    b.connectorAt({ id: "inlet", label: "Inlet", domain: "duct", systemKind: "exhaust_air", shape: "round", diameter: units.in(12), at: [units.in(-12), units.in(0), units.in(9)], facing: "back", flowDirection: "in", role: "load" });\n    ctx.edit({ type: "save_part_types", types: [{ typeId: "custom:inline-fan", definition: b.build() }] });\n    const fan = equipment.place(ctx, { level: "L1", type: "custom:inline-fan", at: { x: units.ft(10), y: units.ft(10) }, mark: "EF-1" });\n    const before = checks.openEnds(ctx, { domains: ["duct"] });\n    parts.setConnectorDisposition(ctx, fan.id, "inlet", { status: "future", reason: "phase 2" });\n    const after = checks.openEnds(ctx, { domains: ["duct"] });\n    const withIntentional = checks.openEnds(ctx, { includeIntentional: true });\n    ctx.report("open_ends", { before: before.total, after: after.total, intentional: withIntentional.intentionalCount });`, "{ all: true }"),
   },
   {
     name: "Imports",
@@ -3569,10 +3744,10 @@ export const KIT_RECIPES: readonly KitRecipe[] = [
   {
     name: "Read a schedule's numbers",
     task: "schedule values",
-    summary: "A schedule's rows and totals as numbers, to decide edits (sizes, counts, what is missing).",
-    steps: ["documents.scheduleRows(ctx, schedule) on any list schedule: cells by column id (SI), totals, row count. Panel and feeder forms: ctx.read(\"electrical.loads\")."],
+    summary: "A schedule's rows and totals as numbers (SI or display units) and formatted display strings, to decide edits (sizes, counts, what is missing).",
+    steps: ["documents.scheduleRows(ctx, schedule, { units: \"display\" }) on any list schedule: cells by column id (SI by default, or column display units with { units: \"display\" }), rows[i].display formatted strings, columns[i].unit, totals, displayTotals, and totalRows. Panel and feeder forms: ctx.read(\"electrical.loads\")."],
     uses: ["documents.scheduleRows"],
-    topics: ["schedule rows", "read schedule", "totals", "count"],
+    topics: ["schedule rows", "read schedule", "totals", "displayTotals", "display units", "count"],
     example: layout(`${UNIT}\n    const rooms = documents.schedule(ctx, { name: "Room schedule", classes: ["arch.room"], columns: ["number", "name", "area"], totals: true });\n    const big = documents.scheduleRows(ctx, rooms).rows.filter((r) => Number(r.cells.area ?? 0) > 20);\n    ctx.label(\`\${big.length} rooms over 20 m²\`);`),
   },
   {
@@ -3923,5 +4098,28 @@ export const KIT_RECIPES: readonly KitRecipe[] = [
     uses: ["branches.current", "branches.list", "branches.create", "branches.checkout", "branches.rebaseFromMain", "branches.proposeMerge"],
     topics: ["branch", "branches", "hosted branch", "create branch", "checkout", "switch branch", "rebase", "update from main", "propose merge", "merge", "main", "isolation"],
     example: layout(`    const current = branches.current(ctx);\n    const all = branches.list(ctx);\n    ctx.report("Branch state", { current, knownCount: all.length });\n    branches.create(ctx, { name: "Design Option B" });\n    ctx.label("Create Design Option B branch");`, "{}"),
+  },
+  {
+    name: "Photorealistic rendering, PBR materials & walkthroughs",
+    task: "realistic rendering",
+    summary: "Assign PBR materials and multi-layer assemblies, attach GLB visual assets, and create realistic 3D hero or eye-level walkthrough views.",
+    steps: [
+      "Discover registered PBR materials via `rendering.materials(ctx, { pattern?, query? })` and multi-layer envelope assemblies (`kernel.material_layer_set`) via `rendering.layerSets(ctx, { query? })` (which includes total thickness and ISO 6946 R-value / U-value).",
+      "Assign an assembly with `rendering.setLayerSet(ctx, elementIds, layerSetId)` (driving exterior/interior/top/bottom 3D finishes and thermal calcs from one source of truth), or override individual faces via `rendering.setFaceMaterials(ctx, elementIds, { exterior, interior, top, bottom })`.",
+      "Bind optional glTF/GLB (including Draco/KTX2) presentation meshes to any `part_type` via `rendering.attachVisualAsset(ctx, partTypeId, { uri, format: \"glb\" })` while preserving kernel solids for clash/selection/photometrics.",
+      "Create saved perspective views with `rendering.realisticView(ctx, { name, eye, target, fovDeg })` (activates physical sky / HDRI/EXR environment lighting, CSM cascaded sun shadows, and GTAO) or eye-level room walkthroughs via `rendering.walkthroughPreset(ctx, { roomName, eyeHeight, lookDirectionDeg })`.",
+    ],
+    uses: [
+      "rendering.materials",
+      "rendering.layerSets",
+      "rendering.setLayerSet",
+      "rendering.setFaceMaterials",
+      "rendering.attachVisualAsset",
+      "rendering.realisticView",
+      "rendering.walkthroughPreset",
+      "rendering.exportGlbSummary",
+    ],
+    topics: ["rendering", "realistic", "photorealistic", "pbr", "material", "materials", "layer set", "assembly", "hdri", "exr", "csm", "shadow", "shadows", "cascaded shadows", "walkthrough", "glb", "gltf", "draco", "ktx2", "visual asset"],
+    example: layout(`    const lv = building.level(ctx, { name: "Level 1", elevation: units.m(0) });\n    const w = building.wall(ctx, { level: lv, from: { x: units.m(0), y: units.m(0) }, to: { x: units.m(8), y: units.m(0) }, height: units.m(3.2), thickness: units.mm(268) });\n    rendering.setLayerSet(ctx, w, "architecture.ext_wall_cedar_rainscreen");\n    const viewId = rendering.realisticView(ctx, {\n      name: "3D — Exterior Hero (Realistic)",\n      eye: [units.m(14), units.m(-10), units.m(4)],\n      target: [units.m(4), units.m(0), units.m(1.6)],\n      fovDeg: 45,\n    });\n    ctx.report("Realistic setup", { sets: rendering.layerSets(ctx).length, viewId });`, "{ levels: true }"),
   },
 ];

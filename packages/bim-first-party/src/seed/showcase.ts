@@ -21,12 +21,15 @@ import {
   takeoffScheduleDefinition,
   TILE_2FT_MM,
   TILE_4FT_MM,
+  unitSystemOf,
   withUpgradePolicy,
   type Command,
   type ModelState,
+  type PartTypeDefinition,
   type Revision,
   type RunSize,
   type TagSpec,
+  type UnitSystem,
   type Vec2,
   type ViewElement,
 } from "@permitzip/bim-kernel";
@@ -46,6 +49,7 @@ import {
   CIVIL_STORM_SERVICE,
   CONSTRUCTION_ENTRANCE_TYPE,
   CREATE_FEATURE_LINE,
+  CREATE_TERRAIN_WALL_CONTACT,
   DECIDUOUS_TREE_TYPE,
   DUMPSTER_ENCLOSURE_TYPE,
   EVERGREEN_TREE_TYPE,
@@ -122,6 +126,7 @@ import { showcaseIntakeBriefs } from "./showcase-project-intake";
 import { actionReviewShowcaseCommands } from "./action-review-showcase";
 import {
   SHOWCASE_CAFE_ISLAND,
+  SHOWCASE_COFFEE_TABLE,
   SHOWCASE_CONF_TABLE,
   SHOWCASE_DIFFUSER,
   SHOWCASE_DOWNLIGHT_6,
@@ -131,6 +136,9 @@ import {
   SHOWCASE_INLINE_FAN,
   SHOWCASE_KITCHENETTE_COUNTER,
   SHOWCASE_LAV_UNDERMOUNT,
+  SHOWCASE_LOUNGE_ARMCHAIR,
+  SHOWCASE_LOUNGE_SOFA,
+  SHOWCASE_OLIVE_TREE,
   SHOWCASE_PART_TYPES,
   SHOWCASE_RTU,
   SHOWCASE_SINK_KITCHENETTE,
@@ -470,13 +478,19 @@ const copper = (inches: number) => ({ shape: "pipe" as const, nominalMm: inches 
 const blackSteel = (inches: number) => ({ shape: "pipe" as const, nominalMm: inches * IN, material: "black_steel" as const });
 const castIron = (inches: number) => ({ shape: "pipe" as const, nominalMm: inches * IN, material: "cast_iron" as const });
 
-export function createShowcaseDemoModel(modelId = "showcase-demo", options: { optIn?: readonly Pack[] } = {}): ModelState {
+/**
+ * The Showcase campus. `unitSystem: "metric"` opens it as a metric model
+ * (`BIM_DEV_UNITS=metric npm run demo`): Properties, Selection, the Spaces
+ * list and messages read in millimetres and m² (#659).
+ */
+export function createShowcaseDemoModel(modelId = "showcase-demo", options: { optIn?: readonly Pack[]; unitSystem?: UnitSystem } = {}): ModelState {
   installFirstPartyAddOns();
   return withUpgradePolicy(
     () => true,
     () => {
       const model = addOverviewTags(buildShowcase(modelId));
-      return options.optIn?.length ? addShowcasePacks(model, options.optIn) : model;
+      const withPacks = options.optIn?.length ? addShowcasePacks(model, options.optIn) : model;
+      return options.unitSystem ? showcaseInUnits(withPacks, options.unitSystem) : withPacks;
     },
   );
 }
@@ -505,6 +519,12 @@ function addOverviewTags(model: ModelState): ModelState {
       type: "add_drawing_item", itemId: item.itemId, ownerId: overview, shape: "tag", points: [item.at], tag: item.tag,
     })),
   }]);
+}
+
+/** The Showcase switched to other display units, as Model settings would switch it (one recorded edit). */
+export function showcaseInUnits(model: ModelState, unitSystem: UnitSystem): ModelState {
+  const current = unitSystemOf(model);
+  return current === unitSystem ? model : runCmds(model, [{ type: "set_model_unit_system", unitSystem, expected: current }]);
 }
 
 function addShowcasePacks(model: ModelState, packs: readonly Pack[]): ModelState {
@@ -655,19 +675,19 @@ function buildShowcase(modelId: string): ModelState {
       ],
     },
 
-    // Architectural Element Types (Materials + ASHRAE 90.1-2019 Climate Zone 4A Envelope Thermal Props)
-    { type: "create_element_type", typeId: "type-wall-concrete", name: 'Exterior Wall — 10" Board-Formed Concrete', forKinds: ["wall"], values: { "material.id": "architecture.board_concrete", "architecture.wall_function": "EXTERIOR", "architecture.thermal_transmittance": 0.28, "architecture.r_value": 3.40 } },
-    { type: "create_element_type", typeId: "type-wall-stucco", name: 'Exterior Wall — 10" Smooth White Stucco (R-24)', forKinds: ["wall"], values: { "material.id": "architecture.stucco_white", "architecture.wall_function": "EXTERIOR", "architecture.thermal_transmittance": 0.22, "architecture.r_value": 4.38 } },
-    { type: "create_element_type", typeId: "type-wall-cedar", name: 'Exterior Wall — 10" Natural Cedar Slats (R-24)', forKinds: ["wall"], values: { "material.id": "architecture.cedar_siding", "architecture.wall_function": "EXTERIOR", "architecture.thermal_transmittance": 0.24, "architecture.r_value": 4.00 } },
-    { type: "create_element_type", typeId: "type-wall-charcoal", name: 'Exterior Wall — 10" Charcoal Matte Metal', forKinds: ["wall"], values: { "material.id": "architecture.charcoal_metal", "architecture.wall_function": "EXTERIOR", "architecture.thermal_transmittance": 0.23, "architecture.r_value": 4.18 } },
+    // Architectural Element Types (Multi-Face PBR Materials + ASHRAE 90.1-2019 Climate Zone 4A Envelope Thermal Props)
+    { type: "create_element_type", typeId: "type-wall-concrete", name: 'Exterior Wall — 10" Board-Formed Concrete', forKinds: ["wall"], values: { "material.layer_set": "architecture.ext_wall_precast_insulated", "material.id": "architecture.board_concrete", "material.exterior_id": "architecture.board_concrete", "material.interior_id": "architecture.plaster_warm", "architecture.wall_function": "EXTERIOR", "architecture.thermal_transmittance": 0.28, "architecture.r_value": 3.40 } },
+    { type: "create_element_type", typeId: "type-wall-stucco", name: 'Exterior Wall — 10" Smooth White Stucco (R-24)', forKinds: ["wall"], values: { "material.layer_set": "architecture.ext_wall_stucco_r20", "material.id": "architecture.stucco_white", "material.exterior_id": "architecture.stucco_white", "material.interior_id": "architecture.plaster_warm", "architecture.wall_function": "EXTERIOR", "architecture.thermal_transmittance": 0.22, "architecture.r_value": 4.38 } },
+    { type: "create_element_type", typeId: "type-wall-cedar", name: 'Exterior Wall — 10" Natural Cedar Slats (R-24)', forKinds: ["wall"], values: { "material.layer_set": "architecture.ext_wall_cedar_rainscreen", "material.id": "architecture.cedar_siding", "material.exterior_id": "architecture.cedar_siding", "material.interior_id": "architecture.plaster_warm", "architecture.wall_function": "EXTERIOR", "architecture.thermal_transmittance": 0.24, "architecture.r_value": 4.00 } },
+    { type: "create_element_type", typeId: "type-wall-charcoal", name: 'Exterior Wall — 10" Charcoal Matte Metal', forKinds: ["wall"], values: { "material.id": "architecture.charcoal_metal", "material.exterior_id": "architecture.charcoal_metal", "material.interior_id": "architecture.plaster_warm", "architecture.wall_function": "EXTERIOR", "architecture.thermal_transmittance": 0.23, "architecture.r_value": 4.18 } },
     { type: "create_element_type", typeId: "type-wall-curtain", name: "Storefront Curtain Wall — Dark Bronze + Low-E Glass", forKinds: ["wall"], values: { "material.id": "architecture.curtain_wall_glass", "architecture.wall_function": "CURTAIN", "architecture.mullion_material": "architecture.bronze_mullion", "architecture.thermal_transmittance": 1.6, "architecture.shgc": 0.34 } },
     { type: "create_element_type", typeId: "type-wall-cmu", name: 'Core Wall — 8" 2-Hr Reinforced CMU', forKinds: ["wall"], values: { "material.id": "architecture.cmu_concrete", "architecture.wall_function": "SHEAR", "arch.fire_resistance": 2 } },
-    { type: "create_element_type", typeId: "type-wall-wet", name: 'Interior Wet Chase — 8" Double-Stud Plumbing Wall', forKinds: ["wall"], values: { "material.id": "architecture.gypsum_partition", "architecture.wall_function": "INTERIOR" } },
-    { type: "create_element_type", typeId: "type-wall-interior", name: 'Interior Partition — 5" Acoustic Gypsum', forKinds: ["wall"], values: { "material.id": "architecture.gypsum_partition", "architecture.wall_function": "INTERIOR" } },
+    { type: "create_element_type", typeId: "type-wall-wet", name: 'Interior Wet Chase — 8" Double-Stud Plumbing Wall', forKinds: ["wall"], values: { "material.layer_set": "architecture.int_partition_gypsum", "material.id": "architecture.gypsum_partition", "architecture.wall_function": "INTERIOR" } },
+    { type: "create_element_type", typeId: "type-wall-interior", name: 'Interior Partition — 5" Acoustic Gypsum', forKinds: ["wall"], values: { "material.layer_set": "architecture.int_partition_gypsum", "material.id": "architecture.gypsum_partition", "architecture.wall_function": "INTERIOR" } },
     { type: "create_element_type", typeId: "type-wall-stall", name: 'Commercial Restroom Stall Partition — 2" Powder-Coat', forKinds: ["wall"], values: { "material.id": "architecture.bronze_fixture", "architecture.wall_function": "INTERIOR" } },
-    { type: "create_element_type", typeId: "type-slab-terrazzo", name: 'Ground Floor Slab — 8" Honed Terrazzo (R-10 Perim.)', forKinds: ["slab"], values: { "material.id": "architecture.terrazzo", "architecture.thermal_transmittance": 0.42, "architecture.r_value": 1.76 } },
+    { type: "create_element_type", typeId: "type-slab-terrazzo", name: 'Ground Floor Slab — 8" Honed Terrazzo (R-10 Perim.)', forKinds: ["slab"], values: { "material.layer_set": "architecture.floor_terrazzo_on_concrete", "material.id": "architecture.terrazzo", "material.top_id": "architecture.terrazzo", "material.bottom_id": "architecture.concrete_slab", "architecture.thermal_transmittance": 0.42, "architecture.r_value": 1.76 } },
     { type: "create_element_type", typeId: "type-slab-concrete", name: 'Elevated Concrete Floor Slab — 8"', forKinds: ["slab"], values: { "material.id": "architecture.concrete_slab" } },
-    { type: "create_element_type", typeId: "type-slab-oak", name: 'Elevated Floor — Wide-Plank White Oak', forKinds: ["slab"], values: { "material.id": "architecture.wood_oak" } },
+    { type: "create_element_type", typeId: "type-slab-oak", name: 'Elevated Floor — Wide-Plank White Oak', forKinds: ["slab"], values: { "material.id": "architecture.wood_oak", "material.top_id": "architecture.wood_oak", "material.bottom_id": "architecture.plaster_warm" } },
     { type: "create_element_type", typeId: "type-slab-limestone", name: 'Terrace & Entry Apron — Honed Limestone Pavers', forKinds: ["slab"], values: { "material.id": "architecture.limestone" } },
 
     // Structural Element Types (AISC W-Shapes + Reinforced Concrete Pad Footings)
@@ -677,6 +697,7 @@ function buildShowcase(modelId: string): ModelState {
     { type: "create_element_type", typeId: "type-bm-w16x26", name: "Steel Beam — W16×26 (ASTM A992)", forKinds: ["beam"], values: { "struct.section": "W16x26", "struct.grade": "A992", "struct.elastic_modulus": 29000, "material.id": "architecture.charcoal_metal" } },
     { type: "create_element_type", typeId: "type-bm-w14x22", name: "Steel Roof Beam — W14×22 (ASTM A992)", forKinds: ["beam"], values: { "struct.section": "W14x22", "struct.grade": "A992", "struct.elastic_modulus": 29000, "material.id": "architecture.charcoal_metal" } },
     { type: "create_element_type", typeId: "type-bm-w12x26", name: "Steel Tie Beam — W12×26 (ASTM A992)", forKinds: ["beam"], values: { "struct.section": "W12x26", "struct.grade": "A992", "struct.elastic_modulus": 29000, "material.id": "architecture.charcoal_metal" } },
+    { type: "create_element_type", typeId: "type-bm-conc-300x500", name: "Concrete Beam — 300 × 500", forKinds: ["beam"], size: { widthMm: 300, depthMm: 500 }, values: { "material.id": "architecture.concrete_slab" } },
     { type: "create_element_type", typeId: "type-ftg-6x6", name: `Pad Footing — 6'-0" × 6'-0" × 20" (4000 PSI)`, forKinds: ["component"], values: { "struct.footing_thickness_mm": Math.round(20 * IN), "material.id": "architecture.concrete_slab" } },
     { type: "create_element_type", typeId: "type-ftg-5x5", name: `Pad Footing — 5'-0" × 5'-0" × 18" (4000 PSI)`, forKinds: ["component"], values: { "struct.footing_thickness_mm": Math.round(18 * IN), "material.id": "architecture.concrete_slab" } },
     { type: "create_element_type", typeId: "type-ftg-4x4", name: `Pad Footing — 4'-0" × 4'-0" × 16" (4000 PSI)`, forKinds: ["component"], values: { "struct.footing_thickness_mm": Math.round(16 * IN), "material.id": "architecture.concrete_slab" } },
@@ -765,7 +786,8 @@ function buildShowcase(modelId: string): ModelState {
       typeId: "type-wall-cmu",
       placement: { kind: "line", start: pt(W_WEST, 0), end: pt(W_WEST, D_ALL) },
       baseSurface: { to: "floor", elementId: "slab-l1-main", offsetMm: 0 },
-      size: { thicknessMm: CORE_T, heightMm: H1 },
+      topSurface: { to: "structure", elementId: "slab-l2-main" },
+      size: { thicknessMm: CORE_T },
     },
     wall("w-l1-wet", "L1", 0, Y_WET, W_WEST, Y_WET, WET_T, H1, "type-wall-wet"),
     wall("w-l1-studio-div", "L1", W_MAIN, 0, W_MAIN, D_ALL, INT_T, H1, "type-wall-interior"),
@@ -978,7 +1000,7 @@ function buildShowcase(modelId: string): ModelState {
       levelId: "ROOF",
       placement: { kind: "area", outline: [pt(-2.5 * FT, -2.5 * FT), pt(W_MAIN + 2.5 * FT, -2.5 * FT), pt(W_MAIN + 2.5 * FT, D_ALL + 2.5 * FT), pt(-2.5 * FT, D_ALL + 2.5 * FT)] },
       size: { thicknessMm: Math.round(10 * IN) },
-      values: { "architecture.assembly_name": 'Standing-Seam Metal Shed Roof — 10" Polyiso (R-33)', "architecture.roof_form": "shed", "architecture.slope_rise": 2.0 / 12, "architecture.slope_direction_deg": 90, "material.id": "architecture.standing_seam_metal", "architecture.thermal_transmittance": 0.17, "architecture.r_value": 5.71 },
+      values: { "architecture.assembly_name": 'Standing-Seam Metal Shed Roof — 10" Polyiso (R-33)', "architecture.roof_form": "shed", "architecture.slope_rise": 2.0 / 12, "architecture.slope_direction_deg": 90, "material.layer_set": "architecture.roof_standing_seam_r30", "material.id": "architecture.standing_seam_metal", "architecture.thermal_transmittance": 0.17, "architecture.r_value": 5.71 },
     },
 
     // Level 2 Walls (main volume attached to sloped roof + East Studio 3'-0" parapet walls screening RTU-1 + Balcony glass guardrail!)
@@ -1342,6 +1364,16 @@ function buildShowcase(modelId: string): ModelState {
     { type: "place_part", partId: "tbl-studio-4", typeId: SHOWCASE_WORKTABLE.id, levelId: "L1", position: pt(50.0 * FT, 16.5 * FT), rotationDeg: 0, mark: "" },
     { type: "place_part", partId: "tbl-plotter-l1", typeId: SHOWCASE_WORKTABLE.id, levelId: "L1", position: pt(51.5 * FT, 25.5 * FT), rotationDeg: 0, mark: "" },
     { type: "place_part", partId: "tbl-conf-l2", typeId: SHOWCASE_CONF_TABLE.id, levelId: "L2", position: pt(9.0 * FT, 10.0 * FT), rotationDeg: 0, mark: "" },
+    // Sculpted GLB Lounge Seating, Marble Coffee Tables & Potted Olive Trees (Photorealistic Showcase Interiors — clear of NFPA 101 egress corridors)
+    { type: "place_part", partId: "sofa-studio-l1", typeId: SHOWCASE_LOUNGE_SOFA.id, levelId: "L1", position: pt(40.2 * FT, 25.4 * FT), rotationDeg: 180, mark: "", values: { room: "Design Studio 104" } },
+    { type: "place_part", partId: "coffee-studio-l1", typeId: SHOWCASE_COFFEE_TABLE.id, levelId: "L1", position: pt(40.2 * FT, 22.0 * FT), rotationDeg: 0, mark: "", values: { room: "Design Studio 104" } },
+    { type: "place_part", partId: "chair-studio-l1", typeId: SHOWCASE_LOUNGE_ARMCHAIR.id, levelId: "L1", position: pt(36.2 * FT, 22.2 * FT), rotationDeg: 35, mark: "", values: { room: "Design Studio 104" } },
+    { type: "place_part", partId: "tree-studio-l1", typeId: SHOWCASE_OLIVE_TREE.id, levelId: "L1", position: pt(53.8 * FT, 2.4 * FT), rotationDeg: 30, mark: "", values: { room: "Design Studio 104" } },
+    { type: "place_part", partId: "tree-conf-l2", typeId: SHOWCASE_OLIVE_TREE.id, levelId: "L2", position: pt(2.4 * FT, 2.6 * FT), rotationDeg: 15, mark: "", values: { room: "Conference 201" } },
+    { type: "place_part", partId: "sofa-mezzanine-l2", typeId: SHOWCASE_LOUNGE_SOFA.id, levelId: "L2", position: pt(26.0 * FT, 11.4 * FT), rotationDeg: 180, mark: "", values: { room: "Mezzanine Gallery 203" } },
+    { type: "place_part", partId: "coffee-mezzanine-l2", typeId: SHOWCASE_COFFEE_TABLE.id, levelId: "L2", position: pt(26.0 * FT, 7.8 * FT), rotationDeg: 0, mark: "", values: { room: "Mezzanine Gallery 203" } },
+    { type: "place_part", partId: "chair-mezzanine-l2", typeId: SHOWCASE_LOUNGE_ARMCHAIR.id, levelId: "L2", position: pt(21.8 * FT, 6.8 * FT), rotationDeg: 35, mark: "", values: { room: "Mezzanine Gallery 203" } },
+    { type: "place_part", partId: "tree-mezzanine-l2", typeId: SHOWCASE_OLIVE_TREE.id, levelId: "L2", position: pt(31.8 * FT, 2.4 * FT), rotationDeg: 45, mark: "", values: { room: "Mezzanine Gallery 203" } },
   ]);
 
   // =========================================================================
@@ -2708,7 +2740,7 @@ function buildShowcase(modelId: string): ModelState {
       props: { discipline: "plumbing", categoryOverrides: PLUMB_GAS_HIDE },
     },
 
-    // ---- Saved 3D Perspective Views (Hero Exterior + NW MEP Cutaway, with fovDeg!) ----
+    // ---- Saved 3D Perspective Views (Realistic Hero + Interior Walkthroughs + MEP Cutaways) ----
     {
       type: "create_3d_view",
       viewId: "view-3d-hero",
@@ -2722,6 +2754,63 @@ function buildShowcase(modelId: string): ModelState {
         orthoHeightMm: Math.round(110 * FT),
       },
     },
+    { type: "set_view_properties", viewId: "view-3d-hero", props: { discipline: "architecture", visualStyle: "realistic", detailLevel: "fine" } },
+    {
+      type: "create_3d_view",
+      viewId: "view-3d-realistic-exterior",
+      name: "3D Realistic — Building A Architectural Exterior Hero",
+      projection: "perspective",
+      camera: {
+        eye: { x: Math.round(74 * FT), y: Math.round(-34 * FT), z: Math.round(16 * FT) },
+        target: { x: Math.round(28 * FT), y: Math.round(14 * FT), z: Math.round(9 * FT) },
+        up: { x: 0, y: 0, z: 1 },
+        fovDeg: 42,
+        orthoHeightMm: Math.round(44 * FT),
+      },
+    },
+    { type: "set_view_properties", viewId: "view-3d-realistic-exterior", props: { discipline: "architecture", visualStyle: "realistic", detailLevel: "fine" } },
+    {
+      type: "create_3d_view",
+      viewId: "view-3d-walkthrough-reception",
+      name: "3D Walkthrough — Reception & Lounge (Realistic Eye-Level)",
+      projection: "perspective",
+      camera: {
+        eye: { x: Math.round(27.5 * FT), y: Math.round(2.6 * FT), z: Math.round(5.5 * FT) },
+        target: { x: Math.round(23.2 * FT), y: Math.round(18.5 * FT), z: Math.round(4.4 * FT) },
+        up: { x: 0, y: 0, z: 1 },
+        fovDeg: 62,
+        orthoHeightMm: Math.round(18 * FT),
+      },
+    },
+    { type: "set_view_properties", viewId: "view-3d-walkthrough-reception", props: { discipline: "architecture", visualStyle: "realistic", detailLevel: "fine" } },
+    {
+      type: "create_3d_view",
+      viewId: "view-3d-walkthrough-studio",
+      name: "3D Walkthrough — Design Studio Interior (Realistic Eye-Level)",
+      projection: "perspective",
+      camera: {
+        eye: { x: Math.round(35.8 * FT), y: Math.round(3.2 * FT), z: Math.round(5.5 * FT) },
+        target: { x: Math.round(48.5 * FT), y: Math.round(14.5 * FT), z: Math.round(4.6 * FT) },
+        up: { x: 0, y: 0, z: 1 },
+        fovDeg: 62,
+        orthoHeightMm: Math.round(20 * FT),
+      },
+    },
+    { type: "set_view_properties", viewId: "view-3d-walkthrough-studio", props: { discipline: "architecture", visualStyle: "realistic", detailLevel: "fine" } },
+    {
+      type: "create_3d_view",
+      viewId: "view-3d-walkthrough-conference",
+      name: "3D Walkthrough — Level 2 Conference & Mezzanine (Realistic)",
+      projection: "perspective",
+      camera: {
+        eye: { x: Math.round(15.5 * FT), y: Math.round(4.0 * FT), z: Math.round(17.5 * FT) },
+        target: { x: Math.round(6.5 * FT), y: Math.round(11.5 * FT), z: Math.round(15.6 * FT) },
+        up: { x: 0, y: 0, z: 1 },
+        fovDeg: 60,
+        orthoHeightMm: Math.round(18 * FT),
+      },
+    },
+    { type: "set_view_properties", viewId: "view-3d-walkthrough-conference", props: { discipline: "architecture", visualStyle: "realistic", detailLevel: "fine" } },
     {
       type: "create_3d_view",
       viewId: "view-3d-data-center",
@@ -2735,6 +2824,7 @@ function buildShowcase(modelId: string): ModelState {
         orthoHeightMm: Math.round(64 * FT),
       },
     },
+    { type: "set_view_properties", viewId: "view-3d-data-center", props: { discipline: "architecture", visualStyle: "realistic", detailLevel: "fine" } },
     {
       type: "create_3d_view",
       viewId: "view-3d-mep",
@@ -3009,6 +3099,7 @@ function buildShowcase(modelId: string): ModelState {
         { runs: [{ text: "Extend wall heads to the underside of the shed roof." }] },
         { runs: [{ text: "WEST WING — LEVEL 1", bold: true }] },
         { runs: [{ text: "Seat the core wall on the main ground-floor slab." }] },
+        { runs: [{ text: "At grid 2, its head meets the underside of the Level 2 slab." }] },
       ],
     },
 
@@ -3833,6 +3924,7 @@ function buildShowcase(modelId: string): ModelState {
         scale: 64,
         discipline: "electrical",
         categoryOverrides: ELEC_LTG_HIDE,
+        hiddenElementIds: ["clg-l1-reception", "clg-l1-studio", "clg-l1-restroom"],
         circuitGraphics: { style: "off" },
         photometrics: { photometricsMode: "normal", showContours: true, showGridValues: true, gridSpacingFt: 2 },
       },
@@ -4198,6 +4290,18 @@ function buildShowcase(modelId: string): ModelState {
       width: 320,
       paragraphs: standardNoteParagraphs("electrical-demolition"),
     },
+    {
+      type: "create_text_note",
+      itemId: "note-e001-type-undo-demo",
+      ownerId: "sheet-e001",
+      at: { x: 410, y: 440 },
+      width: 290,
+      paragraphs: [
+        { runs: [{ text: "SHOWCASE EXERCISE: UNDO AN EQUIPMENT TYPE CHANGE", bold: true }] },
+        { runs: [{ text: "In a demo copy, swap SD-RTU-1 to the 60 A fused disconnect from the starter library. Compare the rating labels on E-201." }] },
+        { runs: [{ text: "Undo that change. The original disconnect and its circuit return, and the newly added type is removed if no other equipment uses it." }] },
+      ],
+    },
     // Mark SD-1(E) as Existing (halftone solid) and SD-2(D) as Demolished (dashed halftone + TO BE DEMOLISHED) on the One-Line Diagram
     {
       type: "set_element_phases",
@@ -4237,6 +4341,8 @@ function buildShowcase(modelId: string): ModelState {
   const existingTin = grading.surfaces.find((s) => s.role === "existing");
   const proposedTin = grading.surfaces.find((s) => s.role === "proposed");
   if (!existingTin || !proposedTin) throw new Error("showcase: missing Civil LandXML grading surfaces");
+  const northCurbY = Math.round(44 * FT);
+  const lawnWallY = northCurbY + HALF_EXT;
 
   const proposedGradeMm = (xFt: number, yFt: number, fallbackFt: number): number => {
     const hit = querySurfaceElevation(m.elements, xFt * FT, yFt * FT, { elementId: proposedTin.id as never });
@@ -4321,8 +4427,12 @@ function buildShowcase(modelId: string): ModelState {
       levelId: "L1",
       priority: 60,
       vertices: [
-        { xMm: Math.round(52 * FT), yMm: Math.round(44 * FT), elevationMm: Math.round(-0.35 * FT), label: "TC" },
-        { xMm: Math.round(-14 * FT), yMm: Math.round(44 * FT), elevationMm: Math.round(-0.91 * FT), label: "TC" },
+        { xMm: Math.round(52 * FT), yMm: northCurbY, elevationMm: Math.round(-0.35 * FT), label: "TC" },
+        // The curb runs flush with the ground at the lawn wall. Its design heights
+        // are independent of the terrain, so a change to either can be detected.
+        { xMm: Math.round(22 * FT), yMm: northCurbY, elevationMm: Math.round(-1.13 * FT), label: "TC" },
+        { xMm: Math.round(6 * FT), yMm: northCurbY, elevationMm: Math.round(-1.22 * FT), label: "TC" },
+        { xMm: Math.round(-14 * FT), yMm: northCurbY, elevationMm: Math.round(-0.91 * FT), label: "TC" },
       ],
     } as unknown as Command,
     {
@@ -4350,6 +4460,19 @@ function buildShowcase(modelId: string): ModelState {
         { xMm: Math.round(33 * FT), yMm: 0, elevationMm: 0, label: "FFE" },
         { xMm: Math.round(33 * FT), yMm: Math.round(-10 * FT), gradePctFromPrev: -2.0, label: "EP" },
       ],
+    } as unknown as Command,
+    // Check the middle eight feet of the wall's south face against the north curb.
+    {
+      type: "create_element", elementId: "w-north-lawn", levelId: "L1", kind: "wall",
+      label: "North lawn wall", typeId: "type-wall-concrete", baseOffsetMm: -600,
+      placement: { kind: "line", start: pt(6 * FT, lawnWallY), end: pt(22 * FT, lawnWallY) },
+      size: { thicknessMm: EXT_T, heightMm: 800 },
+    },
+    {
+      type: CREATE_TERRAIN_WALL_CONTACT, id: "twc-north-lawn",
+      wallId: "w-north-lawn", wallSide: "right", terrainId: proposedTin.id,
+      from: { xMm: Math.round(10 * FT), yMm: lawnWallY }, to: { xMm: Math.round(18 * FT), yMm: lawnWallY },
+      gradeLineId: "fl-north-curb",
     } as unknown as Command,
   ]);
 
@@ -4610,6 +4733,27 @@ function buildShowcase(modelId: string): ModelState {
     { type: "set_element_values", elementIds: ["cfh-1"], values: { [CIVIL_PARAM.rimElevation]: fh1GradeMm, [UTILITY_PARAM.designFlowGpm]: 1500 } },
     { type: "set_element_values", elementIds: ["ctsv-1"], values: { [CIVIL_PARAM.rimElevation]: tsv1GradeMm } },
     { type: "set_element_values", elementIds: ["csan-co-1"], values: { [CIVIL_PARAM.rimElevation]: sanCo1GradeMm } },
+    // Explicit connector dispositions (#844) on intentional utility tie-in boundaries, future knockouts, and capped cleanouts
+    { type: "set_parameters", id: "fco-1", scope: "instance", connectorDispositions: { w: { status: "capped", reason: "Threaded brass cleanout plug at finished grade" } } },
+    { type: "set_parameters", id: "cgv-1", scope: "instance", connectorDispositions: { in: { status: "open_as_designed", reason: "Existing municipal 8\" fire main tie-in boundary" } } },
+    {
+      type: "set_parameters",
+      id: "ctsv-1",
+      scope: "instance",
+      connectorDispositions: {
+        main_e: { status: "open_as_designed", reason: "Existing municipal 8\" water main east boundary" },
+        main_w: { status: "open_as_designed", reason: "Existing municipal 8\" water main west boundary" },
+      },
+    },
+    {
+      type: "set_parameters",
+      id: "csan-mh-1",
+      scope: "instance",
+      connectorDispositions: {
+        in_n: { status: "future", reason: "Future north pad sanitary lateral knockout" },
+        out: { status: "open_as_designed", reason: "Municipal sanitary sewer discharge boundary" },
+      },
+    },
   ]);
 
   // Site power duct bank DB-1 (sheet E-104): a 1 x 3 bank of 4" PVC conduit at 7.5" centres, 6'-3" below the floor datum to
@@ -4803,6 +4947,7 @@ function buildShowcase(modelId: string): ModelState {
         { runs: [{ text: `ADJUSTED (6" TOPSOIL ${topsoilYd3.toFixed(0)} yd³, 0.85 SHRINK / 1.15 SWELL): CUT ${adjCutYd3.toFixed(1)} yd³ | FILL ${adjFillYd3.toFixed(1)} yd³ | NET ${adjNetYd3 >= 0 ? "+" : ""}${adjNetYd3.toFixed(1)} yd³ (${earthworkBal.haulDirection.toUpperCase()})` }] },
         { runs: [{ text: "DESIGN STORM: 10-YR IDF Rational Method + FHWA HEC-22 HGL/EGL, Min Pipe Slope: 0.50%, ASTM C76 Class III RCP." }] },
         { runs: [{ text: "DATUM & CRS: NAD83 / State Plane North (ftUS, EPSG:2283, Grid Factor 0.99995) | NAVD88 | BM-1 EL = 100.00'." }] },
+        { runs: [{ text: "NORTH LAWN WALL: Check ground contact and finish grade along the middle 8 ft of its south face." }] },
         { runs: [{ text: "NOTE: Preliminary engine takeoff — requires review by a licensed civil engineer prior to permit or bid." }] },
       ],
     },
@@ -5999,9 +6144,301 @@ function buildShowcase(modelId: string): ModelState {
   // Assign Building B Data Hall MEP segments to Phase 2B stage, then derive Campus 4D / 5D / BEP sheets
   // from the live Showcase model state, and finally enable strict provenance governance out of the box.
   m = runCmds(m, assignDataHallMepStageCommands(m));
+
+  // =========================================================================
+  // WAVE 3 — Project Operating Schedule, Shared Performance Curve, Composable
+  //          Modular HVAC/Hydronic Sections, Mechanical Logical Link & Live
+  //          HVAC System Schematic View (seeded after Data Hall, before strict
+  //          provenance lock)
+  // =========================================================================
+  const wave3PartTypeSaves: Array<{ readonly typeId: string; readonly definition: PartTypeDefinition }> = [];
+  const rtuTypeEl = m.elements[SHOWCASE_RTU.id];
+  if (rtuTypeEl?.kind === "part_type") {
+    wave3PartTypeSaves.push({
+      typeId: SHOWCASE_RTU.id,
+      definition: {
+        ...rtuTypeEl.definition,
+        scheduleKey: "occ_showcase_office",
+        sections: [
+          { id: "intake", name: "OA / Return Mixing", role: "intake", order: 0, connectorIds: ["return"] },
+          { id: "heat_recovery", name: "Enthalpy Recovery Wheel", role: "heat_recovery", order: 1, params: { sensibleEffectiveness: 0.72, latentEffectiveness: 0.65 } },
+          { id: "filter", name: "MERV-13 Filter Bank", role: "filter", order: 2, params: { merv: 13, cleanPdInWc: 0.35 } },
+          { id: "cooling_coil", name: "DX Cooling Coil", role: "cooling_coil", order: 3, params: { cooling_tons: 5 } },
+          { id: "heating_coil", name: "Gas Heating Section", role: "heating_coil", order: 4, params: { heating_mbh: 72 } },
+          {
+            id: "supply_fan",
+            name: "Supply Fan",
+            role: "fan",
+            order: 5,
+            connectorIds: ["supply"],
+            params: { supply_cfm: 2000, esp_in_wc: 1.0 },
+            curves: {
+              fan_power_fplr: {
+                kind: "cubic",
+                independentVar: "flow_fraction",
+                dependentVar: "power_fraction",
+                coefficients: [0.04, 0.16, 0.1, 0.7],
+                minX: 0.2,
+                maxX: 1.0,
+                minY: 0.05,
+                maxY: 1.1,
+              },
+            },
+          },
+        ],
+        sectionLinks: [
+          { id: "rtu-l1", from: { kind: "connector", connectorId: "return" }, to: { kind: "section", sectionId: "intake" }, kind: "return" },
+          { id: "rtu-l2", from: { kind: "section", sectionId: "intake" }, to: { kind: "section", sectionId: "heat_recovery" }, kind: "flow" },
+          { id: "rtu-l3", from: { kind: "section", sectionId: "heat_recovery" }, to: { kind: "section", sectionId: "filter" }, kind: "flow" },
+          { id: "rtu-l4", from: { kind: "section", sectionId: "filter" }, to: { kind: "section", sectionId: "cooling_coil" }, kind: "flow" },
+          { id: "rtu-l5", from: { kind: "section", sectionId: "cooling_coil" }, to: { kind: "section", sectionId: "heating_coil" }, kind: "flow" },
+          { id: "rtu-l6", from: { kind: "section", sectionId: "heating_coil" }, to: { kind: "section", sectionId: "supply_fan" }, kind: "flow" },
+          { id: "rtu-l7", from: { kind: "section", sectionId: "supply_fan" }, to: { kind: "connector", connectorId: "supply" }, kind: "flow" },
+        ],
+        schematic: { mode: "auto" },
+      },
+    });
+  }
+  const chillerTypeEl = m.elements["showcase:dc-chiller-air@1"];
+  if (chillerTypeEl?.kind === "part_type") {
+    wave3PartTypeSaves.push({
+      typeId: "showcase:dc-chiller-air@1",
+      definition: {
+        ...chillerTypeEl.definition,
+        scheduleKey: "occ_showcase_office",
+        curves: { eir_fplr: "chiller_eir_fplr_showcase" },
+        sections: [
+          { id: "evap", name: "Evaporator Barrel", role: "evaporator", order: 0, params: { cooling_tons: 250, flow_gpm: 600 } },
+          { id: "comp", name: "Magnetic-Bearing Compressor", role: "compressor", order: 1, curves: { eir_fplr: "chiller_eir_fplr_showcase" } },
+          { id: "cond", name: "V-Bank Condenser Coil", role: "condenser", order: 2 },
+        ],
+        sectionLinks: [
+          { id: "ch-l1", from: { kind: "section", sectionId: "evap" }, to: { kind: "section", sectionId: "comp" }, kind: "flow" },
+          { id: "ch-l2", from: { kind: "section", sectionId: "comp" }, to: { kind: "section", sectionId: "cond" }, kind: "thermal_coupling" },
+        ],
+        schematic: { mode: "auto" },
+      },
+    });
+  }
+  const crahTypeEl = m.elements["showcase:dc-crah-unit@1"];
+  if (crahTypeEl?.kind === "part_type") {
+    wave3PartTypeSaves.push({
+      typeId: "showcase:dc-crah-unit@1",
+      definition: {
+        ...crahTypeEl.definition,
+        scheduleKey: "occ_showcase_office",
+        sections: [
+          { id: "intake", name: "Return Air Plenum", role: "intake", order: 0 },
+          { id: "filter", name: "MERV-13 Filter Bank", role: "filter", order: 1, params: { merv: 13 } },
+          { id: "cooling_coil", name: "Chilled Water Coil", role: "cooling_coil", order: 2, params: { sensible_kw: 150 } },
+          { id: "supply_fan", name: "EC Plug Fan Array", role: "fan", order: 3, params: { supply_cfm: 24000 } },
+        ],
+        sectionLinks: [
+          { id: "crah-l1", from: { kind: "section", sectionId: "intake" }, to: { kind: "section", sectionId: "filter" }, kind: "flow" },
+          { id: "crah-l2", from: { kind: "section", sectionId: "filter" }, to: { kind: "section", sectionId: "cooling_coil" }, kind: "flow" },
+          { id: "crah-l3", from: { kind: "section", sectionId: "cooling_coil" }, to: { kind: "section", sectionId: "supply_fan" }, kind: "flow" },
+        ],
+        schematic: { mode: "auto" },
+      },
+    });
+  }
+
+  m = runCmds(m, [
+    {
+      type: "upsert_operating_schedule",
+      schedule: {
+        id: "occ_showcase_office",
+        name: "Showcase Office HVAC Occupancy",
+        valueType: "fraction",
+        description: "ASHRAE 90.1 commercial office occupancy and HVAC availability schedule.",
+        minValue: 0,
+        maxValue: 1,
+        rules: [
+          {
+            dayTypes: ["weekday", "summer_design_day", "winter_design_day"],
+            periods: [
+              { untilHour: 6, value: 0 },
+              { untilHour: 8, value: 0.2 },
+              { untilHour: 18, value: 1 },
+              { untilHour: 21, value: 0.25 },
+              { untilHour: 24, value: 0 },
+            ],
+          },
+          {
+            dayTypes: ["saturday"],
+            periods: [
+              { untilHour: 8, value: 0 },
+              { untilHour: 14, value: 0.35 },
+              { untilHour: 24, value: 0 },
+            ],
+          },
+          {
+            dayTypes: ["all_other_days"],
+            periods: [{ untilHour: 24, value: 0 }],
+          },
+        ],
+      },
+    },
+    {
+      type: "upsert_performance_curve",
+      key: "chiller_eir_fplr_showcase",
+      name: "Showcase Chiller EIR-f(PLR)",
+      curve: {
+        kind: "quadratic",
+        independentVar: "part_load_ratio",
+        dependentVar: "eir_fplr",
+        coefficients: [0.16, 0.34, 0.5],
+        minX: 0.1,
+        maxX: 1.0,
+        minY: 0.15,
+        maxY: 1.2,
+      },
+    },
+    ...(wave3PartTypeSaves.length > 0
+      ? [{ type: "save_part_types" as const, label: "Enrich Showcase HVAC equipment with composable sections and curves", types: wave3PartTypeSaves }]
+      : []),
+    ...(m.elements["dc-ch-1"] && m.elements["dc-crah-1"] && m.elements["dc-crah-2"]
+      ? [
+          {
+            type: "create_service_link" as const,
+            linkId: "mlink-ch1-chw-loop",
+            adapter: "mechanical",
+            sourceId: "dc-ch-1",
+            sourcePort: "chw_out",
+            role: "branch",
+            members: [
+              { elementId: "dc-crah-1", connector: "chw_in" },
+              { elementId: "dc-crah-2", connector: "chw_in" },
+            ],
+            description: "Primary CHW Loop — CH-1 to Data Hall CRAH-1 & CRAH-2",
+            design: {
+              mechanical: {
+                kind: "flow",
+                service: "chilled_water_supply",
+                flowGpm: 600,
+                pipeSize: '6" Sch 40',
+                label: "Primary",
+              },
+            },
+          },
+          {
+            type: "create_service_link" as const,
+            linkId: "mlink-ch1-chwr-loop",
+            adapter: "mechanical",
+            sourceId: "dc-crah-1",
+            sourcePort: "chw_out",
+            role: "branch",
+            members: [{ elementId: "dc-ch-1", connector: "chw_in" }],
+            description: "Primary CHWR Return — Data Hall 01 to CH-1",
+            design: {
+              mechanical: {
+                kind: "return",
+                service: "chilled_water_return",
+                flowGpm: 600,
+                pipeSize: '6" Sch 40',
+                label: "Primary",
+              },
+            },
+          },
+        ]
+      : []),
+    ...(m.elements["dc-ch-2"] && m.elements["dc-crah-3"] && m.elements["dc-crah-4"]
+      ? [
+          {
+            type: "create_service_link" as const,
+            linkId: "mlink-ch2-chw-loop",
+            adapter: "mechanical",
+            sourceId: "dc-ch-2",
+            sourcePort: "chw_out",
+            role: "branch",
+            members: [
+              { elementId: "dc-crah-3", connector: "chw_in" },
+              { elementId: "dc-crah-4", connector: "chw_in" },
+            ],
+            description: "Primary CHW Loop — CH-2 to Data Hall CRAH-3 & CRAH-4",
+            design: {
+              mechanical: {
+                kind: "flow",
+                service: "chilled_water_supply",
+                flowGpm: 600,
+                pipeSize: '6" Sch 40',
+                label: "Primary",
+              },
+            },
+          },
+          {
+            type: "create_service_link" as const,
+            linkId: "mlink-ch2-chwr-loop",
+            adapter: "mechanical",
+            sourceId: "dc-crah-3",
+            sourcePort: "chw_out",
+            role: "branch",
+            members: [{ elementId: "dc-ch-2", connector: "chw_in" }],
+            description: "Primary CHWR Return — Data Hall 02 to CH-2",
+            design: {
+              mechanical: {
+                kind: "return",
+                service: "chilled_water_return",
+                flowGpm: 600,
+                pipeSize: '6" Sch 40',
+                label: "Primary",
+              },
+            },
+          },
+        ]
+      : []),
+    {
+      type: "create_view",
+      viewId: "view-diag-hvac-system",
+      name: "HVAC System Schematic",
+      viewType: "detail",
+      props: {
+        discipline: "mechanical",
+        diagram: {
+          kind: "hvac_system_schematic",
+          hints: {
+            showInternalSections: true,
+            showControls: true,
+          },
+        },
+      },
+    },
+    // Wave 3 schematics print on their own mechanical sheet next to M-201's air schematic.
+    {
+      type: "create_view",
+      viewId: "view-diag-chw-hydronic",
+      name: "Chilled Water Hydronic Schematic",
+      viewType: "detail",
+      props: {
+        discipline: "mechanical",
+        diagram: { kind: "hydronic_schematic", hints: { showInternalSections: true, showControls: true } },
+      },
+    },
+    { type: "create_sheet", sheetId: "sheet-m202", number: "M-202", name: "HVAC SYSTEM & CHILLED WATER SCHEMATICS", discipline: "mechanical", group: "Mechanical", sortOrder: 403 },
+    { type: "place_viewport", viewportId: "vp-diag-hvac-system", sheetId: "sheet-m202", viewId: "view-diag-hvac-system", center: { x: 265, y: 315 } },
+    { type: "place_viewport", viewportId: "vp-diag-chw-hydronic", sheetId: "sheet-m202", viewId: "view-diag-chw-hydronic", center: { x: 645, y: 315 } },
+    // The campus 3D views were created before Building B existed: their crop boxes were fitted to
+    // Building A only and they showed no phase, so Building B (Phase 2 new construction) never drew.
+    { type: "set_view_properties", viewId: "view-3d-hero", props: { phaseId: "phase-2-data-center" } },
+    { type: "set_view_properties", viewId: "view-3d-data-center", props: { phaseId: "phase-2-data-center" } },
+    { type: "set_3d_crop_box", viewId: "view-3d-hero", box: { center: { x: 35500, y: 13000, z: 7000 }, halfSize: { x: 41000, y: 21000, z: 9000 }, rotationDeg: 0 } },
+    { type: "set_3d_crop_box", viewId: "view-3d-data-center", box: { center: { x: 52700, y: 12800, z: 7000 }, halfSize: { x: 22500, y: 18500, z: 9000 }, rotationDeg: 0 } },
+    { type: "set_3d_view_camera", viewId: "view-3d-hero", camera: { eye: { x: -18000, y: -52000, z: 46000 }, target: { x: 34000, y: 13000, z: 2000 }, up: { x: 0, y: 0, z: 1 }, fovDeg: 40, orthoHeightMm: 45000 } },
+    { type: "set_3d_view_camera", viewId: "view-3d-data-center", camera: { eye: { x: 30000, y: -30000, z: 30000 }, target: { x: 52700, y: 12800, z: 2000 }, up: { x: 0, y: 0, z: 1 }, fovDeg: 40, orthoHeightMm: 30000 } },
+  ]);
+
   m = runCmds(m, [
     ...activityMapShowcaseCommands(m),
     ...showcaseBudgetReview(m),
+    // On both campus plans the lawn wall displaces the automatic utility marks
+    // onto the grid and lights. Keep the labels beside their parts with leaders.
+    ...["view-campus-overview", "view-5d-campus-key"].flatMap(ownerId => [
+      { elementId: "cwmv-1", at: pt(1 * FT, 77 * FT) },
+      { elementId: "cpiv-1", at: pt(23 * FT, 77 * FT) },
+    ].map(({ elementId, at }): Command => ({
+      type: "add_drawing_item", itemId: `tag-${ownerId}-${elementId}`, ownerId,
+      shape: "tag", points: [at], tag: { elementId, template: "mark", leader: true },
+    }))),
     ...showcaseDeliverableMatrix(m),
     ...actionReviewShowcaseCommands(),
     // Enable strict provenance by default on Showcase so governance & Storybook transparency are live out of the box
@@ -6145,5 +6582,6 @@ function buildShowcase(modelId: string): ModelState {
     { type: "place_part", partId: "showcase-folding-door-bollard", typeId: "civil-site-bollard", levelId: "L1",
       position: pt(foldingDoorAt.x + 330, foldingDoorAt.y + 550), mark: "FD-1 Bollard", discipline: "architecture" },
   ]);
+
   return m;
 }

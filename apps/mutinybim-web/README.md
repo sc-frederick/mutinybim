@@ -174,9 +174,9 @@ All optional; read once at start.
 | `MUTINYBIM_WEB_MAIL` | `off` | `smtp` enables address confirmation emails and, in local-account mode, password reset emails. |
 | `MUTINYBIM_WEB_MAIL_URL` | none | The SMTP server, with its sign-in: `smtps://user:password@smtp.example.com:465`, or `smtp://…:587`, which must upgrade with STARTTLS unless the server is this computer. It holds a password, so set it as a secret (for example `fly secrets set`), never in a file. Required when mail is on. |
 | `MUTINYBIM_WEB_MAIL_FROM` | none | The sender, such as `MutinyBIM <no-reply@app.example.com>`. Required when mail is on. The startup log shows only its domain. |
-| `MUTINYBIM_WEB_STORAGE` | `disk` | Where stored files (printed and issued sets, exports) are kept: `disk`, under the data folder, or `s3`, any S3-compatible bucket. See [Stored files](#stored-files). |
+| `MUTINYBIM_WEB_STORAGE` | `disk` | Where stored files (printed and issued sets, exports) are kept: `disk`, under the data folder, or `s3`, a private bucket that supports conditional writes. See [Stored files](#stored-files). |
 | `MUTINYBIM_WEB_STORAGE_BUCKET` | none | The bucket. Required for `s3`. |
-| `MUTINYBIM_WEB_STORAGE_ENDPOINT` | none | The service's `https://` address. Required for `s3`. `http://` is allowed only for a server on this computer. |
+| `MUTINYBIM_WEB_STORAGE_ENDPOINT` | none | The service's `https://` address, including any base path such as `/storage/v1/s3`. Required for `s3`. `http://` is allowed only for a server on this computer. |
 | `MUTINYBIM_WEB_STORAGE_REGION` | `us-east-1` | The signing region (R2: `auto`). |
 | `MUTINYBIM_WEB_STORAGE_PATH_STYLE` | off | `1` addresses the bucket as `https://endpoint/bucket/key` (self-hosted servers, and bucket names with dots). |
 | `MUTINYBIM_WEB_STORAGE_ACCESS_KEY_ID`, `MUTINYBIM_WEB_STORAGE_SECRET_ACCESS_KEY` | none | The bucket's keys. Required for `s3`. Set them as secrets, never in a file. The startup log shows only the bucket and the endpoint's host. |
@@ -355,27 +355,35 @@ assistant can hand it to the person.
 
 ### In a bucket
 
-Set `MUTINYBIM_WEB_STORAGE=s3` to keep stored files in any S3-compatible
-bucket (AWS S3, Cloudflare R2, Supabase Storage's S3 endpoint, Backblaze B2,
-Wasabi, a self-hosted server) under `assistant-files/`, in the same folders as
-on disk. For example, on R2:
+Set `MUTINYBIM_WEB_STORAGE=s3` to keep printed and issued sets, exports and
+copy receipts in a private bucket under `assistant-files/`. The bucket must
+support S3 ListObjectsV2 with UTF-8 key ordering, conditional PUT
+(`If-None-Match: *`), HEAD, GET and DELETE. The app tests write-once behavior
+at startup by uploading a temporary object, attempting to replace it and
+deleting it. Startup fails unless the bucket refuses the replacement with 412.
+
+For example, to configure an AWS S3 bucket in us-east-1, set the following
+variables and supply `MUTINYBIM_WEB_STORAGE_ACCESS_KEY_ID` and
+`MUTINYBIM_WEB_STORAGE_SECRET_ACCESS_KEY` as secrets.
 
 ```bash
 MUTINYBIM_WEB_STORAGE=s3
 MUTINYBIM_WEB_STORAGE_BUCKET=mutinybim-files
-MUTINYBIM_WEB_STORAGE_ENDPOINT=https://<account>.r2.cloudflarestorage.com
-MUTINYBIM_WEB_STORAGE_REGION=auto
-# and, as secrets: MUTINYBIM_WEB_STORAGE_ACCESS_KEY_ID, MUTINYBIM_WEB_STORAGE_SECRET_ACCESS_KEY
+MUTINYBIM_WEB_STORAGE_ENDPOINT=https://s3.us-east-1.amazonaws.com
+MUTINYBIM_WEB_STORAGE_REGION=us-east-1
 ```
 
-- Keep the bucket private. Downloads still go through `/files/<id>` and its
-  access check; with `MUTINYBIM_WEB_STORAGE_DOWNLOADS=signed` the app then
-  redirects to a 5-minute signed link instead of sending the bytes itself.
-- Sets are written once: a retried print or issue finds the file already
-  there and leaves it. The app checks first and also sends `If-None-Match: *`;
-  use a service that honors it on uploads.
-- Models, the account database and the editor build stay in the data folder,
-  so the deployment still needs its persistent disk.
+- Set `MUTINYBIM_WEB_STORAGE_PATH_STYLE=1` for endpoints where the bucket
+  follows the service path. For example, `https://host/storage/v1/s3`
+  becomes `https://host/storage/v1/s3/bucket/key`.
+- The app checks access on downloads, including an issued set's manifest at
+  `/files/<id>/manifest`. The default is to stream through the app. Set
+  `MUTINYBIM_WEB_STORAGE_DOWNLOADS=signed` only if the service honors signed
+  GET response headers including `Content-Disposition: attachment`. Anyone
+  with the redirected URL can download for five minutes, even if their app
+  access changes in the meantime.
+- Models and the editor build still need a persistent disk. The account
+  database stays where configured. Other local tool files stay on disk.
 - Files already on disk are not moved. Copy `<data>/assistant-files/` to the
   bucket's `assistant-files/` before switching, or they stop downloading.
 
@@ -476,6 +484,13 @@ Operator commands run as the app's user:
 - The editor screens that need hosted storage (firm part libraries, stored
   drawings, linked models (IFC or Revit), code studies, file storage) say in words that
   they are not available here; the rest of the editor works.
+- The editor's Export IFC, Print set and Issue set show disabled, with the
+  reason as their tooltip, because this app doesn't serve them to the editor.
+  A connected assistant prints and issues sets and exports IFC with a script
+  (`documents.exportModel`, format `"ifc"`); the files land on the model's
+  Files page.
+- Saving a code of record (Manage › Codes) saves it in the model. This app
+  keeps no sign-off log, so there is nobody to tell and no error is shown.
 - Local sign-up leaves the address unconfirmed. When SMTP is enabled, the account holder can request a confirmation link in Settings; otherwise the operator confirms it with `npm run web:confirm-email`.
 - A tool call that was waiting for the person when the server restarted
   ends; the request stays on the approvals page and lands if approved.

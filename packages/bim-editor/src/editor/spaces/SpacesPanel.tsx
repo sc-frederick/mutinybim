@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react'
 import { BrickWall, ChevronDown, Combine, Flame, Layers, Lock, LockOpen, PencilRuler, Plus, Rows3, ScanSearch, SquareSplitHorizontal, SquareDashed, Trash2, X, Zap } from 'lucide-react'
-import { allUnderlays, checkUnderlayAlignment, childrenOf, elementsOfKind, isCalibrated, resolveUnderlayFrame, zonePurposeWords, type Command, type ElementId, type ModelState, type UnderlayAlignmentReport, type UnderlayColorMode, type UnderlayDisplayMode, type ZonePurpose } from '@permitzip/bim-kernel'
+import { allUnderlays, checkUnderlayAlignment, childrenOf, elementsOfKind, isCalibrated, resolveUnderlayFrame, underlayHostLevelId, unitSystemOf, zonePurposeWords, type Command, type ElementId, type ModelState, type UnderlayAlignmentReport, type UnderlayColorMode, type UnderlayDisplayMode, type ZonePurpose } from '@permitzip/bim-kernel'
 import { Alert, AlertDescription, AlertTitle } from '../../ui/alert'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../../ui/alert-dialog'
 import { Badge } from '../../ui/badge'
@@ -135,7 +135,7 @@ export function SpacesPanel(props: Props) {
   const underlays = useMemo(
     () =>
       model
-        ? allUnderlays(model.elements).filter((u) => u.vectors !== undefined || (levelId !== null && u.levelId === levelId))
+        ? allUnderlays(model.elements).filter((u) => u.vectors !== undefined || (levelId !== null && underlayHostLevelId(u) === levelId))
         : [],
     [model, levelId],
   )
@@ -556,7 +556,7 @@ export function SpacesPanel(props: Props) {
                     </Select>
                   </TableCell>
                   <TableCell className="text-right tabular-nums" data-testid="spaces-area">
-                    {formatFt2(r.areaFt2)}
+                    {formatFt2(r.areaFt2, unitSystemOf(model))}
                   </TableCell>
                   <TableCell className="text-right">
                     <Input
@@ -630,7 +630,14 @@ export function SpacesPanel(props: Props) {
       {detailFor && model.elements[detailFor]?.kind === 'space' ? (
         <div className="flex flex-col gap-2 border-t pt-2" data-testid="spaces-detail">
           <h3 className="text-xs font-medium text-muted-foreground">{rows.find((r) => r.id === detailFor)?.label ?? 'Space'}</h3>
-          <SpaceBoundaryProperties model={model} spaceId={detailFor} onSelectElement={onSelectElements ? (id) => onSelectElements([id]) : undefined} />
+          <SpaceBoundaryProperties
+            model={model}
+            spaceId={detailFor}
+            canEdit={editReason === null}
+            blockedReason={editReason ?? undefined}
+            onDispatch={(c, label) => submit(c, label ?? 'update space boundary')}
+            onSelectElement={onSelectElements ? (id) => onSelectElements([id]) : undefined}
+          />
           <SpaceLinkedEnvelope model={model} spaceId={detailFor} submit={submit} editReason={editReason} />
         </div>
       ) : null}

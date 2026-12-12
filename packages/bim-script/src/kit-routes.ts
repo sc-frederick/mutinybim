@@ -27,6 +27,7 @@ import {
 import { measureIn, type Measure } from "@permitzip/bim-units";
 import { ScriptRunError, type ScriptContext } from "./context";
 import { levelOf } from "./levels";
+import { runReachability, type ReachableFromOptions, type RunReachability } from "./kit-reachability";
 import { onWorking } from "./working";
 
 /**
@@ -80,6 +81,12 @@ export interface RouteSpec {
   readonly slope?: Slope;
   /** Gravity drains: which way the water runs. Absent: into the trunk for a branch, else from the first point to the last. */
   readonly flow?: RouteRun["flow"];
+  /**
+   * Pressurized / lifted run on a gravity system (e.g. pump discharge rising to an overhead main):
+   * skips gravity slope pitching and stamps `flow.pumped: true` on generated segments.
+   * Absent: auto-detected when starting from a pumped discharge or continuing a pumped run.
+   */
+  readonly pumped?: boolean;
   /** New element ids start with this; absent: a fresh id from the run's seed (`ctx.id("run")`). */
   readonly id?: string;
 }
@@ -130,6 +137,7 @@ function command(ctx: ScriptContext, spec: RouteSpec, overrides: Partial<RouteRu
     ...(spec.fittings ? { fittings: spec.fittings } : {}),
     ...(spec.slope ? { slopeInPerFt: slopeInPerFt(spec.slope) } : {}),
     ...(spec.flow ? { flow: spec.flow } : {}),
+    ...(spec.pumped !== undefined ? { pumped: spec.pumped } : {}),
     ...overrides,
   };
 }
@@ -225,10 +233,21 @@ function levelHeightMm(ctx: ScriptContext, levelId: string): number {
 const ROUTE_OPTIONS = knownOptionKeys<RouteSpec>({
   level: true, domain: true, size: true, system: true, height: true, points: true,
   from: true, to: true, riseStyle: true, capEnd: true, zone: true, fittings: true,
-  slope: true, flow: true, turnAtStart: true, id: true,
+  slope: true, flow: true, pumped: true, turnAtStart: true, id: true,
 });
 
 export const routes = {
+  /**
+   * Every part, segment and fitting reachable from `seeds`, and the segments
+   * and fittings (of `system`, when given) none of them reaches. The walk
+   * follows `part.links`, `run_fitting.ports[].link`, `run_fitting.host` and
+   * `run_segment.links` / `branches` both ways, so equipment joined to a run
+   * through a fitting port counts as connected. Reads: `part`, `run_segment`,
+   * `run_fitting` (and `mep_system` to name a system).
+   */
+  reachableFrom(ctx: ScriptContext, options: ReachableFromOptions): RunReachability {
+    return onWorking(ctx, "routes.reachableFrom", (model) => runReachability(model, options));
+  },
   /** Review the selected native graph without modifying it or assuming its open ends are faults. */
   reviewSelection(ctx: ScriptContext, input: RouteReviewInput) {
     return onWorking(ctx, "routes.reviewSelection", (model) => reviewRouteSelection(model, input, (id) => { ctx.model.get(id); }));
@@ -356,9 +375,24 @@ export const routes = {
    * segment's id, or "nearest". The kernel picks the fittings from the
    * system's preferences and slopes drains by its rule.
    */
-  connectInto(ctx: ScriptContext, spec: { readonly from: readonly { readonly elementId: string; readonly port: string }[]; readonly into: string; readonly id?: string }): string {
+  connectInto(
+    ctx: ScriptContext,
+    spec: {
+      readonly from: readonly { readonly elementId: string; readonly port: string }[];
+      readonly into: string;
+      readonly id?: string;
+      /** Pressurized / lifted connection on a gravity system (`flow.pumped: true`). Absent: auto-detected from pumped endpoints. */
+      readonly pumped?: boolean;
+    },
+  ): string {
     const idPrefix = spec.id ?? ctx.id("into");
-    ctx.edit({ type: "connect_into", from: spec.from.map((f) => ({ elementId: f.elementId, port: f.port })), into: spec.into, idPrefix });
+    ctx.edit({
+      type: "connect_into",
+      from: spec.from.map((f) => ({ elementId: f.elementId, port: f.port })),
+      into: spec.into,
+      idPrefix,
+      ...(spec.pumped !== undefined ? { pumped: spec.pumped } : {}),
+    });
     return idPrefix;
   },
 

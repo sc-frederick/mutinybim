@@ -274,8 +274,14 @@ export * from "./drawing/scale-bar";
 export * from "./annotation/survey-primitives";
 // Async analysis-run metadata, deterministic fingerprinting, and O(touched) staleness (#306).
 export * from "./analysis";
+export * from "./analysis/weather-asset";
+export * from "./requirements/scenario";
 // Generic 1D/2D piecewise-linear lookup tables (`TableLookup`).
 export * from "./math/table-lookup";
+export * from "./performance";
+export * from "./part-model/sections";
+export * from "./part-model/schematic";
+export * from "./diagrams/schematic-glyphs";
 export * from "./drawing/reviewed-title-block";
 export * from "./drawing/audience-issue";
 export * from "./drawing/external-plot";
@@ -309,3 +315,7 @@ export * from "./branches/history-graph";
 // Dated coordination over explicitly supplied, content-pinned native models.
 export * from "./coordination/federation";
 export * from "./coordination/federation-scene";
+// Shared revision-carried 3D spatial occlusion, convex visibility culling & surface-material index.
+export * from "./spatial-occlusion";
+// Active model-level jurisdiction & code_of_record.<domain> determination reader.
+export { readActiveCodeAdoptions, type ActiveCodeAdoption, type ModelCodeAdoptionRecords } from "./basis/code-adoptions";

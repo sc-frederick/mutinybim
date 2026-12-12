@@ -78,6 +78,8 @@ export interface DiagramNode {
   /** Piping: its place on the line, and where it is in the model (project mm, z above the project's zero). */
   readonly role?: DiagramPipeRole;
   readonly at?: { readonly x: number; readonly y: number; readonly z: number };
+  /** Ordered internal sections exposed when this node represents a composable part. */
+  readonly sections?: readonly DiagramSectionRef[];
 }
 
 export type DiagramWarningKind = "bus_above_feeding_breaker" | "breaker_above_bus" | "not_fed" | "loop" | "missing_data" | "fed_from_text_mismatch";
@@ -91,6 +93,29 @@ export interface DiagramWarning {
   readonly message: string;
 }
 
+/** Multigraph edge connecting arbitrary diagram nodes and optional port ids (loops, cascades, controls). */
+export interface DiagramLinkEdge {
+  readonly id: string;
+  readonly fromNodeId: string;
+  readonly fromPortId?: string;
+  readonly toNodeId: string;
+  readonly toPortId?: string;
+  readonly service?: string;
+  readonly kind?: "flow" | "return" | "bypass" | "control" | "signal";
+  readonly label?: string;
+  readonly load?: string;
+  readonly elementIds?: readonly ElementId[];
+  readonly selects?: ElementId;
+  readonly dashed?: boolean;
+}
+
+/** Reference to one internal section exposed on a composable equipment diagram node. */
+export interface DiagramSectionRef {
+  readonly sectionId: string;
+  readonly name: string;
+  readonly role: string;
+}
+
 export interface DiagramGraph {
   readonly roots: readonly DiagramNode[];
   readonly warnings: readonly DiagramWarning[];
@@ -98,6 +123,8 @@ export interface DiagramGraph {
   readonly reads: readonly ElementId[];
   /** Piping: every modelled pipe of the systems drawn (isometrics project these). */
   readonly pipes?: readonly DiagramPipe[];
+  /** Optional multigraph edges for closed loops, multi-stream cascades, and control/signal paths. */
+  readonly edges?: readonly DiagramLinkEdge[];
 }
 
 /** Every node of a graph, parents before children (emergency sources after their switch). */
@@ -112,6 +139,25 @@ export function diagramNodes(graph: Pick<DiagramGraph, "roots">): DiagramNode[] 
   return out;
 }
 
+/** One built-in `systemScope` preset declared by a diagram add-on. */
+export interface DiagramScopePreset {
+  readonly id: string;
+  readonly label: string;
+  readonly scope: string | undefined;
+}
+
+/** Optional UI metadata declared by the add-on that owns a diagram kind. */
+export interface DiagramGraphUi {
+  /** True when the diagram draws a source-to-load tree supporting load visibility and sibling reordering. */
+  readonly treeOrdering?: boolean;
+  /** True when the diagram supports composable schematic hints (`showInternalSections`, `showControls`, `systemScope`). */
+  readonly schematicHints?: boolean;
+  /** Built-in `systemScope` filter presets for this diagram kind. */
+  readonly scopePresets?: readonly DiagramScopePreset[];
+  /** Empty-state guidance shown when the diagram has no equipment yet. */
+  readonly emptyMessage?: string;
+}
+
 /**
  * What builds one diagram kind's graph from the model (v1), from the pack
  * that owns the kind. `roots` decorates the graph's roots before layout (a
@@ -120,6 +166,8 @@ export function diagramNodes(graph: Pick<DiagramGraph, "roots">): DiagramNode[] 
 export interface DiagramGraphDef {
   /** The stored diagram kind (`DiagramDefinition.kind`). */
   readonly kind: string;
+  /** Optional editor UI capabilities contributed by the owning add-on. */
+  readonly ui?: DiagramGraphUi;
   build(elements: Readonly<Record<string, BimElement>>, hints: DiagramHints): DiagramGraph;
   roots?(elements: Readonly<Record<string, BimElement>>, graph: DiagramGraph, hints: DiagramHints): readonly DiagramNode[];
 }

@@ -163,12 +163,20 @@ export function fitRiserLayoutWidth(layout: PipingLayout, maxWidthMm: number): P
           const cx = Math.min(rightBound - widthMm / 2, Math.max(curMinX + widthMm / 2, mapX(item.center.x)));
           return { ...item, center: { x: Math.round(cx * 100) / 100, y: item.center.y }, widthMm };
         }
+        case "circle": {
+          const cx = Math.min(rightBound - item.radiusMm, Math.max(curMinX + item.radiusMm, mapX(item.center.x)));
+          return { ...item, center: { x: Math.round(cx * 100) / 100, y: item.center.y } };
+        }
+        case "arc": {
+          const cx = Math.min(rightBound - item.radiusMm, Math.max(curMinX + item.radiusMm, mapX(item.center.x)));
+          return { ...item, center: { x: Math.round(cx * 100) / 100, y: item.center.y } };
+        }
         case "text": {
           if (item.nodeId === "levels") {
             const widthMm = Math.round(Math.min(item.widthMm, Math.max(10, gutter - 2)) * 100) / 100;
             return { ...item, at: { x: curMinX, y: item.at.y }, widthMm };
           }
-          const widthMm = Math.round(Math.max(6, Math.min(item.widthMm, item.widthMm * Math.max(scaleX, 0.35))) * 100) / 100;
+          const widthMm = Math.round(Math.max(4, Math.min(item.widthMm, item.widthMm * Math.max(scaleX, 0.35))) * 100) / 100;
           const oldCx = item.at.x + item.widthMm / 2;
           const newCx = mapX(oldCx);
           const atX = Math.min(rightBound - widthMm, Math.max(curMinX, newCx - widthMm / 2));
@@ -196,9 +204,13 @@ export function fitRiserLayoutWidth(layout: PipingLayout, maxWidthMm: number): P
   };
 
   let fitted = transform(baseScale);
-  const fittedWidth = fitted.extent.max.x - fitted.extent.min.x;
+  let fittedWidth = fitted.extent.max.x - fitted.extent.min.x;
   if (fittedWidth > maxWidthMm + 0.5) {
     fitted = transform(baseScale * (maxWidthMm / fittedWidth));
+    fittedWidth = fitted.extent.max.x - fitted.extent.min.x;
+    if (fittedWidth > maxWidthMm + 0.5) {
+      fitted = transform(baseScale * (maxWidthMm / fittedWidth) * 0.96);
+    }
   }
   return fitted;
 }

@@ -1,4 +1,4 @@
-import { asRevision, DEFAULT_SETTINGS, elementsOfKind, isSource, loadOf, oneLineItemsExtent, paramValue, partLabelOf, runLabel, runNeighbours, sizeLabel } from "@permitzip/bim-kernel";
+import { asRevision, DEFAULT_SETTINGS, elementsOfKind, isSourceNode, loadOf, oneLineItemsExtent, paramValue, partLabelOf, runLabel, runNeighbours, sizeLabel } from "@permitzip/bim-kernel";
 import type { BimElement, DiagramEdge, DiagramGraph, DiagramGraphDef, DiagramGraphLayoutInput, DiagramGraphLayoutResult, DiagramHints, DiagramLayoutNode, DiagramLayoutRow, DiagramNode, DiagramPieceRef, DiagramPipeRole, ElementId, MepSystem, ModelState, OneLineItem, RunGraphNode, RunSegment, Vec2 } from "@permitzip/bim-kernel";
 import type { PackRefusal } from "@permitzip/bim-kernel/packs";
 import { systemPressure, type SystemPressureReport } from "../routing/pressure";
@@ -78,10 +78,7 @@ function walk(elements: Elements, start: RunGraphNode): Walk {
     }
   }
   nodes.sort();
-  const unit = nodes.find((n) => {
-    const el = n.includes("#") ? elementOf(elements, n) : undefined;
-    return el?.kind === "part" && isSource(elements, el);
-  });
+  const unit = nodes.find((n) => isSourceNode(elements, n));
   const root = unit ?? nodes.find((n) => !n.includes("#")) ?? start;
   const parent = new Set<RunGraphNode>([root]);
   const children = new Map<RunGraphNode, RunGraphNode[]>();
@@ -238,7 +235,6 @@ const COMBUSTION_CONNECTOR_RE = /(?:^|[_-])(flue|combustion|combustion_air|air_i
  * on plumbing/fuel-gas schematics rather than rendering as "! NO UNIT" HVAC alarms.
  */
 function isCombustionVentComponent(_elements: Elements, w: Walk): boolean {
-  if (w.root.includes("#")) return false;
   let sawPartConnector = false;
   for (const n of w.nodes) {
     const hash = n.indexOf("#");
@@ -759,7 +755,14 @@ export function layoutAirSchematic(roots: readonly DiagramNode[], opts: AirSchem
 
 const NO_STORED_SPEC: PackRefusal = { refused: "An air schematic is drawn from the model's ducts, not from a stored spec" };
 
-export const AIR_SCHEMATIC_GRAPH_ROW: DiagramGraphDef = { kind: AIR_SCHEMATIC_KIND, build: (elements, hints) => airSchematicGraph(elements, hints) };
+export const AIR_SCHEMATIC_GRAPH_ROW: DiagramGraphDef = {
+  kind: AIR_SCHEMATIC_KIND,
+  ui: {
+    schematicHints: true,
+    emptyMessage: "nothing to draw yet. Place HVAC equipment and route ducts or hydronic piping from the Mechanical tab.",
+  },
+  build: (elements, hints) => airSchematicGraph(elements, hints),
+};
 
 export const AIR_SCHEMATIC_LAYOUT_ROW: DiagramLayoutRow = {
   kind: AIR_SCHEMATIC_KIND,

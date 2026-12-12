@@ -1410,6 +1410,11 @@ Run it: `npm run example -- plumbing-riser`, or paste it to an assistant connect
  * into a 2 in. vent stack, and tags the drain and
  * branches with their size and slope.
  *
+ * The routes in this script are made in the same run. A later script tapping
+ * an existing branch should include "run_segment" and "run_fitting" in
+ * reads.kinds. Read the branch's level fact, not its area, when interpreting
+ * its elevation below the Level 2 floor.
+ *
  * Run it: paste it to an assistant connected to the MutinyBIM tool server
  * ("run this script"), or `npm run example -- plumbing-riser`.
  */
@@ -1996,6 +2001,72 @@ export default defineScript({
       fanDetail: { ok: fanQa.ok, items: fanQa.itemCount, notes: fanQa.noteCount, dims: fanQa.dimCount, issues: fanQa.issues },
     });
     ctx.label("Mechanical Details sheet M-501 (RTU curb & toilet exhaust fan)");
+  },
+});
+```
+
+## Check terrain against an exterior wall
+
+Checks a 50 mm setback in the terrain along one stretch of wall and a 150 mm dip below a sloping design line along another.
+
+Run it: `npm run example -- terrain-wall-contact`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/terrain-wall-contact.ts`](../../packages/bim-script/examples/terrain-wall-contact.ts).
+
+```ts
+/** Run locally with `npm run example -- terrain-wall-contact`. */
+import { building, civil, defineScript, units } from "@permitzip/bim-script";
+
+const { mm } = units;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "opening", "civil.terrain_wall_contact", "civil.grading_surface", "civil.feature_line"] },
+  parameters: {},
+  run(ctx) {
+    const level = building.level(ctx, { id: "terrain-demo-level", name: "Terrain contact example", elevation: mm(0) });
+    const wallId = building.wall(ctx, { id: "terrain-demo-wall", level, thickness: mm(200), height: mm(3000),
+      from: { x: mm(100000), y: mm(0) }, to: { x: mm(106000), y: mm(0) } });
+
+    // Three rows at and beyond the wall face. LandXML stores northing, easting, elevation.
+    const stations = [0, 500, 2500, 3000, 4500, 6000];
+    const rows = [100, 150, 2000];
+    const points: string[] = [];
+    const faces: string[] = [];
+    for (const [i, station] of stations.entries()) {
+      const design = 1000 + station / 10;
+      const ground = design - (station === 4500 ? 150 : 0);
+      for (const [j, y] of rows.entries()) {
+        const id = i * rows.length + j + 1;
+        points.push(`<P id="${id}">${y} ${100000 + station} ${ground}</P>`);
+        if (i === 0 || j === 0) continue;
+        // Leave out only the inner 50 mm strip between stations 500 and 2500.
+        if (station === 2500 && j === 1) continue;
+        const previous = id - rows.length;
+        faces.push(`<F>${previous - 1} ${id - 1} ${id}</F><F>${previous - 1} ${id} ${previous}</F>`);
+      }
+    }
+    const landXml = `<LandXML version="1.2"><Units><Metric linearUnit="millimeter"/></Units><Surfaces><Surface name="Facade ground"><Definition surfType="TIN"><Pnts>${points.join("")}</Pnts><Faces>${faces.join("")}</Faces></Definition></Surface></Surfaces></LandXML>`;
+    civil.importLandXml(ctx, { landXml, level, roles: { "Facade ground": "proposed" } });
+    const terrainId = "gs-facade-ground";
+
+    // Mark each stretch by two plan points along the wall. They stay put if the wall is edited later.
+    const along = (station: number) => ({ x: mm(100000 + station), y: mm(0) });
+    const gap = civil.terrainWallContact(ctx, { id: "terrain-demo-gap", wallId, wallSide: "left", terrainId,
+      from: along(0), to: along(3000) });
+    ctx.report("Contact along the first 3 m", civil.terrainWallFindings(ctx, gap, mm(10)));
+
+    const gradeLineId = civil.featureLine(ctx, { id: "terrain-demo-design-line", level,
+      name: "Design grade at facade", role: "breakline", vertices: [
+        { x: mm(103000), y: mm(100), elevation: mm(1300) },
+        { x: mm(106000), y: mm(100), elevation: mm(1600) },
+      ] });
+    const grade = civil.terrainWallContact(ctx, { id: "terrain-demo-grade", wallId, wallSide: "left", terrainId,
+      from: along(3000), to: along(6000), gradeLineId });
+    ctx.report("Grade along the last 3 m", civil.terrainWallFindings(ctx, grade, mm(10)));
+
+    if (ctx.decisions.storybook({ limit: 1 }).strictProvenance) {
+      ctx.note({ publicNote: "Checked the terrain at the exterior wall and compared the last 3 m with its design grade." });
+    }
+    ctx.label("Check terrain contact and design grade along an exterior wall");
   },
 });
 ```
@@ -3681,6 +3752,60 @@ export default defineScript({
       ctx.note({ publicNote: "Demonstrated the wall-base clearance check on a raised slab and corrected the wall head while preserving the designed offset." });
     }
     ctx.label("Check and correct a wall-to-slab junction");
+  },
+});
+```
+
+## Wall head below a named slab
+
+Lowers a slab until the wall top cannot follow, checks the 120 mm difference from its intended height, then restores the slab with the designed 20 mm clearance.
+
+Run it: `npm run example -- wall-top-slab-clearance`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/wall-top-slab-clearance.ts`](../../packages/bim-script/examples/wall-top-slab-clearance.ts).
+
+```ts
+/**
+ * A low wall stops 20 mm below its named slab. Lower the slab until the wall
+ * cannot follow, inspect the clearance finding, then restore the design.
+ *
+ * Run locally with `npm run example -- wall-top-slab-clearance`.
+ */
+import { building, checks, defineScript, units } from "@permitzip/bim-script";
+
+const { mm } = units;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "slab"] },
+  parameters: {},
+  run(ctx) {
+    const wallLevel = building.level(ctx, { id: "slab-head-wall-level", name: "Low wall base", elevation: mm(3680) });
+    const slabLevel = building.level(ctx, { id: "slab-head-slab-level", name: "Overhead slab", elevation: mm(4000) });
+    const slabId = building.floor(ctx, {
+      id: "slab-head-slab", level: slabLevel, thickness: mm(200),
+      points: [
+        { x: mm(102500), y: mm(-500) }, { x: mm(109500), y: mm(-500) },
+        { x: mm(109500), y: mm(500) }, { x: mm(102500), y: mm(500) },
+      ],
+    });
+    const wallId = building.wall(ctx, {
+      id: "slab-head-wall", level: wallLevel, thickness: mm(200),
+      from: { x: mm(103000), y: mm(0) }, to: { x: mm(109000), y: mm(0) },
+      top: { to: "structure above", elementId: slabId, offset: mm(-20) },
+    });
+    const report = () => checks.clashReport(ctx, { ids: [wallId], types: ["junctions"], detail: "full" });
+    ctx.report("Before lowering the slab", report());
+
+    // The new underside is at 3680 mm. The target would be below the wall base, so the head stays at 3780 mm.
+    ctx.edit({ type: "update_level", levelId: slabLevel, elevationMm: 3880 });
+    ctx.report("After lowering the slab", report());
+
+    ctx.edit({ type: "update_level", levelId: slabLevel, elevationMm: 4000 });
+    ctx.report("After restoring the slab", report());
+
+    if (ctx.decisions.storybook({ limit: 1 }).strictProvenance) {
+      ctx.note({ publicNote: "Checked the low wall against the lowered slab and restored its designed 20 mm clearance." });
+    }
+    ctx.label("Check the wall head below its slab");
   },
 });
 ```

@@ -16,7 +16,7 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { danglingReferences, entityCounts, exportIfc, readStep, type StepToken } from "@permitzip/bim-ifc";
 import { lengthText, runNeighbours, type BimElement, type ModelState } from "@permitzip/bim-kernel";
-import { KIT_EXAMPLES, KIT_EXAMPLE_SOURCES, type ClashReport } from "@permitzip/bim-script";
+import { evaluateClashReport, KIT_EXAMPLES, KIT_EXAMPLE_SOURCES, sliceModel, type ClashReport } from "@permitzip/bim-script";
 import { OPT_IN_EXAMPLE_SOURCES } from "../../bim-script/src/examples.generated";
 import { runExample, type ExampleRun } from "../src/examples";
 
@@ -152,6 +152,39 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(report?.map(({ label, value }) => label === "Wall top under the gable" ? "profile" : (value as ClashReport).total)).toEqual([1, 0, "profile", 0]);
   }, 120_000);
 
+  it("terrain-wall-contact distinguishes a lateral gap from a low point in the grade", async () => {
+    const { model, report } = await run("terrain-wall-contact");
+    expect(report).toEqual([
+      { label: "Contact along the first 3 m", value: { status: "checked", findings: [expect.objectContaining({
+        rule: "civil.terrain_wall_contact",
+        span: expect.objectContaining({ kind: "gap", fromMm: 500, toMm: 2500, distanceMm: 50 }),
+      })] } },
+      { label: "Grade along the last 3 m", value: { status: "checked", findings: [expect.objectContaining({
+        rule: "civil.terrain_wall_grade",
+        span: expect.objectContaining({ kind: "grade-low", stationMm: 4500, distanceMm: 150 }),
+      })] } },
+    ]);
+    const junctions = evaluateClashReport(model, { types: ["junctions"] });
+    expect(junctions.by_rule).toMatchObject({ "civil.terrain_wall_contact": 1, "civil.terrain_wall_grade": 1 });
+    const filtered = evaluateClashReport(model, { types: ["junctions"], skipRules: ["civil.terrain_wall_grade"] });
+    expect(filtered.by_rule).toHaveProperty(["civil.terrain_wall_contact"], 1);
+    expect(filtered.by_rule).not.toHaveProperty(["civil.terrain_wall_grade"]);
+    const hard = evaluateClashReport(model, { types: ["hard"] });
+    expect(hard.by_rule).not.toHaveProperty(["civil.terrain_wall_contact"]);
+    expect(hard.by_rule).not.toHaveProperty(["civil.terrain_wall_grade"]);
+    const incomplete = sliceModel(model, { kinds: ["civil.terrain_wall_contact"] });
+    expect(() => evaluateClashReport(model, { types: ["junctions"] }, [], incomplete)).toThrow(/reads.kinds/);
+  }, 120_000);
+
+  it("terrain-wall-contact asks for the omitted wall openings in a partial model read", async () => {
+    const source = KIT_EXAMPLE_SOURCES["terrain-wall-contact"]!.replace('"wall", "opening"', '"wall"');
+    const { report } = await runExample(source, { repoRoot: REPO_ROOT, modelId: "terrain-wall-partial", start: "showcase" });
+    for (const { value } of report ?? []) {
+      expect(value).toEqual({ status: "unavailable", reason: expect.stringContaining("opening") });
+    }
+    expect(report).toHaveLength(2);
+  }, 120_000);
+
   it("wall-end-attachments reports a broken tee until its saved attachment is cleared", async () => {
     const { model, report } = await run("wall-end-attachments");
     expect(report).toEqual([
@@ -181,6 +214,25 @@ describe("examples: every showcase script runs through the core tools", () => {
       startOffsetMm: 1190, endOffsetMm: 1190, baseSurface: { to: "floor", elementId: "junction-slab", offsetMm: 40 },
     } });
     expect(model.elements["junction-slab-level"]).toMatchObject({ elevationMm: 1150 });
+  }, 120_000);
+
+  it("wall-top-slab-clearance reports the lowered underside and restores the designed head clearance", async () => {
+    const { model, report } = await run("wall-top-slab-clearance");
+    expect(report).toEqual([
+      { label: "Before lowering the slab", value: expect.objectContaining({ total: 0 }) },
+      { label: "After lowering the slab", value: expect.objectContaining({ total: 1, by_rule: { "wall-top-slab-clearance": 1 } }) },
+      { label: "After restoring the slab", value: expect.objectContaining({ total: 0 }) },
+    ]);
+    const mismatch = (report?.[1]?.value as ClashReport).findings?.[0];
+    if (!mismatch || !("at" in mismatch)) throw new Error("Expected the full wall-top finding");
+    expect(mismatch.elementIds).toEqual(["slab-head-slab", "slab-head-wall-1"]);
+    expect(mismatch.message).toContain(`${lengthText(100, "imperial")} above the slab underside`);
+    expect(mismatch.message).toContain(`${lengthText(120, "imperial")} too high, planned ${lengthText(20, "imperial")} below`);
+    expect(mismatch.at.z_ft * 304.8).toBeCloseTo(3780, 2);
+    expect(model.elements["slab-head-wall-1"]).toMatchObject({ height: 100, placement: {
+      topSurface: { to: "structure", elementId: "slab-head-slab", offsetMm: -20 },
+    } });
+    expect(model.elements["slab-head-slab-level"]).toMatchObject({ elevationMm: 4000 });
   }, 120_000);
 
   it("wall-type-swap retypes a partition to the 8 in CMU and the saved wall is 194 mm thick", async () => {

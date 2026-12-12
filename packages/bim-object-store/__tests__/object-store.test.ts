@@ -2,11 +2,15 @@
  * @jest-environment node
  */
 // SPDX-License-Identifier: Apache-2.0
-import { mkdtemp, readdir, rm, writeFile, mkdir } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { isObjectKey, memoryObjectStore, scopedObjectStore } from "../src/index";
-import { diskObjectStore } from "../src/disk";
+import { pathToFileURL } from "node:url";
+import { diskFileUrl, diskObjectStore } from "../src/disk";
+import { memoryObjectStore } from "../src/memory";
+import { isObjectKey, parseObjectKey } from "../src/object-key";
+import { ok, valueOrThrow } from "../src/result";
+import { scopedObjectStore } from "../src/scoped";
 import { describeObjectStore } from "./contract";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -21,47 +25,92 @@ afterEach(async () => {
 });
 
 describe("object keys", () => {
-  it.each(["a", "a/b.pdf", ".model-files-backfilled-v1", "alex/sets/projects/p/building-model/x.json"])("accepts %p", (key) => {
+  it.each(["x".repeat(1024), "é".repeat(512), "a", "a/b.pdf", ".model-files-backfilled-v1", "alex/sets/projects/p/building-model/x.json"])("accepts %p", (key) => {
     expect(isObjectKey(key)).toBe(true);
+    expect(parseObjectKey(key)).toEqual(ok(key));
   });
-  it.each(["", "/a", "a/", "a//b", "../a", "a/../b", "a/./b", ".", "..", "a\\b", "a\u0000b", "a\nb", "x".repeat(1025)])("refuses %p", (key) => {
+  it.each(["", "/a", "a/", "a//b", "../a", "a/../b", "a/./b", ".", "..", "a\\b", "a\u0000b", "a\nb", "x".repeat(1025), "é".repeat(513), "a\uD800", "a\uDBFF/b"])("refuses %p, saying why", (key) => {
     expect(isObjectKey(key)).toBe(false);
+    const parsed = parseObjectKey(key);
+    expect(!parsed.ok && parsed.error._tag === "InvalidObjectKey" && parsed.error.message.startsWith(`"${key}" can't be a stored file's name: `)).toBe(true);
   });
 });
 
 describeObjectStore("memory", () => memoryObjectStore());
 describeObjectStore("disk", () => diskObjectStore(path.join(dir, "store")));
+describeObjectStore("disk without hard links", () => diskObjectStore(path.join(dir, "store"), {
+  link: async () => {
+    throw Object.assign(new Error("hard links are not supported here"), { code: "EPERM" });
+  },
+}));
+describeObjectStore("scoped", () => scopedObjectStore(memoryObjectStore(), valueOrThrow(parseObjectKey("people/alex"))));
+
+describe("memory store", () => {
+  it("pages past an object and a folder of the same name without losing either", async () => {
+    // A bucket can hold the key "a" and keys under "a/"; a disk can't.
+    const store = memoryObjectStore();
+    await store.put("a", bytes("1"));
+    await store.put("a/child", bytes("2"));
+    const first = valueOrThrow(await store.list("", { limit: 1 }));
+    const second = valueOrThrow(await store.list("", { limit: 1, cursor: first.nextCursor }));
+    expect([first.objects.map((o) => o.key), first.folders, second.objects, second.folders, second.nextCursor]).toEqual([["a"], [], [], ["a"], undefined]);
+  });
+
+  it("keeps its own copy of the bytes it is given", async () => {
+    const store = memoryObjectStore();
+    const given = Buffer.from("before");
+    await store.put("k", given);
+    given.write("AFTER!");
+    expect(text(valueOrThrow(await store.getBytes("k")))).toBe("before");
+  });
+});
 
 describe("scoped store", () => {
   it("keeps keys relative to its folder and can't reach outside it", async () => {
     const whole = memoryObjectStore();
     await whole.put("other/secret.txt", bytes("no"));
-    const alex = scopedObjectStore(whole, "alex/sets");
+    const alex = scopedObjectStore(whole, valueOrThrow(parseObjectKey("alex/sets")));
     await alex.put("a/b.pdf", bytes("pdf"));
-    expect(text(await whole.getBytes("alex/sets/a/b.pdf"))).toBe("pdf");
-    expect(await alex.head("a/b.pdf")).toEqual(expect.objectContaining({ key: "a/b.pdf", sizeBytes: 3 }));
-    expect((await alex.list("a")).objects.map((o) => [o.key, o.name])).toEqual([["a/b.pdf", "b.pdf"]]);
-    expect((await alex.list("")).folders).toEqual(["a"]);
-    await expect(alex.getBytes("../../other/secret.txt")).rejects.toThrow(/can't be a stored file's name/);
+    expect(text(valueOrThrow(await whole.getBytes("alex/sets/a/b.pdf")))).toBe("pdf");
+    expect(valueOrThrow(await alex.head("a/b.pdf"))).toEqual(expect.objectContaining({ key: "a/b.pdf", sizeBytes: 3 }));
+    expect(valueOrThrow(await alex.list("a")).objects.map((o) => [o.key, o.name])).toEqual([["a/b.pdf", "b.pdf"]]);
+    expect(valueOrThrow(await alex.list("")).folders).toEqual(["a"]);
+    expect(await alex.getBytes("../../other/secret.txt")).toEqual({ ok: false, error: expect.objectContaining({ _tag: "InvalidObjectKey" }) });
     await alex.deletePrefix("a");
     expect(whole.size).toBe(1);
     expect(alex.signReadUrl).toBeUndefined();
   });
+
+  it("names the caller's key in failures, and says when the folder makes a key too long", async () => {
+    const view = scopedObjectStore(diskObjectStore(path.join(dir, "store")), valueOrThrow(parseObjectKey("audit/view")));
+    expect(await view.head(".partial-probe")).toEqual({ ok: false, error: expect.objectContaining({ _tag: "InvalidObjectKey", key: ".partial-probe" }) });
+    // Short segments, so the disk's own limit on one name (255 bytes) isn't what refuses it.
+    const segments = Array.from({ length: 10 }, () => "k".repeat(100)).join("/");
+    const long = `${segments}/abcd`;
+    const refused = await view.put(long, bytes("x"));
+    expect(!refused.ok && [refused.error.key, refused.error.message]).toEqual([long, expect.stringContaining(`inside "audit/view" it is longer than 1024 bytes`)]);
+    expect(await view.put(`${segments}/abc`, bytes("x"))).toEqual(ok({ existed: false }));
+  });
 });
 
 describe("disk store", () => {
-  it("keeps files at their key's path, and never lists or accepts its write folder", async () => {
+  it("keeps files at their key's path, and never lists or accepts a write in progress", async () => {
     const root = path.join(dir, "store");
     const store = diskObjectStore(root);
     await store.put("a/b.txt", bytes("x"));
-    expect(text(await store.getBytes("a/b.txt"))).toBe("x");
+    expect(diskFileUrl(root, "a/b.txt")).toEqual(ok(pathToFileURL(path.join(root, "a", "b.txt")).href));
     expect(await readdir(path.join(root, "a"))).toEqual(["b.txt"]);
-    expect(await readdir(path.join(root, ".partial"))).toEqual([]);
-    expect((await store.list("")).folders).toEqual(["a"]);
-    await expect(store.put(".partial/x", bytes("x"))).rejects.toThrow(/kept for writes in progress/);
+    await writeFile(path.join(root, "a", ".partial-left-by-a-crash"), "half");
+    expect(valueOrThrow(await store.list("a")).objects.map((o) => o.name)).toEqual(["b.txt"]);
+    for (const key of [".partial-x", "a/.partial-x", ".partial/x"]) {
+      const refused = await store.put(key, bytes("x"));
+      expect(!refused.ok && refused.error.message).toMatch(/kept for writes in progress/);
+    }
+    expect((await store.list(".partial-x")).ok).toBe(false);
+    expect(diskFileUrl(root, "../x").ok).toBe(false);
   });
 
-  it("leaves nothing under the key when a streamed write fails", async () => {
+  it("reports a streamed write that fails as a value and leaves nothing under the key", async () => {
     const store = diskObjectStore(path.join(dir, "store"));
     const failing = new ReadableStream<Uint8Array>({
       pull(c) {
@@ -69,19 +118,20 @@ describe("disk store", () => {
         c.error(new Error("connection dropped"));
       },
     });
-    await expect(store.put("half.bin", failing)).rejects.toThrow("connection dropped");
-    expect(await store.head("half.bin")).toBeNull();
-    expect(await readdir(path.join(dir, "store", ".partial"))).toEqual([]);
+    const result = await store.put("half.bin", failing);
+    expect(result).toEqual({ ok: false, error: expect.objectContaining({ _tag: "ObjectStoreUnavailable", operation: "put", key: "half.bin", backend: "disk" }) });
+    expect(!result.ok && result.error.cause).toEqual(new Error("connection dropped"));
+    expect(await store.head("half.bin")).toEqual(ok(null));
+    expect(await readdir(path.join(dir, "store"))).toEqual([]);
   });
 
-  it("still writes once on a filesystem without hard links", async () => {
-    const fsp = jest.requireActual<typeof import("node:fs/promises")>("node:fs/promises");
-    jest.spyOn(fsp, "link").mockRejectedValue(Object.assign(new Error("not supported"), { code: "EPERM" }));
-    const store = diskObjectStore(path.join(dir, "store"));
-    expect(await store.put("once", bytes("first"), { ifAbsent: true })).toEqual({ existed: false });
-    expect(await store.put("once", bytes("second"), { ifAbsent: true })).toEqual({ existed: true });
-    expect(text(await store.getBytes("once"))).toBe("first");
-    expect(fsp.link).toHaveBeenCalled();
+  it("reports a filesystem failure as a value naming the operation and the error code", async () => {
+    const root = path.join(dir, "store");
+    await mkdir(root, { recursive: true });
+    await writeFile(path.join(root, "a"), "a file where a folder is needed");
+    const store = diskObjectStore(root);
+    const result = await store.put("a/b.txt", bytes("x"));
+    expect(result).toEqual({ ok: false, error: expect.objectContaining({ _tag: "ObjectStoreUnavailable", operation: "put", detail: "the disk answered EEXIST" }) });
   });
 
   it("reads files that were already on disk", async () => {
@@ -89,7 +139,82 @@ describe("disk store", () => {
     await mkdir(path.join(root, "old"), { recursive: true });
     await writeFile(path.join(root, "old", "set.pdf"), "pdf");
     const store = diskObjectStore(root);
-    expect(text(await store.getBytes("old/set.pdf"))).toBe("pdf");
-    expect((await store.list("old")).objects.map((o) => o.name)).toEqual(["set.pdf"]);
+    expect(text(valueOrThrow(await store.getBytes("old/set.pdf")))).toBe("pdf");
+    expect(valueOrThrow(await store.list("old")).objects.map((o) => o.name)).toEqual(["set.pdf"]);
+  });
+
+  it("leaves nothing under the key when publishing without hard links fails", async () => {
+    const root = path.join(dir, "store");
+    const store = diskObjectStore(root, {
+      // No hard links, and the staged file is gone before it can be moved into place.
+      link: async (staged) => {
+        await rm(staged);
+        throw Object.assign(new Error("hard links are not supported here"), { code: "EPERM" });
+      },
+    });
+    const result = await store.put("once.txt", bytes("first"), { ifAbsent: true });
+    expect(result).toEqual({ ok: false, error: expect.objectContaining({ _tag: "ObjectStoreUnavailable", operation: "put", detail: "the disk answered ENOENT" }) });
+    expect(await readdir(root)).toEqual([]);
+    expect(await store.put("once.txt", bytes("second"), { ifAbsent: true })).toEqual({ ok: false, error: expect.objectContaining({ _tag: "ObjectStoreUnavailable" }) });
+  });
+
+  it("follows no symbolic link below its folder, and leaves links out of listings", async () => {
+    const root = path.join(dir, "store");
+    const outside = path.join(dir, "outside");
+    await mkdir(outside, { recursive: true });
+    await writeFile(path.join(outside, "secret.txt"), "secret");
+    const store = diskObjectStore(root);
+    await store.put("alex/own.txt", bytes("alex"));
+    await store.put("sam/private.txt", bytes("sam"));
+    await symlink(outside, path.join(root, "away"));
+    await symlink(path.join(outside, "secret.txt"), path.join(root, "secret.txt"));
+    // A link that stays inside the folder is refused too: it could cross from one person's folder to another's.
+    await symlink(path.join(root, "sam"), path.join(root, "alex", "sam"));
+    const refused = { ok: false, error: expect.objectContaining({ _tag: "ObjectStoreUnavailable", detail: "the path passes through a symbolic link, which the store doesn't follow" }) };
+    expect(await store.getBytes("away/secret.txt")).toEqual(refused);
+    expect(await store.get("secret.txt")).toEqual(refused);
+    expect(await store.head("away/secret.txt")).toEqual(refused);
+    expect(await store.put("away/new.txt", bytes("x"))).toEqual(refused);
+    expect(await store.list("away")).toEqual(refused);
+    expect(await store.delete("secret.txt")).toEqual(refused);
+    expect(await store.deletePrefix("away")).toEqual(refused);
+    const alex = scopedObjectStore(store, valueOrThrow(parseObjectKey("alex")));
+    expect(await alex.getBytes("sam/private.txt")).toEqual(refused);
+    expect(valueOrThrow(await alex.list("")).folders).toEqual([]);
+    expect(await readdir(outside)).toEqual(["secret.txt"]);
+    expect(valueOrThrow(await store.list("")).folders).toEqual(["alex", "sam"]);
+    expect(valueOrThrow(await store.list("")).objects).toEqual([]);
+  });
+
+  it("works when its own folder is reached through a symbolic link", async () => {
+    await mkdir(path.join(dir, "real-root"));
+    await symlink(path.join(dir, "real-root"), path.join(dir, "linked-root"));
+    const store = diskObjectStore(path.join(dir, "linked-root"));
+    expect(await store.put("a/b.txt", bytes("x"))).toEqual(ok({ existed: false }));
+    expect(text(valueOrThrow(await store.getBytes("a/b.txt")))).toBe("x");
+  });
+
+  it("lists only files whose whole key it can open", async () => {
+    const root = path.join(dir, "store");
+    const deep = Array.from({ length: 5 }, () => "d".repeat(200));
+    await mkdir(path.join(root, ...deep), { recursive: true });
+    // 1004 bytes of folders, then a 30-byte name: over the limit only as a whole key.
+    await writeFile(path.join(root, ...deep, `${"n".repeat(25)}.json`), "{}");
+    await writeFile(path.join(root, ...deep, "ok.json"), "{}");
+    const store = diskObjectStore(root);
+    const listed = valueOrThrow(await store.list(deep.join("/")));
+    expect(listed.objects.map((o) => o.name)).toEqual(["ok.json"]);
+    expect((await store.getBytes(listed.objects[0]?.key ?? "")).ok).toBe(true);
+  });
+
+  it("refuses to write once over a folder, and deletes only folders by prefix", async () => {
+    const store = diskObjectStore(path.join(dir, "store"));
+    await store.put("x/inner.txt", bytes("1"));
+    await store.put("f", bytes("a file named like a folder"));
+    expect(await store.put("x", bytes("2"), { ifAbsent: true })).toEqual({ ok: false, error: expect.objectContaining({ detail: "a folder is stored under that name" }) });
+    expect(await store.deletePrefix("f")).toEqual(ok(undefined));
+    expect(text(valueOrThrow(await store.getBytes("f")))).toBe("a file named like a folder");
+    expect(await store.delete("x")).toEqual(ok(undefined));
+    expect(text(valueOrThrow(await store.getBytes("x/inner.txt")))).toBe("1");
   });
 });

@@ -20,7 +20,12 @@
  */
 import { createHash } from "node:crypto";
 import { parseBranchModelId } from "@permitzip/bim-kernel";
-import { isObjectKey, scopedObjectStore, type ObjectStore } from "@permitzip/bim-object-store";
+import type { ObjectStore, StoredObject } from "@permitzip/bim-object-store";
+import type { ObjectStoreError } from "@permitzip/bim-object-store/errors";
+import { listFolder } from "@permitzip/bim-object-store/list-folder";
+import { isObjectKey, parseObjectKey } from "@permitzip/bim-object-store/object-key";
+import { ok, valueOrThrow, type Result } from "@permitzip/bim-object-store/result";
+import { scopedObjectStore } from "@permitzip/bim-object-store/scoped";
 import { storeDrawingSetFiles } from "@permitzip/bim-mcp-packs/drawings/local";
 import type { DrawingSetFiles, DrawingSetFilesFor } from "@permitzip/bim-mcp-packs/drawings/capabilities";
 import { modelFileId, type ModelFile, type ModelFileDetail, type ModelFileKind, type ModelFiles, type ModelFileSheet, type RecordedFile } from "./model-files";
@@ -30,26 +35,46 @@ const BASE = String.raw`projects/[^/]+/building-model`;
 const SET_MODEL_FOLDER = new RegExp(String.raw`^${BASE}/sets/([^/]+)/`);
 const PRINT_RECORD = new RegExp(String.raw`^${BASE}/sets/([^/]+)/prints/[^/]+\.json$`);
 const ISSUE_SUMMARY = new RegExp(String.raw`^${BASE}/sets/([^/]+)/issues/[^/]+\.json$`);
+const ISSUE_MANIFEST = new RegExp(String.raw`^${BASE}/issues/[^/]+/manifest\.json$`);
 const PRINT_PDF = new RegExp(String.raw`^${BASE}/sets/[^/]+/prints/[^/]+\.pdf$`);
 const ISSUE_PDF = new RegExp(String.raw`^${BASE}/issues/[^/]+/[^/]+\.pdf$`);
 /** A stored set's key: the person, then where its folders start, then which kind of folder it is in. */
 const STORED_SET = new RegExp(String.raw`^([^/]+)/sets/(${BASE})/(?:sets/[^/]+/prints|issues/([^/]+))/[^/]+$`);
+const isSetPdf = (relative: string) => PRINT_PDF.test(relative) || ISSUE_PDF.test(relative);
 /** A stored 3D/BIM export's key: `<person>/exports/<model>/<file>`. */
 const STORED_EXPORT = /^([^/]+)\/exports\/([^/]+)\/[^/]+$/;
 
 /** A download link is checked against the person's access every time, so it doesn't expire; the tools still say how long it lasts. */
 const LINK_SECONDS = 24 * 60 * 60;
-/** How long a signed bucket link works: long enough to start the download, short enough that a copied link is soon useless. */
-const SIGNED_LINK_SECONDS = 5 * 60;
 /** Written once every set stored before the table existed has a row, so later starts don't read them again. */
 const BACKFILL_MARKER = ".model-files-backfilled-v1";
 
+/** A stored object's length and SHA-256, read as a stream so a large PDF is never held whole. */
+async function digestOf(stored: StoredObject): Promise<{ readonly sizeBytes: number; readonly sha256: string }> {
+  const hash = createHash("sha256");
+  let sizeBytes = 0;
+  const reader = stored.body.getReader();
+  for (let next = await reader.read(); !next.done; next = await reader.read()) {
+    hash.update(next.value);
+    sizeBytes += next.value.byteLength;
+  }
+  return { sizeBytes, sha256: hash.digest("hex") };
+}
+
+/** A read's value, where a key the store can't hold names nothing stored; any other failure rejects. */
+function storedOrNull<T, E extends Error & { readonly _tag: string }>(result: Result<T | null, E>): T | null {
+  return !result.ok && result.error._tag === "InvalidObjectKey" ? null : valueOrThrow(result);
+}
+
+/** What a model file store is built on. */
 export interface ModelFileStoreOptions {
   /** Where the files are kept: one folder per person, plus `copy-exports/`. */
   readonly store: ObjectStore;
   readonly files: ModelFiles;
   /** The app's address, for download links. */
   readonly origin: string;
+  /** Disk-only links for set files without model_files rows. */
+  readonly localFileUrl?: (storageKey: string) => string;
   /** Files are listed on Main. Do not write an artifact from a narrower branch audience. */
   readonly canPublishFrom?: (modelId: string, legacy: boolean) => Promise<boolean>;
   readonly canExportCopy?: (input: Pick<SaveModelExportInput, "personId" | "modelId" | "approvedWrite" | "revision">) => Promise<boolean>;
@@ -86,6 +111,7 @@ export interface SavedModelExport {
   readonly sha256: string;
 }
 
+/** Where the hosted app keeps a model's stored files, and their `model_files` rows. */
 export interface ModelFileStore {
   /** The drawing-set store the tool families write through, for one person. */
   setFilesFor(personId: string): DrawingSetFilesFor;
@@ -97,12 +123,7 @@ export interface ModelFileStore {
   /** Gives every set stored before the table existed its row. Runs once per data folder. */
   backfill(): Promise<BackfillResult | "done_before">;
   /** A file's bytes, to stream to someone already allowed to read them; null when they are no longer stored. Cancel `body` when it isn't sent. */
-  open(file: Pick<ModelFile, "storage_key">): Promise<{ readonly body: ReadableStream<Uint8Array>; readonly sizeBytes: number } | null>;
-  /**
-   * A short-lived link straight to the stored bytes, for someone already allowed to read them; null when
-   * the store can't sign links or the bytes are no longer stored.
-   */
-  signedLink(file: Pick<ModelFile, "storage_key">, options: { readonly downloadName: string; readonly contentType: string }): Promise<{ readonly url: string; readonly sizeBytes: number } | null>;
+  open(file: Pick<ModelFile, "storage_key">): Promise<Result<StoredObject | null, ObjectStoreError>>;
   /** What each set's own record says of it (its sheets, the assistant that made it), by file id. A file whose record can't be read is left out. Never throws. */
   describe(files: readonly Pick<ModelFile, "id" | "kind" | "model_id" | "storage_key">[]): Promise<Map<string, ModelFileDetail>>;
   /** Removes a deleted model's stored sets. Never throws: what couldn't be removed is logged. */
@@ -113,7 +134,6 @@ export interface ModelFileStore {
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-
 
 /**
  * The model a sets folder belongs to. The pack names the folder after the
@@ -175,11 +195,17 @@ function detailOf(parsed: unknown): ModelFileDetail | null {
   return { sheets, madeWith: words(parsed.printedByName, 120) ?? words(parsed.issuedByName, 120) };
 }
 
+/**
+ * The hosted app's model file store over one object store.
+ *
+ * @param options - The object store, the rows table, the app's address and its publication checks.
+ * @returns The store.
+ */
 export function createModelFileStore(options: ModelFileStoreOptions): ModelFileStore {
   const { store } = options;
   const copies = createCopyExportStore(store, options.origin, options.canExportCopy);
   /** The folders directly under `folder`; none when it isn't there or can't be a folder. */
-  const folders = async (folder: string) => (isObjectKey(folder) ? (await store.list(folder)).folders : []);
+  const folders = async (folder: string) => (isObjectKey(folder) ? valueOrThrow(await listFolder(store, folder)).folders : []);
 
   const keyOf = (personId: string, relative: string) => `${personId}/sets/${relative}`;
   const downloadUrl = (fileId: string) => `${options.origin}/files/${fileId}`;
@@ -194,20 +220,20 @@ export function createModelFileStore(options: ModelFileStoreOptions): ModelFileS
     const pdfFolder = SET_MODEL_FOLDER.exec(record.pdfFile)?.[1];
     if (!await publishable(sourceOfFolder(folder), legacy) || (pdfFolder && !await publishable(sourceOfFolder(pdfFolder), legacy))) return "skipped";
     const storageKey = keyOf(personId, record.pdfFile);
-    if (!isObjectKey(storageKey)) return "skipped";
-    const pdf = await store.getBytes(storageKey);
-    if (!pdf) {
+    const stored = storedOrNull(await store.get(storageKey));
+    if (!stored) {
       console.warn("[mutinybim-web] a set's record names a PDF that isn't stored; it isn't listed", { personId, record: relative });
       return "skipped";
     }
+    const pdf = await digestOf(stored);
     const recorded = await options.files.record({
       modelId: modelOfFolder(folder),
       createdBy: personId,
       kind: record.kind,
       name: record.name,
       contentType: "application/pdf",
-      sizeBytes: pdf.byteLength,
-      sha256: createHash("sha256").update(pdf).digest("hex"),
+      sizeBytes: pdf.sizeBytes,
+      sha256: pdf.sha256,
       revision: record.revision,
       createdAt: record.createdAt,
       storageKey,
@@ -240,8 +266,8 @@ export function createModelFileStore(options: ModelFileStoreOptions): ModelFileS
       const createdAt = input.createdAt ?? new Date().toISOString();
       const stamp = createdAt.replace(/[:.]/g, "-");
       const storageKey = `${safePerson}/exports/${safeModel}/${stamp}-${input.sha256.slice(0, 8)}-${safeFile}`;
-      if (!isObjectKey(storageKey)) throw new Error("Export storage key escaped the model file store root.");
-      await store.put(storageKey, input.bytes, { contentType: input.mime });
+      if (!isObjectKey(storageKey)) throw new Error("The export's file name can't be stored.");
+      valueOrThrow(await store.put(storageKey, input.bytes, { contentType: input.mime }));
       const kind: ModelFileKind = input.target === "ifc" || input.target.endsWith(".ifc") ? "export_ifc" : "export_3d";
       const fileId = modelFileId(storageKey);
       const recorded = await options.files.record({
@@ -268,20 +294,42 @@ export function createModelFileStore(options: ModelFileStoreOptions): ModelFileS
     },
 
     setFilesFor(personId) {
-      // Every link is the file's /files/<id> address, checked against the reader's access on each download.
-      // Only set PDFs get a model_files row; a link to any other file finds nothing there.
-      const files = storeDrawingSetFiles(scopedObjectStore(store, `${personId}/sets`), (relative) => ({
-        downloadUrl: downloadUrl(modelFileId(keyOf(personId, relative))),
-        expiresInSeconds: LINK_SECONDS,
-      }));
+      // A set PDF's link is its /files/<id> address, checked against the reader's access on each download.
+      // Only PDFs get rows. Bucket manifests download through the issued PDF’s row.
+      // Person ids are this app's own (UUIDs); one that can't be a folder name is a defect.
+      const sets = valueOrThrow(parseObjectKey(`${personId}/sets`));
+      const files = storeDrawingSetFiles(scopedObjectStore(store, sets), (relative) => {
+        const key = keyOf(personId, relative);
+        const url = isSetPdf(relative) ? downloadUrl(modelFileId(key)) : options.localFileUrl?.(key);
+        // Internal snapshot and index writes have no public download.
+        return { downloadUrl: url ?? "", expiresInSeconds: url ? LINK_SECONDS : 0 };
+      });
+      function manifestLink(relative: string, bytes: Uint8Array) {
+        const manifest: unknown = JSON.parse(new TextDecoder().decode(bytes));
+        if (!isRecord(manifest) || typeof manifest.pdfFile !== "string" || !/^[^/]+\.pdf$/.test(manifest.pdfFile)) {
+          throw new Error("The issue manifest does not name its set PDF.");
+        }
+        const pdf = relative.slice(0, -"manifest.json".length) + manifest.pdfFile;
+        return { downloadUrl: `${downloadUrl(modelFileId(keyOf(personId, pdf)))}/manifest`, expiresInSeconds: LINK_SECONDS };
+      }
       const hosted: DrawingSetFiles = {
         ...files,
         async put(relative, bytes, contentType) {
           const folder = SET_MODEL_FOLDER.exec(relative)?.[1];
           if (folder && !await publishable(sourceOfFolder(folder))) throw new Error(NOT_PUBLISHABLE);
           const stored = await files.put(relative, bytes, contentType);
+          if (!options.localFileUrl && ISSUE_MANIFEST.test(relative)) {
+            if (stored.existed) return { ...stored, ...await hosted.link(relative) };
+            return { ...stored, ...manifestLink(relative, bytes) };
+          }
           await index(personId, relative, bytes);
           return stored;
+        },
+        async link(relative) {
+          if (options.localFileUrl || !ISSUE_MANIFEST.test(relative)) return files.link(relative);
+          const bytes = await files.read(relative);
+          if (!bytes) throw new Error("The issue manifest is no longer stored.");
+          return manifestLink(relative, bytes);
         },
         async fileInProject() {
           return { status: "not_filed", reason: "It is on the model's Files page (My models › Files), where anyone the model is shared with can download it." };
@@ -291,23 +339,24 @@ export function createModelFileStore(options: ModelFileStoreOptions): ModelFileS
     },
 
     async backfill() {
-      if (await store.head(BACKFILL_MARKER)) return "done_before";
+      if (valueOrThrow(await store.head(BACKFILL_MARKER))) return "done_before";
       let found = 0;
       let saved = 0;
       let failed = 0;
-      const top = await store.list("");
+      const top = valueOrThrow(await listFolder(store, ""));
       for (const personId of top.folders) {
         const projects = `${personId}/sets/projects`;
         for (const project of await folders(projects)) {
           const sets = `${projects}/${project}/building-model/sets`;
           for (const folder of await folders(sets)) {
             for (const records of ["prints", "issues"]) {
-              for (const { name, key } of (await store.list(`${sets}/${folder}/${records}`)).objects) {
+              for (const { name, key } of valueOrThrow(await listFolder(store, `${sets}/${folder}/${records}`)).objects) {
                 if (!name.endsWith(".json")) continue;
                 const relative = `projects/${project}/building-model/sets/${folder}/${records}/${name}`;
                 found += 1;
                 try {
-                  const bytes = await store.getBytes(key);
+                  // Read whole, as before: an issue summary grows with the sheets it lists, with no set bound.
+                  const bytes = valueOrThrow(await store.getBytes(key));
                   if (bytes && (await index(personId, relative, bytes, true)) === "saved") saved += 1;
                 } catch (err) {
                   failed += 1;
@@ -319,30 +368,22 @@ export function createModelFileStore(options: ModelFileStoreOptions): ModelFileS
         }
       }
       if (failed === 0 && (top.folders.length > 0 || top.objects.length > 0)) {
-        await store.put(BACKFILL_MARKER, new TextEncoder().encode(`${new Date().toISOString()}\n`));
+        valueOrThrow(await store.put(BACKFILL_MARKER, new TextEncoder().encode(`${new Date().toISOString()}\n`)));
       }
       return { found, saved, failed };
     },
 
     async open(file) {
-      if (!isObjectKey(file.storage_key)) return null;
       const stored = await store.get(file.storage_key);
-      return stored ? { body: stored.body, sizeBytes: stored.info.sizeBytes } : null;
-    },
-
-    async signedLink(file, link) {
-      if (!store.signReadUrl || !isObjectKey(file.storage_key)) return null;
-      const info = await store.head(file.storage_key);
-      if (!info) return null;
-      const url = await store.signReadUrl(file.storage_key, { expiresInSeconds: SIGNED_LINK_SECONDS, downloadName: link.downloadName, contentType: link.contentType });
-      return { url, sizeBytes: info.sizeBytes };
+      // A key this store can't hold names nothing stored here.
+      return !stored.ok && stored.error._tag === "InvalidObjectKey" ? ok(null) : stored;
     },
 
     async describe(files) {
       const details = new Map<string, ModelFileDetail>();
       /** A record's contents when it is the one naming this file's PDF. */
       const recordAt = async (key: string, pdfFile: string): Promise<ModelFileDetail | null> => {
-        const bytes = isObjectKey(key) ? await store.getBytes(key) : null;
+        const bytes = storedOrNull(await store.getBytes(key));
         if (!bytes) return null;
         const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
         return isRecord(parsed) && parsed.pdfFile === pdfFile ? detailOf(parsed) : null;
@@ -395,7 +436,7 @@ export function createModelFileStore(options: ModelFileStoreOptions): ModelFileS
           }
         }
         for (const folder of doomed) {
-          if (isObjectKey(folder)) await store.deletePrefix(folder);
+          if (isObjectKey(folder)) valueOrThrow(await store.deletePrefix(folder));
         }
       } catch (err) {
         console.error("[mutinybim-web] a deleted model's stored files couldn't all be removed", { modelId, err });

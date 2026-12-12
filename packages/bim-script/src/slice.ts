@@ -6,6 +6,7 @@ import {
   extractLinkedOpenings,
   extractLinkedSpaces,
   extractLinkedWalls,
+  HOST_VOID_POINT,
   hostedIds,
   relianceOfRecord,
   slabCutKinds,
@@ -27,7 +28,7 @@ import {
   type PartTypeDefinition,
   type Revision,
 } from "@permitzip/bim-kernel";
-import { installedFirstPartyPacks, modelPackSet, modelStatePackSet, withModelStatePacks, withPackSet } from "@permitzip/bim-kernel/packs";
+import { activePackSet, installedFirstPartyPacks, modelPackSet, modelStatePackSet, withModelStatePacks, withPackSet } from "@permitzip/bim-kernel/packs";
 import { scriptReadsSchema, type ScriptReads } from "@permitzip/bim-library";
 
 /**
@@ -353,6 +354,10 @@ export function sliceModel(
       if (el.kind === "run_segment") {
         if (el.links.start) linkedRunIds.push(el.links.start.elementId);
         if (el.links.end) linkedRunIds.push(el.links.end.elementId);
+        // And the branch fittings it hosts: without them an edit on the run is refused for an open
+        // "lists a branch into-…-f2 that isn't on it" issue (MutinyBench RJ-03: a script that read the
+        // Level 2 branch by id to tie a lavatory into it).
+        linkedRunIds.push(...el.branches);
       } else if (el.kind === "run_fitting") {
         for (const p of el.ports) if (p.link) linkedRunIds.push(p.link.elementId);
       }
@@ -367,7 +372,16 @@ export function sliceModel(
   // Even a missing target's plan marker is located on the line's level (#434).
   let slabCuts: readonly string[] | undefined;
   const subjects = Object.values(elements);
+  let wallVoidKinds: ReadonlySet<string> | undefined;
   for (const el of subjects) {
+    // A window can take its sill from its type. Bring only the types used by the wall openings in this slice.
+    if ("hostId" in el && "typeId" in el && typeof el.typeId === "string" && !elements[el.typeId]) {
+      wallVoidKinds ??= withModelStatePacks(model, () => new Set(
+        activePackSet().items(HOST_VOID_POINT).filter(row => row.hostKinds.includes("wall")).map(row => row.kind),
+      ));
+      const type = model.elements[el.typeId];
+      if (type?.kind === "element_type" && wallVoidKinds.has(el.kind)) elements[type.id] = type;
+    }
     if (el.kind === "wall" && el.endAttachments) {
       const level = elementLevel(model.elements, el);
       if (level) elements[level.id] = level;
@@ -391,14 +405,15 @@ export function sliceModel(
       const level = model.elements[id];
       if (level?.kind === "level") elements[id] = level;
     }
-    for (const id of [bound.topSurface?.elementId, bound.baseSurface?.elementId]) {
-      if (id === undefined) continue;
+    for (const [binding, slabRole] of [[bound.topSurface, "structure"], [bound.baseSurface, "floor"]] as const) {
+      if (binding?.elementId === undefined) continue;
+      const id = binding.elementId;
       const target = model.elements[id];
       if (!target) continue;
       if (!elements[target.id]) elements[target.id] = target;
       const level = elementLevel(model.elements, target);
       if (level && !elements[level.id]) elements[level.id] = level;
-      if (target.kind === "slab" && bound.baseSurface?.to === "floor" && bound.baseSurface.elementId === id) {
+      if (target.kind === "slab" && binding.to === slabRole) {
         const cutKinds = slabCuts ??= withModelStatePacks(model, slabCutKinds);
         if (cutKinds.length === 0) continue;
         for (const hostedId of hostedIds(model.elements, id)) {

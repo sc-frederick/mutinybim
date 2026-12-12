@@ -28,7 +28,7 @@
  *                                 is required unless the server is this computer); a secret, so set it as one
  *   MUTINYBIM_WEB_MAIL_FROM       sender, e.g. "MutinyBIM <no-reply@app.example.com>"; required when mail is on
  *   MUTINYBIM_WEB_STORAGE         where stored files (printed and issued sets, exports) are kept: "disk" (default;
- *                                 under MUTINYBIM_WEB_DATA/assistant-files) or "s3" (any S3-compatible bucket,
+ *                                 under MUTINYBIM_WEB_DATA/assistant-files) or "s3" (a bucket with conditional PUT,
  *                                 under assistant-files/ in it). Models and the account database stay on disk.
  *   MUTINYBIM_WEB_STORAGE_BUCKET  the bucket; required for s3
  *   MUTINYBIM_WEB_STORAGE_ENDPOINT the service's https:// address (AWS, R2, Supabase, B2, …); required for s3.
@@ -330,13 +330,19 @@ export function parseStorage(env: NodeJS.ProcessEnv): StorageConfig {
   if (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK.has(url.hostname))) {
     throw new Error("[mutinybim-web] MUTINYBIM_WEB_STORAGE_ENDPOINT must be https:// (http:// only for a server on this computer)");
   }
+  if (url.username || url.password || url.search || url.hash) {
+    throw new Error("[mutinybim-web] MUTINYBIM_WEB_STORAGE_ENDPOINT must contain only the service address and optional path");
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(bucket)) {
+    throw new Error("[mutinybim-web] MUTINYBIM_WEB_STORAGE_BUCKET must be a bucket name");
+  }
   const downloads = (text(env.MUTINYBIM_WEB_STORAGE_DOWNLOADS) ?? "stream").toLowerCase();
   if (downloads !== "stream" && downloads !== "signed") throw new Error("[mutinybim-web] MUTINYBIM_WEB_STORAGE_DOWNLOADS must be stream or signed");
   const pathStyle = (text(env.MUTINYBIM_WEB_STORAGE_PATH_STYLE) ?? "").toLowerCase();
   return {
     kind: "s3",
     bucket,
-    endpoint: url.origin,
+    endpoint: url.origin + url.pathname.replace(/\/+$/, ""),
     region: text(env.MUTINYBIM_WEB_STORAGE_REGION) ?? "us-east-1",
     pathStyle: pathStyle === "1" || pathStyle === "true" || pathStyle === "yes",
     accessKeyId,

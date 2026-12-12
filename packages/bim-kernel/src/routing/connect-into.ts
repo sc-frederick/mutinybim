@@ -6,12 +6,12 @@ import { KernelError } from "../model";
 import { peerReads } from "../elements/feature";
 import type { ConnectFace, SourceCandidate, SourceEndRef, SourcesForFace } from "../connections/faces";
 import type { SystemKind } from "../parts";
-import type { BimElement, ElementId, ModelState, Vec2 } from "../types";
+import { asElementId, type BimElement, type ElementId, type ModelState, type Vec2 } from "../types";
 import { Chain } from "./connect-commands";
 import { FLEX_DOMAIN, FLEX_LENGTH_WARNING_MM } from "./flex";
 import { connectorSize, isVertical, partConnector, portInfo } from "./geometry";
 import { isGravity } from "./pipe/design";
-import { isPitchedOrLevel } from "./pipe/gravity";
+import { isPitchedOrLevel, isPumpedEndpoint, isPumpedSegment } from "./pipe/gravity";
 import { connectorDomainOf } from "./rules";
 import { planDistanceToRun, runsNear } from "./run-index";
 import { gripRoutesDomain } from "./commands";
@@ -54,6 +54,8 @@ export const connectIntoCommandSchemas = [
     into: z.union([idSchema, z.literal("nearest")]),
     /** New ids start with this (a retried request builds the same elements). */
     idPrefix: z.string().min(1).max(80),
+    /** Lifted / pressurized connection on a gravity system: skips gravity pitching and stamps `flow.pumped: true` on generated segments. Absent: auto-detected from lifted endpoints. */
+    pumped: z.boolean().optional(),
   }),
 ] as const;
 
@@ -93,6 +95,8 @@ export interface ConnectIntoSourcePlan {
 export interface ConnectIntoSourceRefusal {
   readonly source: ConnectIntoSource;
   readonly refused: string;
+  /** The ids the refusal names that the model doesn't hold (the source, or the run named in `into`). */
+  readonly missing?: readonly ElementId[];
 }
 
 export type ConnectIntoAnswer = ConnectIntoSourcePlan | ConnectIntoSourceRefusal;
@@ -157,9 +161,15 @@ interface SourceEnd {
   readonly ownRunId: ElementId | null;
 }
 
-function sourceEnd(elements: Elements, source: ConnectIntoSource): SourceEnd | string {
+/** A record the request names that the model doesn't hold: a script's slice may have left it out, so it is refused as not found, by id. */
+interface Missing {
+  readonly missing: string;
+  readonly words: string;
+}
+
+function sourceEnd(elements: Elements, source: ConnectIntoSource): SourceEnd | Missing | string {
   const el = elements[source.elementId];
-  if (!el) return `There is no ${source.elementId} in the model`;
+  if (!el) return { missing: source.elementId, words: `There is no ${source.elementId} in the model` };
   if (el.kind === "part") {
     const name = partLabelOf(elements, el);
     const type = elements[el.typeId];
@@ -207,25 +217,37 @@ interface Attempt {
   readonly commands: (model: ModelState) => readonly Command[] | null;
 }
 
-function attemptsFor(model: ModelState, end: SourceEnd, trunk: RunSegment, prefix: string): Attempt[] {
+function attemptsFor(model: ModelState, end: SourceEnd, trunk: RunSegment, prefix: string, explicitPumped?: boolean): Attempt[] {
   const elements = model.elements;
   const system = elements[trunk.systemId];
   if (system?.kind !== "mep_system") return [];
   const size = end.size ?? end.connectorSizeFor?.(trunk.size) ?? trunk.size;
   const minStraight = model.settings.minStraightMm;
   const from = end.part ? ({ kind: "part", partId: end.part.partId, connectorId: end.part.connectorId } as const) : ({ kind: "run_end", elementId: end.source.elementId, port: end.source.port } as const);
-  const base = { type: "route_run" as const, idPrefix: prefix, levelId: trunk.levelId, domain: trunk.domain, size, system: { id: system.id, kind: system.systemKind }, from, to: { kind: "run_branch" as const, segmentId: trunk.id } };
+  const trunkGravity = trunk.domain === "pipe" && isGravity(system.systemKind);
+  const pumped = trunk.domain === "pipe" ? (explicitPumped ?? (trunkGravity && isPumpedEndpoint(elements, from))) : false;
+  const gravity = trunkGravity && !pumped;
+  const base = {
+    type: "route_run" as const,
+    idPrefix: prefix,
+    levelId: trunk.levelId,
+    domain: trunk.domain,
+    size,
+    system: { id: system.id, kind: system.systemKind },
+    from,
+    to: { kind: "run_branch" as const, segmentId: trunk.id },
+    ...(explicitPumped !== undefined ? { pumped: explicitPumped } : pumped ? { pumped: true } : {}),
+  };
   const route = (points: readonly PlanPoint[], elevationMm?: number): Attempt => ({ commands: () => [{ ...base, points: [...points], ...(elevationMm !== undefined ? { elevationMm: r3(elevationMm) } : {}) }] });
   const P = end.position;
   const d = end.direction;
   const upDown = isVertical(d);
-  const gravity = trunk.domain === "pipe" && isGravity(system.systemKind);
   const L = planLength(trunk);
 
   // An upright run (a stack): the branch leaves it level, towards the end.
   if (L < 1) {
     const H = { x: r3(trunk.start.x), y: r3(trunk.start.y) };
-    if (upDown) return d.z < 0 ? [1, 1.5, 2, 3].map((k) => route([H], P.z - k * FT)) : [];
+    if (upDown) return d.z < 0 ? [1, 1.5, 2, 3].map((k) => route([H], P.z - k * FT)) : [1, 1.5, 2, 3].map((k) => route([H], P.z + k * FT));
     const P1 = { x: r3(P.x + d.x * minStraight * 2), y: r3(P.y + d.y * minStraight * 2) };
     return [route([H]), route([P1, { x: H.x, y: P1.y }, H]), route([P1, { x: P1.x, y: H.y }, H])];
   }
@@ -246,7 +268,7 @@ function attemptsFor(model: ModelState, end: SourceEnd, trunk: RunSegment, prefi
     if (dist < clear) {
       // Right over (or under) a level run or a sloped drain: into its top (or bottom).
       const sloped = Math.abs(trunk.end.z - trunk.start.z) > 1;
-      if (sloped && !(gravity && isPitchedOrLevel(trunk))) return [refused(`the ${runLabel(elements, trunk)} slopes, and an end drops only into the top of a level run or a sloped drain. Move ${end.label} off the run and connect it from the side`)];
+      if (sloped && !(trunkGravity && isPitchedOrLevel(trunk))) return [refused(`the ${runLabel(elements, trunk)} slopes, and an end drops only into the top of a level run or a sloped drain. Move ${end.label} off the run and connect it from the side`)];
       const face = d.z < 0 ? "top" : "bottom";
       return [{ commands: () => [{ ...base, to: { kind: "run_branch", segmentId: trunk.id, face }, points: [H], elevationMm: r3(zT + (face === "top" ? halfHeight(trunk) : -halfHeight(trunk))) }] }];
     }
@@ -306,13 +328,21 @@ function attemptsFor(model: ModelState, end: SourceEnd, trunk: RunSegment, prefi
   }
   const { at: H, z } = onTrunk(P1);
   if (off(P1, H) < clear) {
-    // An end over the run, facing along it (a connector above the run it joins): out, then straight down into the run's top.
-    // The last point is where the branch meets the run, so the drop sits on the point before it.
+    // An end over (or lifted under) the run, facing along it: out, then straight vertically into the run's top or bottom.
+    // The last point is where the branch meets the run, so the rise or drop sits on the point before it.
     const top = z + halfHeight(trunk);
-    if (P.z <= top + minStraight) return [refused(`${end.label} sits over the ${runLabel(elements, trunk)} at its height, with no room to drop into it. Place it higher, or route the run below it`)];
-    if (Math.abs(trunk.end.z - trunk.start.z) > 1 && !(gravity && isPitchedOrLevel(trunk))) return [refused(`the ${runLabel(elements, trunk)} slopes, and an end drops only into the top of a level run or a sloped drain. Move ${end.label} off the run and connect it from the side`)];
-    out.push({ commands: () => [{ ...base, to: { kind: "run_branch", segmentId: trunk.id, face: "top" }, points: [{ ...P1, elevationMm: r3(top) }, H], elevationMm: r3(P.z) }] });
-    return out;
+    const bottom = z - halfHeight(trunk);
+    const sloped = Math.abs(trunk.end.z - trunk.start.z) > 1;
+    if (sloped && !(trunkGravity && isPitchedOrLevel(trunk))) return [refused(`the ${runLabel(elements, trunk)} slopes, and an end drops only into the top of a level run or a sloped drain. Move ${end.label} off the run and connect it from the side`)];
+    if (P.z > top + minStraight) {
+      out.push({ commands: () => [{ ...base, to: { kind: "run_branch", segmentId: trunk.id, face: "top" }, points: [{ ...P1, elevationMm: r3(top) }, H], elevationMm: r3(P.z) }] });
+      return out;
+    }
+    if (pumped && P.z < bottom - minStraight) {
+      out.push({ commands: () => [{ ...base, to: { kind: "run_branch", segmentId: trunk.id, face: "bottom" }, points: [{ ...P1, elevationMm: r3(bottom) }, H], elevationMm: r3(P.z) }] });
+      return out;
+    }
+    return [refused(`${end.label} sits over the ${runLabel(elements, trunk)} at its height, with no room to drop into it. Place it higher, or route the run below it`)];
   }
   out.push(...levelWays([P1, H], z, [P1]));
   return out;
@@ -333,11 +363,13 @@ function refused(message: string): Attempt {
 }
 
 /** The runs a source tries, nearest first: the one named, or the nearest that take it (read through the run index, never the whole model). */
-function runsFor(model: ModelState, end: SourceEnd, into: ConnectInto["into"]): { readonly runs: readonly RunSegment[]; readonly refused: string | null } {
+function runsFor(model: ModelState, end: SourceEnd, into: ConnectInto["into"]): { readonly runs: readonly RunSegment[]; readonly refused: string | null; readonly missing?: string } {
   const elements = model.elements;
   if (into !== "nearest") {
     const seg = elements[into];
-    if (seg?.kind !== "run_segment") return { runs: [], refused: `There is no straight run ${into} to connect into` };
+    // Not on the model (or not sent to a script's run, which can't tell the two apart): refused as not found, by id.
+    if (seg === undefined) return { runs: [], refused: `There is no run ${into} on the model to connect into`, missing: into };
+    if (seg.kind !== "run_segment") return { runs: [], refused: `There is no straight run ${into} to connect into` };
     const why = runRefusal(elements, end, seg);
     return why ? { runs: [], refused: why } : { runs: [seg], refused: null };
   }
@@ -375,7 +407,7 @@ function described(after: ModelState, prefix: string): Pick<ConnectIntoSourcePla
   }
   fittings.sort((a, b) => suffix(a.id) - suffix(b.id));
   const system = segments[0] ? after.elements[segments[0].systemId] : undefined;
-  const pitched = system?.kind === "mep_system" && isGravity(system.systemKind) ? segments.find((s) => planLength(s) > 1 && Math.abs(s.end.z - s.start.z) > 0.01 && isPitchedOrLevel(s)) : undefined;
+  const pitched = system?.kind === "mep_system" && isGravity(system.systemKind) ? segments.find((s) => !isPumpedSegment(s) && planLength(s) > 1 && Math.abs(s.end.z - s.start.z) > 0.01 && isPitchedOrLevel(s)) : undefined;
   const flexSeg = after.elements[`${prefix}-flex`];
   let flex: ConnectIntoSourcePlan["flex"] = null;
   if (flexSeg?.kind === "run_segment" && flexSeg.flex) {
@@ -406,14 +438,18 @@ function planWith(model: ModelState, request: ConnectInto, exec: Execute): { rea
       sources.push({ source, refused: end });
       return;
     }
-    const { runs, refused } = runsFor(chain.current, end, request.into);
+    if ("missing" in end) {
+      sources.push({ source, refused: end.words, missing: [asElementId(end.missing)] });
+      return;
+    }
+    const { runs, refused, missing } = runsFor(chain.current, end, request.into);
     if (refused !== null) {
-      sources.push({ source, refused });
+      sources.push({ source, refused, ...(missing !== undefined ? { missing: [asElementId(missing)] } : {}) });
       return;
     }
     let why: string | null = null;
     for (const run of runs) {
-      for (const attempt of attemptsFor(chain.current, end, run, prefix)) {
+      for (const attempt of attemptsFor(chain.current, end, run, prefix, request.pumped)) {
         let commands: readonly Command[] | null;
         try {
           commands = attempt.commands(chain.current);
@@ -455,6 +491,12 @@ export function executeConnectIntoCommand(model: ModelState, command: ConnectInt
   const refusals = plan.sources.filter(isConnectIntoRefusal);
   const joined = plan.sources.length - refusals.length;
   if (joined === 0) {
+    // Every source refused for a record the model doesn't hold: say so by id (code element_not_found), so a
+    // script whose reads left the record out is told what to add instead of "there is no run" (MutinyBench RJ-03).
+    const missing = [...new Set(refusals.flatMap((r) => r.missing ?? []))];
+    if (missing.length > 0 && refusals.every((r) => r.missing !== undefined)) {
+      refuse("element_not_found", refusals.length === 1 ? (refusals[0]?.refused ?? "Nothing could be connected") : `None could be connected. ${refusals.map((r) => r.refused).join(". ")}`, missing);
+    }
     refuse("unsupported_geometry", refusals.length === 1 ? (refusals[0]?.refused ?? "Nothing could be connected") : `None could be connected. ${refusals.map((r) => r.refused).join(". ")}`);
   }
   const done = chain.result(`Connected ${joined} of ${plan.sources.length}`);
@@ -495,7 +537,7 @@ export const physicalSourcesFor: SourcesForFace = (model, ref) => {
   const port = gripPort(elements, ref);
   if (port === null) return null;
   const end = sourceEnd(elements, { elementId: ref.elementId, port });
-  if (typeof end === "string" || !ROUTED_CONNECTOR_DOMAINS.has(end.carries)) return null;
+  if (typeof end === "string" || "missing" in end || !ROUTED_CONNECTOR_DOMAINS.has(end.carries)) return null;
   const candidates: SourceCandidate[] = [];
   for (const radius of NEAREST_RADII_MM) {
     for (const seg of runsNear(elements, end.levelId, end.position, radius, (s) => runRefusal(elements, end, s) === null).slice(0, GRIP_CANDIDATES)) {
@@ -518,6 +560,6 @@ export const physicalConnect: ConnectFace = (model, ref, source, newId) => {
   if (!answer) return null;
   if (isConnectIntoRefusal(answer)) return { ok: false, reason: answer.refused };
   const end = sourceEnd(elements, from[0] ?? { elementId: ref.elementId, port });
-  const who = typeof end === "string" ? ref.elementId : end.label;
+  const who = typeof end === "string" || "missing" in end ? ref.elementId : end.label;
   return { ok: true, commands: [{ type: "connect_into", from, into: seg.id, idPrefix: newId }], labels: [`Connect ${who} into the ${runLabel(elements, seg)}`] };
 };

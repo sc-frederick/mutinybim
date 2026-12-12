@@ -2,10 +2,14 @@
 import { createHash } from "node:crypto";
 import { parseBranchModelId } from "@permitzip/bim-kernel";
 import type { ObjectStore } from "@permitzip/bim-object-store";
+import { listFolder } from "@permitzip/bim-object-store/list-folder";
+import { valueOrThrow } from "@permitzip/bim-object-store/result";
 import { MODEL_FILE_ID, modelFileId, modelFileRow, type ModelFile } from "./model-files";
 import type { SavedModelExport, SaveModelExportInput } from "./model-file-store";
 
 const NAMESPACE = "copy-exports";
+/** A receipt is under a kilobyte; one larger than this isn't a receipt this store wrote. */
+const MAX_RECEIPT_BYTES = 64 * 1024;
 const SAFE_DOWNLOAD_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,169}$/;
 
 export interface SavedCopyFile extends ModelFile {
@@ -25,12 +29,24 @@ export function copyExportDirectory(base: string): string | null {
 
 type Authorize = (input: Pick<SaveModelExportInput, "personId" | "modelId" | "approvedWrite" | "revision">) => Promise<boolean>;
 
-/** Separate from model_files: Main readers and older hosts cannot index these receipts. */
+/**
+ * Exports of a private copy, with their receipts. Separate from model_files:
+ * Main readers and older hosts cannot index these receipts. Its methods
+ * reject with the store's error when the store fails, as the routes and tools
+ * calling them expect.
+ *
+ * @param store - Where the exports are kept (under `copy-exports/`).
+ * @param origin - The app's address, for download links.
+ * @param authorize - Checks the caller may still export this copy.
+ * @returns The copy-export store.
+ */
 export function createCopyExportStore(store: ObjectStore, origin: string, authorize?: Authorize) {
   async function get(modelId: string, fileId: string): Promise<SavedCopyFile | null> {
     if (!MODEL_FILE_ID.test(fileId)) return null;
     const scoped = copyScope(modelId);
-    const stored = await store.getBytes(`${scoped.dir}/${fileId}.json`);
+    const read = await store.getBytes(`${scoped.dir}/${fileId}.json`, { maxBytes: MAX_RECEIPT_BYTES });
+    if (!read.ok && read.error._tag === "ObjectTooLarge") return null;
+    const stored = valueOrThrow(read);
     if (!stored) return null;
     const raw: unknown = JSON.parse(new TextDecoder().decode(stored));
     if (!raw || typeof raw !== "object" || !("download_name" in raw) || typeof raw.download_name !== "string" || !SAFE_DOWNLOAD_NAME.test(raw.download_name)) return null;
@@ -58,15 +74,15 @@ export function createCopyExportStore(store: ObjectStore, origin: string, author
       name: label, content_type: input.mime, size_bytes: input.bytes.byteLength, sha256: digest, revision,
       created_at: input.createdAt ?? new Date().toISOString(), storage_key: storageKey, download_name: fileName,
     };
-    const bytes = await store.put(storageKey, input.bytes, { contentType: input.mime, ifAbsent: true });
+    const bytes = valueOrThrow(await store.put(storageKey, input.bytes, { contentType: input.mime, ifAbsent: true }));
     if (bytes.existed) {
-      const earlier = await store.getBytes(storageKey);
+      const earlier = valueOrThrow(await store.getBytes(storageKey));
       if (!earlier || sha256(earlier) !== digest) throw new Error("A different file is already stored for this copy export.");
     }
     // Only the receipt makes a file listable. A role change during rendering
     // can never index bytes as a Main file or give the caller a download.
     if (!await authorize(input)) throw new Error("Access to this copy changed. No download was published.");
-    const receipt = await store.put(metaKey, new TextEncoder().encode(JSON.stringify(file)), { contentType: "application/json", ifAbsent: true });
+    const receipt = valueOrThrow(await store.put(metaKey, new TextEncoder().encode(JSON.stringify(file)), { contentType: "application/json", ifAbsent: true }));
     if (receipt.existed) {
       const previous = await get(input.modelId, fileId);
       if (!previous || previous.sha256 !== digest || previous.revision !== revision || previous.size_bytes !== file.size_bytes) {
@@ -81,7 +97,7 @@ export function createCopyExportStore(store: ObjectStore, origin: string, author
 
   async function list(modelId: string): Promise<readonly ModelFile[]> {
     const scope = copyScope(modelId);
-    const { objects } = await store.list(scope.dir);
+    const { objects } = valueOrThrow(await listFolder(store, scope.dir));
     const rows = await Promise.all(objects.filter(({ name }) => name.endsWith(".json")).map(({ name }) => get(modelId, name.slice(0, -5))));
     return rows.filter((row): row is SavedCopyFile => row !== null).sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id));
   }
