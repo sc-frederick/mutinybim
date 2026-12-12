@@ -7,8 +7,10 @@ import { clientOnly as dynamic } from '@permitzip/bim-editor/client-only'
 import { useEditorNavigation } from '@permitzip/bim-editor/host'
 import { toast } from 'sonner'
 import { Check, ChevronDown, Compass, Focus, RefreshCw, Sparkles, TableProperties, Wind, X, ArrowLeft } from 'lucide-react'
-import { AUTO_TAG_CATEGORIES, ORGANIZATION_ZONE, VIEW_CATEGORY_LABELS, activeCategoryRegistry, elementCategoryChain, elementViewCategory, elementsOfKind, planAutoTags, portInfo, runLabel, siteOf, type CategoryId, type RunFitting, type RunSegment, SYSTEM_KINDS, displayContextOf, documentIndex, viewCamera3d, type Aabb3, normalizeLevelName, organizationOf, sheetDependsOn, sheetViewports, type Actor, type DisplayContext, type GroupVisibility, type ModelState, type PartInstance, type PartTypeDefinition, type SectionCut, type Sheet, type Vec2, type ViewCategory, type ViewElement, type ViewPropsPatch, originPointPosition, viewFloorMm, viewModelLevel, canonicalViewLevel, modelLevels, viewRotationDeg, type OriginPoint, diagramKindLabel, type StoredDiagramKind, type ScheduleCategory, type ElementId, type WorkFrame, asElementId, type AuthorRef, type BranchRef, parseBranchModelId, type SubmittalCommand, matchingPlanCrop, projectParametersOf } from '@permitzip/bim-kernel'
+import { AUTO_TAG_CATEGORIES, ORGANIZATION_ZONE, VIEW_CATEGORY_LABELS, activeCategoryRegistry, elementCategoryChain, elementViewCategory, elementsOfKind, ingestDemGridToLocalPoints, planAutoTags, portInfo, resolveViewProps, runLabel, siteOriginFromElement, type CategoryId, type Command, type RunFitting, type RunSegment, SYSTEM_KINDS, displayContextOf, documentIndex, viewCamera3d, type Aabb3, normalizeLevelName, organizationOf, sheetDependsOn, sheetViewports, type Actor, type DisplayContext, type GroupVisibility, type ModelState, type PartInstance, type PartTypeDefinition, type SectionCut, type Sheet, type Vec2, type ViewCategory, type ViewElement, type ViewPropsPatch, originPointPosition, viewFloorMm, viewModelLevel, canonicalViewLevel, modelLevels, viewRotationDeg, type OriginPoint, diagramKindLabel, type StoredDiagramKind, type ScheduleCategory, type ElementId, type WorkFrame, asElementId, type AuthorRef, type BranchRef, parseBranchModelId, type SubmittalCommand, matchingPlanCrop, projectParametersOf } from '@permitzip/bim-kernel'
 import type { AtmosphereControlsValue } from './lighting/AtmosphereControlsPopover'
+import { atmosphereControlsFromView, viewAtmosphereFromControls } from './lighting/view-atmosphere-adapter'
+import { useRenderExportController } from './lighting/useRenderExportController'
 import type { ConnectionStatus, Presence, SaveState } from '@permitzip/bim-sync'
 import { AWAITING_WRITE_ACCESS, type ConnectionProblem } from './operator-messages'
 import { SHEET_FIRM_NAME, type SheetTitle } from '../contracts/building-model/sheet-title'
@@ -133,6 +135,9 @@ const SectionCutOverlay = dynamic(() => import('./views-sheets/SectionCutOverlay
 const SheetBlockFreshnessChip = dynamic(() => import('./blocks/SheetBlockFreshnessChip').then((m) => m.SheetBlockFreshnessChip), { ssr: false, loading: () => <LoadingLine label="Checking the sheet's blocks…" /> })
 const VersionsDialog = dynamic(() => import('./versions/VersionsDialog').then((m) => m.VersionsDialog), { ssr: false })
 const AtmosphereControlsPopover = dynamic(() => import('./lighting/AtmosphereControlsPopover').then((m) => m.AtmosphereControlsPopover), { ssr: false })
+const RenderExportDialog = dynamic(() => import('./lighting/RenderExportDialog').then((m) => m.RenderExportDialog), { ssr: false })
+const SiteContextImportDialog = dynamic(() => import('./lighting/SiteContextImportDialog').then((m) => m.SiteContextImportDialog), { ssr: false })
+const DecalPlacementDialog = dynamic(() => import('./lighting/DecalPlacementDialog').then((m) => m.DecalPlacementDialog), { ssr: false })
 const AssetLibraryDialog = dynamic(() => import('./architecture/AssetLibraryPanel').then((m) => m.AssetLibraryDialog), { ssr: false })
 const CropBox3dOverlay = dynamic(() => import('./views-sheets/CropBox3dOverlay').then((m) => m.CropBox3dOverlay), {
   ssr: false,
@@ -376,6 +381,9 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
   const [renderQuality, setRenderQualityState] = useState<'draft' | 'standard' | 'high'>('standard')
   const [exportingGlb, setExportingGlb] = useState(false)
   const [assetLibraryOpen, setAssetLibraryOpen] = useState(false)
+  const [renderExportOpen, setRenderExportOpen] = useState(false)
+  const [siteContextOpen, setSiteContextOpen] = useState(false)
+  const [decalPlacementOpen, setDecalPlacementOpen] = useState(false)
   useEffect(() => {
     const q = viewer?.getRenderQuality?.()
     if (q) setRenderQualityState(q)
@@ -444,6 +452,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
       hdriMode,
       hdriUri: next.customHdriUrl.trim() ? next.customHdriUrl.trim() : null,
       hdriAsBackground: next.hdriAsBackground,
+      exposureOffset: next.exposureOffset ?? 0,
       emitterDimmer: next.emitterDimmer,
       emitterColorTempK: next.emitterColorTempK,
       interiorSpotShadows: next.spotShadows,
@@ -850,7 +859,23 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
   const shownRef = useRef(open)
   shownRef.current = open
   const openView = vanished ? null : requestedView
+  const renderExport = useRenderExportController(viewer, model, openView?.name)
   const openSheet = vanished ? null : requestedSheet
+  const openViewAtmosphere = useMemo(() => {
+    if (!model || !openView || openView.viewType !== 'three_d') return undefined
+    return resolveViewProps(model.elements, openView).props.atmosphere
+  }, [model, openView])
+  const openViewAtmosphereKey = useMemo(
+    () => (openView && openViewAtmosphere ? `${openView.id}:${JSON.stringify(openViewAtmosphere)}` : null),
+    [openView, openViewAtmosphere],
+  )
+  const lastAppliedViewAtmKeyRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!openViewAtmosphereKey || !openViewAtmosphere) return
+    if (lastAppliedViewAtmKeyRef.current === openViewAtmosphereKey) return
+    lastAppliedViewAtmKeyRef.current = openViewAtmosphereKey
+    applyAtmosphereControls(atmosphereControlsFromView(openViewAtmosphere))
+  }, [openViewAtmosphereKey, openViewAtmosphere, applyAtmosphereControls])
   const sheetImages = useSheetImagesFrom(host.data.sheetImages, projectId, documentsModel)
   const [figureDialog, setFigureDialog] = useState<'chart' | 'picture' | null>(null)
   const [calcDialog, setCalcDialog] = useState(false)
@@ -5468,7 +5493,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
                   <AtmosphereControlsPopover
                     value={atmosphereControls}
                     onChange={applyAtmosphereControls}
-                    site={model ? siteOf(model) : undefined}
+                    site={site}
                     align="end"
                     className="bg-background/95 shadow-xs"
                     realistic={liveStyle === 'realistic'}
@@ -5488,6 +5513,138 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
                     onRenderQualityChange={handleRenderQualityChange}
                     onExportGlb={viewer?.exportGlb ? handleExportGlb : undefined}
                     exportingGlb={exportingGlb}
+                    savedViewName={openView?.viewType === 'three_d' ? openView.name : undefined}
+                    canSaveToView={canEdit}
+                    onSaveToView={
+                      openView?.viewType === 'three_d'
+                        ? () => {
+                            const nextAtmosphere = viewAtmosphereFromControls(atmosphereControls)
+                            submitWithUndo(
+                              {
+                                type: 'set_view_properties',
+                                viewId: openView.id,
+                                props: { atmosphere: nextAtmosphere },
+                              },
+                              `save atmosphere onto ${openView.name}`,
+                            )
+                            toast.success(`Saved atmosphere to "${openView.name}"`)
+                          }
+                        : undefined
+                    }
+                    onOpenRenderExport={viewer ? () => setRenderExportOpen(true) : undefined}
+                    onOpenSiteContext={canEdit && model ? () => setSiteContextOpen(true) : undefined}
+                    onOpenDecals={canEdit && model ? () => setDecalPlacementOpen(true) : undefined}
+                    decalCount={site.visualContext?.decals?.length ?? 0}
+                  />
+                  <RenderExportDialog
+                    {...renderExport}
+                    open={renderExportOpen}
+                    onOpenChange={setRenderExportOpen}
+                    hideTrigger
+                    disabled={!viewer}
+                    className="bg-background/95 shadow-xs"
+                  />
+                  <SiteContextImportDialog
+                    open={siteContextOpen}
+                    onOpenChange={setSiteContextOpen}
+                    hideTrigger
+                    disabled={!canEdit || !model}
+                    initialOrigin={siteOriginFromElement(site)}
+                    siteContextPort={host.data.siteContext}
+                    className="bg-background/95 shadow-xs"
+                    onApply={(payload) => {
+                      if (!canEdit || !model) return
+                      const currentSite = site
+                      const prevCtx = currentSite.visualContext ?? {}
+                      const nextOrigin = {
+                        latitudeDeg: payload.latitudeDeg,
+                        longitudeDeg: payload.longitudeDeg,
+                        trueNorthDeg: payload.trueNorthDeg,
+                        elevationMm: payload.elevationMm ?? currentSite.location?.elevationMm ?? 0,
+                        basePointMm: { x: currentSite.basePoint.x, y: currentSite.basePoint.y },
+                      }
+                      const cmds: Command[] = [
+                        {
+                          type: 'set_site_location',
+                          location: {
+                            ...currentSite.location,
+                            latitudeDeg: payload.latitudeDeg,
+                            longitudeDeg: payload.longitudeDeg,
+                            ...(payload.elevationMm !== undefined ? { elevationMm: payload.elevationMm } : {}),
+                          },
+                        },
+                        {
+                          type: 'set_true_north',
+                          angleDeg: payload.trueNorthDeg,
+                        },
+                        {
+                          type: 'set_site_visual_context',
+                          imageryDrape: payload.visualContextPatch.imageryDrape ?? prevCtx.imageryDrape ?? null,
+                          surroundingMassing: (payload.visualContextPatch.surroundingMassing ?? prevCtx.surroundingMassing ?? []).map((m) => ({
+                            ...m,
+                            outline: [...m.outline],
+                          })),
+                          scatterGroups: (prevCtx.scatterGroups ?? []).map((g) => ({
+                            ...g,
+                            instances: [...g.instances],
+                          })),
+                        },
+                      ]
+                      if (payload.demGrid) {
+                        const sampled = ingestDemGridToLocalPoints(payload.demGrid, nextOrigin, { maxGridDim: 20 })
+                        if (sampled.points.length >= 3) {
+                          cmds.push({
+                            type: 'civil.build_grading_surface',
+                            id: 'dem-existing-ground',
+                            name: 'Existing Ground (DEM)',
+                            role: 'existing',
+                            spotPoints: sampled.points.map((p) => ({
+                              id: p.id,
+                              xMm: p.xMm,
+                              yMm: p.yMm,
+                              elevationMm: p.elevationMm,
+                            })),
+                          } as unknown as Command)
+                        }
+                      }
+                      const err = submitWithUndo(
+                        { type: 'batch_edits', label: 'Import georeferenced site context', commands: cmds } as unknown as SubmittalCommand,
+                        'Import georeferenced site context',
+                      )
+                      if (err) {
+                        toast.error(err)
+                      } else {
+                        const bldgCount = payload.visualContextPatch.surroundingMassing?.length ?? 0
+                        toast.success(
+                          `Applied georeferenced site context (${bldgCount} buildings${payload.demGrid ? ' + DEM terrain' : ''}).`,
+                        )
+                      }
+                    }}
+                  />
+                  <DecalPlacementDialog
+                    open={decalPlacementOpen}
+                    onOpenChange={setDecalPlacementOpen}
+                    hideTrigger
+                    disabled={!canEdit || !model}
+                    decals={site.visualContext?.decals ?? []}
+                    className="bg-background/95 shadow-xs"
+                    onSaveDecals={(nextDecals) => {
+                      if (!canEdit || !model) return
+                      const err = submitWithUndo(
+                        {
+                          type: 'set_site_visual_context',
+                          decals: nextDecals.length > 0
+                            ? nextDecals.map((d) => ({ ...d, positionMm: { ...d.positionMm }, normal: { ...d.normal } }))
+                            : null,
+                        },
+                        'Update surface decals',
+                      )
+                      if (err) {
+                        toast.error(err)
+                      } else {
+                        toast.success(`Saved ${nextDecals.length} surface decal${nextDecals.length === 1 ? '' : 's'}.`)
+                      }
+                    }}
                   />
                   <Button
                     type="button"
@@ -5537,7 +5694,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
             onApplyLayerSet={(layerSet) => {
               if (!canEdit || selectedIds.length === 0) return
               const label = `Apply assembly ${layerSet.name}`
-              const err = submitWithUndo({ type: 'set_element_values', elementIds: [...selectedIds], values: { 'material.layer_set_id': layerSet.id } }, label)
+              const err = submitWithUndo({ type: 'set_element_values', elementIds: [...selectedIds], values: { 'material.layer_set': layerSet.id } }, label)
               if (err) toast.error(err)
               else toast.success(`Applied ${layerSet.name}.`)
             }}
@@ -5565,7 +5722,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
             }}
             onScatterAsset={(asset) => {
               if (!canEdit) return
-              const currentSite = siteOf(model)
+              const currentSite = site
               const prevCtx = currentSite.visualContext ?? {}
               const existingGroups = prevCtx.scatterGroups ?? []
               const groupId = `scatter-${asset.id.replace(/[^a-zA-Z0-9_-]+/g, '-')}`

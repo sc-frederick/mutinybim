@@ -1,7 +1,8 @@
 import * as THREE from "three";
+import type { PhotometricDistribution } from "@permitzip/bim-kernel";
 import { MM, kernelToScene } from "./coords";
 import { buildMoodEnvironment, disposeEnvironmentTexture } from "./procedural-textures";
-import { buildIesSpotTexture } from "./ies-cookie";
+import { buildIesSpotTexture, buildIesSpotTexture2d } from "./ies-cookie";
 
 /**
  * Trade-agnostic 3D atmosphere, time-of-day sky/sun presets, and physical
@@ -68,6 +69,8 @@ export interface SceneLightEmitter {
   readonly blackout90MinScale?: number;
   /** Optional normalized vertical IES candela curve samples from 0° nadir to 90° for spotlight projection. */
   readonly candelaCurve?: readonly number[];
+  /** Optional full 2D (azimuth × elevation) IES photometric candela distribution for asymmetric / bilateral spotlight projection. */
+  readonly photometricDistribution?: PhotometricDistribution;
 }
 
 export interface ScenePresetConfig {
@@ -310,6 +313,7 @@ interface PrecomputedSpotCandidate {
   readonly halfAngleRad: number;
   readonly penumbra: number;
   readonly candelaCurve?: readonly number[];
+  readonly photometricDistribution?: PhotometricDistribution;
   readonly pos: readonly [number, number, number];
   readonly target: readonly [number, number, number];
   /** Bounding sphere center (midway down light cone) & radius for accurate camera frustum culling. */
@@ -526,6 +530,7 @@ function prepareActiveEmitters(
       halfAngleRad,
       penumbra,
       ...(em.candelaCurve ? { candelaCurve: em.candelaCurve } : {}),
+      ...(em.photometricDistribution ? { photometricDistribution: em.photometricDistribution } : {}),
       pos: [px, py, pz],
       target: [tx, ty, tz],
       boundCenter: [bx, by, bz],
@@ -609,11 +614,20 @@ const IES_COOKIE_CACHE = new Map<string, THREE.DataTexture>();
 function iesCookieFor(cand: PrecomputedSpotCandidate): THREE.DataTexture {
   const beamBucket = Math.round(cand.beamAngleDeg / 10) * 10;
   const penBucket = Math.round(cand.penumbra * 10);
-  const curveSig = cand.candelaCurve ? cand.candelaCurve.map((v) => Math.round(v * 100)).join(",") : "";
-  const key = `${beamBucket}:${penBucket}:${curveSig}`;
+  const dist = cand.photometricDistribution;
+  const distSig = dist
+    ? `2d:${dist.symmetry}:${Math.round(dist.yawOffsetDeg ?? 0)}:${dist.horizontalAnglesDeg.length}x${dist.verticalAnglesDeg.length}:${Math.round(dist.peakCandela)}:${dist.candelaGrid
+        .slice(0, 4)
+        .map((row) => row.slice(0, 6).map((v) => Math.round((v / Math.max(1e-6, dist.peakCandela)) * 100)).join(","))
+        .join(";")}`
+    : "";
+  const curveSig = !dist && cand.candelaCurve ? cand.candelaCurve.map((v) => Math.round(v * 100)).join(",") : "";
+  const key = `${beamBucket}:${penBucket}:${distSig || curveSig}`;
   let tex = IES_COOKIE_CACHE.get(key);
   if (!tex) {
-    tex = buildIesSpotTexture(beamBucket, penBucket / 10, cand.candelaCurve);
+    tex = dist
+      ? buildIesSpotTexture2d(beamBucket, penBucket / 10, dist)
+      : buildIesSpotTexture(beamBucket, penBucket / 10, cand.candelaCurve);
     IES_COOKIE_CACHE.set(key, tex);
     if (IES_COOKIE_CACHE.size > 32) {
       const oldest = IES_COOKIE_CACHE.keys().next();

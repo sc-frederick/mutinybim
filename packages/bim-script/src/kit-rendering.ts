@@ -6,6 +6,13 @@ import {
   MATERIAL_LAYER_SET_KEY,
   MATERIAL_PATTERNS,
   MATERIAL_TOP_ID_KEY,
+  MATERIAL_UV_OFFSET_U_KEY,
+  MATERIAL_UV_OFFSET_V_KEY,
+  MATERIAL_UV_ROTATION_DEG_KEY,
+  MATERIAL_PLANAR_REFLECTION_KEY,
+  MATERIAL_PLANAR_REFLECTION_OPACITY_KEY,
+  MATERIAL_UV_SCALE_U_KEY,
+  MATERIAL_UV_SCALE_V_KEY,
   allMaterialLayerSets,
   allMaterials,
   allVisualAssets,
@@ -21,10 +28,19 @@ import {
   materialOf,
   partVisualAssetSchema,
   siteOf,
+  siteOriginFromElement,
+  buildSiteImageryDrapeFromGeoBounds,
+  ingestDemGridToLocalPoints,
+  ingestSiteMassingGeoJson,
   solarPositionForSite,
   spaceOutlines,
+  viewAtmosphereSchema,
   visualAssetOf,
+  type Command,
+  type DemElevationGrid,
   type Discipline,
+  type GeoBoundingBoxWgs84,
+  type SiteGeoOrigin,
   type MaterialDef,
   type MaterialLayer,
   type MaterialLayerSet,
@@ -38,10 +54,24 @@ import {
   type SiteImageryDrape,
   type SiteScatterGroup,
   type SiteVisualContext,
+  type SurfaceDecal,
+  type SurfaceDecalKind,
   type SolarPosition,
   type Space,
   type Vec2,
+  STILL_RESOLUTION_PRESETS,
+  cameraPathSchema,
+  stillRenderSpecSchema,
+  type CameraKeyframe,
+  type CameraPath,
+  type CameraPathEasing,
+  type StillRenderBackendId,
+  type StillRenderFormat,
+  type StillRenderSpec,
+  type StillResolutionPreset,
   type View3dCamera,
+  type ViewAtmosphere,
+  type ViewLightingPreset,
   type VisualAssetBoundsMm,
   type VisualAssetCatalogKind,
   type VisualAssetDef,
@@ -175,8 +205,16 @@ export interface RealisticViewSpec {
   readonly target: readonly [Measure, Measure, Measure];
   /** Perspective vertical field of view in degrees (`5–120°`, default `50°`). */
   readonly fovDeg?: number;
-  /** Optional atmosphere / time-of-day lighting preset hint (e.g. `"morning"`, `"noon"`, `"evening"`). */
-  readonly lightingPreset?: string;
+  /** Optional saved lighting preset (`"morning"`, `"noon"`, `"afternoon"`, `"evening"`, `"dusk"`, `"night"`, `"night_blackout"`, `"overcast"`). Persisted on `view.props.atmosphere`. */
+  readonly lightingPreset?: ViewLightingPreset;
+  /** Optional solar clock time in decimal hours `[0, 24)`. Persisted on `view.props.atmosphere` with `useSolarTime: true`. */
+  readonly localTimeHours?: number;
+  /** Optional calendar day of year `[1, 366]` (Jan 1 = 1, Jun 21 = 172). Persisted on `view.props.atmosphere`. */
+  readonly dayOfYear?: number;
+  /** Optional additive exposure offset `[-4, 4]`. Persisted on `view.props.atmosphere`. */
+  readonly exposureOffset?: number;
+  /** Optional full saved view atmosphere (lighting, solar date/time, HDRI, exposure, emitter overrides, site context). Overrides individual shorthand options when both are supplied. */
+  readonly atmosphere?: ViewAtmosphere;
   /** Optional associated level name or id. */
   readonly level?: string;
   /** Optional discipline tag stored on the view (e.g. `"architecture"`, `"mechanical"`). */
@@ -197,8 +235,16 @@ export interface WalkthroughPresetSpec {
   readonly eyeHeight?: Measure;
   /** Horizontal look heading in degrees counter-clockwise from `+X` East (default `0°`). */
   readonly lookDirectionDeg?: number;
-  /** Optional atmosphere / time-of-day lighting preset hint. */
-  readonly lightingPreset?: string;
+  /** Optional saved lighting preset persisted on `view.props.atmosphere`. */
+  readonly lightingPreset?: ViewLightingPreset;
+  /** Optional solar clock time in decimal hours `[0, 24)`. */
+  readonly localTimeHours?: number;
+  /** Optional calendar day of year `[1, 366]`. */
+  readonly dayOfYear?: number;
+  /** Optional additive exposure offset `[-4, 4]`. */
+  readonly exposureOffset?: number;
+  /** Optional full saved view atmosphere persisted on `view.props.atmosphere`. */
+  readonly atmosphere?: ViewAtmosphere;
   /** Perspective vertical field of view in degrees (`5–120°`, default `60°`). */
   readonly fovDeg?: number;
   /** Optional discipline tag stored on the view. */
@@ -403,6 +449,129 @@ export interface RenderingKit {
   solarPosition(spec: SolarPositionSpec): SolarPosition;
   /** Author site visual context (terrain-draped imagery, surrounding context massing, GPU-instanced trees/scatter) on the model's `SiteElement`. */
   setSiteContext(spec: SiteContextSpec): SiteVisualContext;
+  /** Persist or clear saved 3D lighting, solar time, HDRI environment, exposure, and site-context atmosphere on an existing 3D view. */
+  setViewAtmosphere(viewId: string, atmosphere: ViewAtmosphere | null): void;
+  /** Validate and build a deterministic high-resolution still render specification (1080p/1440p/4K, PNG/JPEG/WebP/EXR, progressive samples). */
+  stillSpec(spec?: StillSpecInput): StillRenderSpec;
+  /** Validate and build a smooth multi-keyframe Catmull-Rom `CameraPath` for flythrough previews and video/frame recording. */
+  cameraPath(spec: CameraPathSpecInput): CameraPath;
+  /** Set or clear per-element texture UV scale, offset, and rotation overrides (`material.uv_*`) to align brick courses, tile joints, or wood grain. */
+  setMaterialUv(elementIds: string | readonly string[], uv: MaterialUvInput | null): void;
+  /** Ingest a WGS84 GeoJSON `FeatureCollection` of surrounding building footprints into `site.visualContext.surroundingMassing` anchored to the site's georeference. */
+  importSiteBuildingsGeoJson(geojson: unknown, opts?: ImportSiteBuildingsGeoJsonOptions): { readonly count: number; readonly ids: readonly string[] };
+  /** Convert a georeferenced WGS84 DEM elevation grid into a native `civil.grading_surface` TIN via `civil.build_grading_surface`. */
+  importSiteDemGrid(demGrid: DemElevationGrid, opts?: ImportSiteDemGridOptions): { readonly surfaceId: string; readonly pointCount: number };
+  /** Anchor a georeferenced aerial/ortho image URI + WGS84 bounding box to `site.visualContext.imageryDrape`. */
+  setSiteImageryGeoBounds(spec: SiteImageryGeoBoundsSpec): SiteImageryDrape;
+  /** Place or update a projected 3D surface decal (signage, artwork, striping, pavement marking) on `site.visualContext.decals`. */
+  addSurfaceDecal(spec: SurfaceDecalInput): SurfaceDecal;
+  /** Remove a projected 3D surface decal by id from `site.visualContext.decals` (returns `true` if removed). */
+  removeSurfaceDecal(decalId: string): boolean;
+  /** Enable or disable real-time planar reflections (`material.planar_reflection` + opacity) on one or more elements (mirrors, water basins, polished floors). */
+  setMaterialPlanarReflection(elementIds: string | readonly string[], spec: MaterialPlanarReflectionInput | null): void;
+}
+
+export interface MaterialUvInput {
+  readonly scaleU?: number;
+  readonly scaleV?: number;
+  readonly offsetU?: number;
+  readonly offsetV?: number;
+  readonly rotationDeg?: number;
+}
+
+export interface ImportSiteBuildingsGeoJsonOptions {
+  /** Override site georeference origin (defaults to `site.location` + `site.trueNorthDeg`). */
+  readonly origin?: SiteGeoOrigin;
+  /** Default height when GeoJSON properties omit height/levels (default `units.m(9)`). */
+  readonly defaultHeight?: Measure;
+  /** Assumed floor-to-floor height when only `building:levels` is present (default `units.m(3.6)`). */
+  readonly floorHeight?: Measure;
+  /** Exclude footprints whose centroid is within this radius of the project origin. */
+  readonly excludeRadius?: Measure;
+  /** Maximum footprints retained, nearest-first (default 250). */
+  readonly maxFootprints?: number;
+  /** Optional default material id for ingested massing blocks. */
+  readonly defaultMaterialId?: string;
+  /** Replace existing `surroundingMassing` instead of merging (default `false`). */
+  readonly replace?: boolean;
+}
+
+export interface ImportSiteDemGridOptions {
+  /** Override site georeference origin (defaults to `site.location` + `site.trueNorthDeg`). */
+  readonly origin?: SiteGeoOrigin;
+  /** Optional element id (default `"dem-existing-ground"`). */
+  readonly id?: string;
+  /** Surface display name (default `"Existing Ground (DEM)"`). */
+  readonly name?: string;
+  /** Surface role (`"existing"` | `"proposed"`, default `"existing"`). */
+  readonly role?: "existing" | "proposed";
+  /** Maximum grid samples along each axis (default 24). */
+  readonly maxGridDim?: number;
+}
+
+export interface SiteImageryGeoBoundsSpec {
+  readonly uri: string;
+  readonly boundsWgs84: GeoBoundingBoxWgs84;
+  readonly opacity?: number;
+  /** Override site georeference origin (defaults to `site.location` + `site.trueNorthDeg`). */
+  readonly origin?: SiteGeoOrigin;
+}
+
+export interface SurfaceDecalInput {
+  readonly id?: string;
+  readonly label?: string;
+  /** Image URI (`preset:<slug>`, `https://`, `/...`, or `data:image/...;base64,...`). */
+  readonly imageUri: string;
+  /** Decal center `[x, y, z]` using `units.*` (or `{ x, y, z }`). */
+  readonly position: readonly [Measure, Measure, Measure];
+  /** Outward surface normal `[nx, ny, nz]` (normalized automatically). */
+  readonly normal: readonly [number, number, number];
+  readonly width: Measure;
+  readonly height: Measure;
+  readonly rotationDeg?: number;
+  readonly opacity?: number;
+  readonly roughness?: number;
+  readonly kind?: SurfaceDecalKind;
+}
+
+export interface MaterialPlanarReflectionInput {
+  readonly enabled: boolean;
+  /** Reflection blend opacity in `[0, 1]` (default `0.45`). */
+  readonly opacity?: number;
+}
+
+export interface StillSpecInput {
+  readonly viewId?: string;
+  readonly preset?: StillResolutionPreset;
+  readonly width?: number;
+  readonly height?: number;
+  readonly format?: StillRenderFormat;
+  readonly samples?: number;
+  readonly backendId?: StillRenderBackendId;
+  readonly quality?: number;
+  readonly eye?: readonly [Measure, Measure, Measure];
+  readonly target?: readonly [Measure, Measure, Measure];
+  readonly fovDeg?: number;
+  readonly atmosphere?: ViewAtmosphere;
+  readonly filename?: string;
+}
+
+export interface CameraPathKeyframeInput {
+  readonly timeSec: number;
+  readonly eye: readonly [Measure, Measure, Measure];
+  readonly target: readonly [Measure, Measure, Measure];
+  readonly fovDeg?: number;
+  readonly easing?: CameraPathEasing;
+  readonly label?: string;
+  readonly atmosphere?: ViewAtmosphere;
+}
+
+export interface CameraPathSpecInput {
+  readonly id?: string;
+  readonly name: string;
+  readonly fps?: number;
+  readonly loop?: boolean;
+  readonly keyframes: readonly CameraPathKeyframeInput[];
 }
 
 const MATERIAL_FILTER_OPTIONS = knownOptionKeys<MaterialFilter>({
@@ -441,6 +610,10 @@ const REALISTIC_VIEW_OPTIONS = knownOptionKeys<RealisticViewSpec>({
   target: true,
   fovDeg: true,
   lightingPreset: true,
+  localTimeHours: true,
+  dayOfYear: true,
+  exposureOffset: true,
+  atmosphere: true,
   level: true,
   discipline: true,
 });
@@ -453,6 +626,10 @@ const WALKTHROUGH_PRESET_OPTIONS = knownOptionKeys<WalkthroughPresetSpec>({
   eyeHeight: true,
   lookDirectionDeg: true,
   lightingPreset: true,
+  localTimeHours: true,
+  dayOfYear: true,
+  exposureOffset: true,
+  atmosphere: true,
   fovDeg: true,
   discipline: true,
 });
@@ -1000,15 +1177,38 @@ function createRenderingKit(ctx: ScriptContext): RenderingKit {
     });
   }
 
+  function parseViewAtmosphereInput(
+    spec: Pick<RealisticViewSpec, "lightingPreset" | "localTimeHours" | "dayOfYear" | "exposureOffset" | "atmosphere">,
+    caller: string,
+  ): ViewAtmosphere | undefined {
+    const hasShorthand =
+      spec.lightingPreset !== undefined ||
+      spec.localTimeHours !== undefined ||
+      spec.dayOfYear !== undefined ||
+      spec.exposureOffset !== undefined;
+    if (!hasShorthand && spec.atmosphere === undefined) return undefined;
+    const raw: ViewAtmosphere = {
+      ...(spec.lightingPreset !== undefined ? { lightingPreset: spec.lightingPreset } : {}),
+      ...(spec.localTimeHours !== undefined ? { localTimeHours: spec.localTimeHours, useSolarTime: true } : {}),
+      ...(spec.dayOfYear !== undefined ? { dayOfYear: spec.dayOfYear, useSolarTime: true } : {}),
+      ...(spec.exposureOffset !== undefined ? { exposureOffset: spec.exposureOffset } : {}),
+      ...(spec.atmosphere ?? {}),
+    };
+    const parsed = viewAtmosphereSchema.safeParse(raw);
+    if (!parsed.success) {
+      const msg = parsed.error.issues.map((i) => `${i.path.join(".") || "atmosphere"}: ${i.message}`).join("; ");
+      throw new ScriptRunError(`${caller}: invalid atmosphere settings (${msg}).`);
+    }
+    return parsed.data;
+  }
+
   function realisticView(spec: RealisticViewSpec): string {
     assertKnownOptions(spec, REALISTIC_VIEW_OPTIONS, "rendering.realisticView");
     const cleanName = typeof spec.name === "string" ? spec.name.trim() : "";
     if (!cleanName) {
       throw new ScriptRunError("rendering.realisticView requires a non-empty view name.");
     }
-    if (spec.lightingPreset !== undefined && (typeof spec.lightingPreset !== "string" || spec.lightingPreset.trim().length === 0)) {
-      throw new ScriptRunError("rendering.realisticView: lightingPreset must be a non-empty string when provided.");
-    }
+    const atmosphere = parseViewAtmosphereInput(spec, "rendering.realisticView");
     const eye = tuple3Mm(spec.eye, "rendering.realisticView eye");
     const target = tuple3Mm(spec.target, "rendering.realisticView target");
     const dx = target.x - eye.x;
@@ -1042,6 +1242,7 @@ function createRenderingKit(ctx: ScriptContext): RenderingKit {
         showCropBox: false,
         ...(resolvedLevel ? { level: resolvedLevel } : {}),
         ...(spec.discipline ? { discipline: spec.discipline as Discipline } : {}),
+        ...(atmosphere ? { atmosphere } : {}),
       },
     });
     ctx.edit({
@@ -1104,6 +1305,10 @@ function createRenderingKit(ctx: ScriptContext): RenderingKit {
       target: [measure("length", targetXMm, "mm"), measure("length", targetYMm, "mm"), measure("length", eyeZMm, "mm")],
       fovDeg: spec.fovDeg ?? DEFAULT_WALKTHROUGH_FOV_DEG,
       ...(spec.lightingPreset !== undefined ? { lightingPreset: spec.lightingPreset } : {}),
+      ...(spec.localTimeHours !== undefined ? { localTimeHours: spec.localTimeHours } : {}),
+      ...(spec.dayOfYear !== undefined ? { dayOfYear: spec.dayOfYear } : {}),
+      ...(spec.exposureOffset !== undefined ? { exposureOffset: spec.exposureOffset } : {}),
+      ...(spec.atmosphere !== undefined ? { atmosphere: spec.atmosphere } : {}),
       ...(plan.levelName !== undefined ? { level: plan.levelName } : {}),
       ...(spec.discipline !== undefined ? { discipline: spec.discipline } : {}),
     });
@@ -1323,6 +1528,306 @@ function createRenderingKit(ctx: ScriptContext): RenderingKit {
     return visualContext;
   }
 
+  function setViewAtmosphere(viewId: string, atmosphere: ViewAtmosphere | null): void {
+    const cleanId = typeof viewId === "string" ? viewId.trim() : "";
+    if (!cleanId) {
+      throw new ScriptRunError("rendering.setViewAtmosphere requires a non-empty viewId.");
+    }
+    if (atmosphere === null) {
+      ctx.edit({
+        type: "set_view_properties",
+        viewId: cleanId,
+        props: { atmosphere: null },
+      });
+      return;
+    }
+    const parsed = viewAtmosphereSchema.safeParse(atmosphere);
+    if (!parsed.success) {
+      const msg = parsed.error.issues.map((i) => `${i.path.join(".") || "atmosphere"}: ${i.message}`).join("; ");
+      throw new ScriptRunError(`rendering.setViewAtmosphere: invalid atmosphere (${msg}).`);
+    }
+    ctx.edit({
+      type: "set_view_properties",
+      viewId: cleanId,
+      props: { atmosphere: parsed.data },
+    });
+  }
+
+  function stillSpec(spec: StillSpecInput = {}): StillRenderSpec {
+    const presetDims = spec.preset ? STILL_RESOLUTION_PRESETS[spec.preset] : undefined;
+    const raw = {
+      ...(spec.viewId !== undefined ? { viewId: spec.viewId } : {}),
+      width: spec.width ?? presetDims?.width ?? 1920,
+      height: spec.height ?? presetDims?.height ?? 1080,
+      ...(spec.format !== undefined ? { format: spec.format } : {}),
+      ...(spec.samples !== undefined ? { samples: spec.samples } : {}),
+      ...(spec.backendId !== undefined ? { backendId: spec.backendId } : {}),
+      ...(spec.quality !== undefined ? { quality: spec.quality } : {}),
+      ...(spec.eye !== undefined ? { eyeMm: tuple3Mm(spec.eye, "rendering.stillSpec eye") } : {}),
+      ...(spec.target !== undefined ? { targetMm: tuple3Mm(spec.target, "rendering.stillSpec target") } : {}),
+      ...(spec.fovDeg !== undefined ? { fovDeg: spec.fovDeg } : {}),
+      ...(spec.atmosphere !== undefined ? { atmosphere: spec.atmosphere } : {}),
+      ...(spec.filename !== undefined ? { filename: spec.filename } : {}),
+    };
+    const parsed = stillRenderSpecSchema.safeParse(raw);
+    if (!parsed.success) {
+      const msg = parsed.error.issues.map((i) => `${i.path.join(".") || "stillSpec"}: ${i.message}`).join("; ");
+      throw new ScriptRunError(`rendering.stillSpec: invalid still spec (${msg}).`);
+    }
+    return parsed.data;
+  }
+
+  function cameraPath(spec: CameraPathSpecInput): CameraPath {
+    const keyframes: CameraKeyframe[] = (spec.keyframes ?? []).map((kf, idx) => ({
+      timeSec: kf.timeSec,
+      eyeMm: tuple3Mm(kf.eye, `rendering.cameraPath keyframes[${idx}].eye`),
+      targetMm: tuple3Mm(kf.target, `rendering.cameraPath keyframes[${idx}].target`),
+      fovDeg: kf.fovDeg ?? DEFAULT_REALISTIC_FOV_DEG,
+      ...(kf.easing !== undefined ? { easing: kf.easing } : {}),
+      ...(kf.label !== undefined ? { label: kf.label } : {}),
+      ...(kf.atmosphere !== undefined ? { atmosphere: kf.atmosphere } : {}),
+    }));
+    const raw = {
+      id: spec.id?.trim() || ctx.id("camera_path"),
+      name: spec.name,
+      fps: spec.fps ?? 30,
+      loop: spec.loop ?? false,
+      keyframes,
+    };
+    const parsed = cameraPathSchema.safeParse(raw);
+    if (!parsed.success) {
+      const msg = parsed.error.issues.map((i) => `${i.path.join(".") || "cameraPath"}: ${i.message}`).join("; ");
+      throw new ScriptRunError(`rendering.cameraPath: invalid camera path (${msg}).`);
+    }
+    return parsed.data;
+  }
+
+  function setMaterialUv(elementIds: string | readonly string[], uv: MaterialUvInput | null): void {
+    const ids = normalizeElementIds(elementIds, "rendering.setMaterialUv");
+    if (uv === null) {
+      ctx.edit({
+        type: "set_element_values",
+        elementIds: ids,
+        values: {
+          [MATERIAL_UV_SCALE_U_KEY]: null,
+          [MATERIAL_UV_SCALE_V_KEY]: null,
+          [MATERIAL_UV_OFFSET_U_KEY]: null,
+          [MATERIAL_UV_OFFSET_V_KEY]: null,
+          [MATERIAL_UV_ROTATION_DEG_KEY]: null,
+        },
+      });
+      return;
+    }
+    const patch: Record<string, number> = {};
+    if (uv.scaleU !== undefined) {
+      if (!Number.isFinite(uv.scaleU) || uv.scaleU < 0.05 || uv.scaleU > 100) {
+        throw new ScriptRunError("rendering.setMaterialUv: scaleU must be in [0.05, 100].");
+      }
+      patch[MATERIAL_UV_SCALE_U_KEY] = uv.scaleU;
+    }
+    if (uv.scaleV !== undefined) {
+      if (!Number.isFinite(uv.scaleV) || uv.scaleV < 0.05 || uv.scaleV > 100) {
+        throw new ScriptRunError("rendering.setMaterialUv: scaleV must be in [0.05, 100].");
+      }
+      patch[MATERIAL_UV_SCALE_V_KEY] = uv.scaleV;
+    }
+    if (uv.offsetU !== undefined) {
+      if (!Number.isFinite(uv.offsetU)) throw new ScriptRunError("rendering.setMaterialUv: offsetU must be finite.");
+      patch[MATERIAL_UV_OFFSET_U_KEY] = uv.offsetU;
+    }
+    if (uv.offsetV !== undefined) {
+      if (!Number.isFinite(uv.offsetV)) throw new ScriptRunError("rendering.setMaterialUv: offsetV must be finite.");
+      patch[MATERIAL_UV_OFFSET_V_KEY] = uv.offsetV;
+    }
+    if (uv.rotationDeg !== undefined) {
+      if (!Number.isFinite(uv.rotationDeg)) {
+        throw new ScriptRunError("rendering.setMaterialUv: rotationDeg must be finite.");
+      }
+      patch[MATERIAL_UV_ROTATION_DEG_KEY] = uv.rotationDeg;
+    }
+    if (Object.keys(patch).length === 0) return;
+    ctx.edit({
+      type: "set_element_values",
+      elementIds: ids,
+      values: patch,
+    });
+  }
+
+  function resolveGeoOrigin(override?: SiteGeoOrigin, caller = "rendering"): SiteGeoOrigin {
+    if (override) return override;
+    const origin = onWorking(ctx, caller, (model) => siteOriginFromElement(siteOf(model)));
+    if (!origin) {
+      throw new ScriptRunError(`${caller}: site.location is not set. Set site latitude/longitude or pass opts.origin.`);
+    }
+    return origin;
+  }
+
+  function importSiteBuildingsGeoJson(
+    geojson: unknown,
+    opts?: ImportSiteBuildingsGeoJsonOptions,
+  ): { readonly count: number; readonly ids: readonly string[] } {
+    const origin = resolveGeoOrigin(opts?.origin, "rendering.importSiteBuildingsGeoJson");
+    const ingested = ingestSiteMassingGeoJson(geojson, origin, {
+      ...(opts?.defaultHeight ? { defaultHeightMm: measureIn(opts.defaultHeight, "mm") } : {}),
+      ...(opts?.floorHeight ? { floorHeightMm: measureIn(opts.floorHeight, "mm") } : {}),
+      ...(opts?.excludeRadius ? { excludeRadiusMm: measureIn(opts.excludeRadius, "mm") } : {}),
+      ...(opts?.maxFootprints !== undefined ? { maxFootprints: opts.maxFootprints } : {}),
+      ...(opts?.defaultMaterialId ? { defaultMaterialId: opts.defaultMaterialId } : {}),
+    });
+    const existing = onWorking(
+      ctx,
+      "rendering.importSiteBuildingsGeoJson",
+      (model) => siteOf(model).visualContext ?? {},
+    );
+    const mergedMassing = opts?.replace
+      ? ingested
+      : [
+          ...(existing.surroundingMassing ?? []).filter((m) => !ingested.some((n) => n.id === m.id)),
+          ...ingested,
+        ];
+    ctx.edit({
+      type: "set_site_visual_context",
+      imageryDrape: existing.imageryDrape ?? null,
+      surroundingMassing: mergedMassing.map((m) => ({ ...m, outline: [...m.outline] })),
+      scatterGroups: existing.scatterGroups
+        ? existing.scatterGroups.map((g) => ({ ...g, instances: [...g.instances] }))
+        : [],
+    });
+    return { count: ingested.length, ids: ingested.map((m) => m.id) };
+  }
+
+  function importSiteDemGrid(
+    demGrid: DemElevationGrid,
+    opts?: ImportSiteDemGridOptions,
+  ): { readonly surfaceId: string; readonly pointCount: number } {
+    const origin = resolveGeoOrigin(opts?.origin, "rendering.importSiteDemGrid");
+    const sampled = ingestDemGridToLocalPoints(demGrid, origin, {
+      ...(opts?.maxGridDim !== undefined ? { maxGridDim: opts.maxGridDim } : {}),
+    });
+    if (sampled.points.length < 3) {
+      throw new ScriptRunError("rendering.importSiteDemGrid: DEM grid must produce at least 3 valid elevation points.");
+    }
+    const surfaceId = opts?.id ?? "dem-existing-ground";
+    ctx.edit({
+      type: "civil.build_grading_surface",
+      id: surfaceId,
+      name: opts?.name ?? "Existing Ground (DEM)",
+      role: opts?.role ?? "existing",
+      spotPoints: sampled.points.map((p) => ({
+        id: p.id,
+        xMm: p.xMm,
+        yMm: p.yMm,
+        elevationMm: p.elevationMm,
+      })),
+    } as unknown as Command);
+    return { surfaceId, pointCount: sampled.points.length };
+  }
+
+  function setSiteImageryGeoBounds(spec: SiteImageryGeoBoundsSpec): SiteImageryDrape {
+    const origin = resolveGeoOrigin(spec.origin, "rendering.setSiteImageryGeoBounds");
+    const drape = buildSiteImageryDrapeFromGeoBounds(spec.uri, spec.boundsWgs84, origin, {
+      opacity: spec.opacity,
+    });
+    const existing = onWorking(
+      ctx,
+      "rendering.setSiteImageryGeoBounds",
+      (model) => siteOf(model).visualContext ?? {},
+    );
+    ctx.edit({
+      type: "set_site_visual_context",
+      imageryDrape: drape,
+      surroundingMassing: existing.surroundingMassing
+        ? existing.surroundingMassing.map((m) => ({ ...m, outline: [...m.outline] }))
+        : [],
+      scatterGroups: existing.scatterGroups
+        ? existing.scatterGroups.map((g) => ({ ...g, instances: [...g.instances] }))
+        : [],
+    });
+    return drape;
+  }
+
+  function addSurfaceDecal(spec: SurfaceDecalInput): SurfaceDecal {
+    const id = spec.id?.trim() || ctx.id("decal");
+    const pos = tuple3Mm(spec.position, "rendering.addSurfaceDecal position");
+    const widthMm = measureIn(spec.width, "mm");
+    const heightMm = measureIn(spec.height, "mm");
+    if (!Number.isFinite(widthMm) || !Number.isFinite(heightMm) || widthMm <= 0 || heightMm <= 0) {
+      throw new ScriptRunError("rendering.addSurfaceDecal: width and height must be positive.");
+    }
+    const nx = spec.normal[0];
+    const ny = spec.normal[1];
+    const nz = spec.normal[2];
+    const nLen = Math.hypot(nx, ny, nz);
+    if (!Number.isFinite(nLen) || nLen < 1e-6) {
+      throw new ScriptRunError("rendering.addSurfaceDecal: normal must be a non-zero vector.");
+    }
+    const decal: SurfaceDecal = {
+      id,
+      ...(spec.label !== undefined && spec.label.trim() !== "" ? { label: spec.label.trim() } : {}),
+      imageUri: spec.imageUri.trim(),
+      positionMm: { x: pos.x, y: pos.y, z: pos.z },
+      normal: { x: nx / nLen, y: ny / nLen, z: nz / nLen },
+      widthMm,
+      heightMm,
+      ...(spec.rotationDeg !== undefined ? { rotationDeg: spec.rotationDeg } : {}),
+      ...(spec.opacity !== undefined ? { opacity: spec.opacity } : {}),
+      ...(spec.roughness !== undefined ? { roughness: spec.roughness } : {}),
+      ...(spec.kind !== undefined ? { kind: spec.kind } : {}),
+    };
+    const existing = onWorking(ctx, "rendering.addSurfaceDecal", (m) => siteOf(m).visualContext?.decals ?? []);
+    const merged = [...existing.filter((d) => d.id !== id), decal];
+    ctx.edit({
+      type: "set_site_visual_context",
+      decals: merged.map((d) => ({ ...d, positionMm: { ...d.positionMm }, normal: { ...d.normal } })),
+    });
+    return decal;
+  }
+
+  function removeSurfaceDecal(decalId: string): boolean {
+    const target = decalId.trim();
+    if (!target) throw new ScriptRunError("rendering.removeSurfaceDecal: decalId must be non-empty.");
+    const existing = onWorking(ctx, "rendering.removeSurfaceDecal", (m) => siteOf(m).visualContext?.decals ?? []);
+    const next = existing.filter((d) => d.id !== target);
+    if (next.length === existing.length) return false;
+    ctx.edit({
+      type: "set_site_visual_context",
+      decals: next.length > 0 ? next.map((d) => ({ ...d, positionMm: { ...d.positionMm }, normal: { ...d.normal } })) : null,
+    });
+    return true;
+  }
+
+  function setMaterialPlanarReflection(
+    elementIds: string | readonly string[],
+    spec: MaterialPlanarReflectionInput | null,
+  ): void {
+    const ids = normalizeElementIds(elementIds, "rendering.setMaterialPlanarReflection");
+    if (spec === null) {
+      ctx.edit({
+        type: "set_element_values",
+        elementIds: ids,
+        values: {
+          [MATERIAL_PLANAR_REFLECTION_KEY]: null,
+          [MATERIAL_PLANAR_REFLECTION_OPACITY_KEY]: null,
+        },
+      });
+      return;
+    }
+    const values: Record<string, boolean | number> = {
+      [MATERIAL_PLANAR_REFLECTION_KEY]: Boolean(spec.enabled),
+    };
+    if (spec.opacity !== undefined) {
+      if (!Number.isFinite(spec.opacity) || spec.opacity < 0 || spec.opacity > 1) {
+        throw new ScriptRunError("rendering.setMaterialPlanarReflection: opacity must be in [0, 1].");
+      }
+      values[MATERIAL_PLANAR_REFLECTION_OPACITY_KEY] = spec.opacity;
+    }
+    ctx.edit({
+      type: "set_element_values",
+      elementIds: ids,
+      values,
+    });
+  }
+
   return {
     materials,
     material,
@@ -1339,6 +1844,16 @@ function createRenderingKit(ctx: ScriptContext): RenderingKit {
     attachLibraryAsset,
     solarPosition,
     setSiteContext,
+    setViewAtmosphere,
+    stillSpec,
+    cameraPath,
+    setMaterialUv,
+    importSiteBuildingsGeoJson,
+    importSiteDemGrid,
+    setSiteImageryGeoBounds,
+    addSurfaceDecal,
+    removeSurfaceDecal,
+    setMaterialPlanarReflection,
   };
 }
 
@@ -1361,6 +1876,16 @@ export interface RenderingNamespace {
   attachLibraryAsset(ctx: ScriptContext, partTypeId: string, assetId: string, opts?: AttachLibraryAssetOptions): void;
   solarPosition(ctx: ScriptContext, spec: SolarPositionSpec): SolarPosition;
   setSiteContext(ctx: ScriptContext, spec: SiteContextSpec): SiteVisualContext;
+  setViewAtmosphere(ctx: ScriptContext, viewId: string, atmosphere: ViewAtmosphere | null): void;
+  stillSpec(ctx: ScriptContext, spec?: StillSpecInput): StillRenderSpec;
+  cameraPath(ctx: ScriptContext, spec: CameraPathSpecInput): CameraPath;
+  setMaterialUv(ctx: ScriptContext, elementIds: string | readonly string[], uv: MaterialUvInput | null): void;
+  importSiteBuildingsGeoJson(ctx: ScriptContext, geojson: unknown, opts?: ImportSiteBuildingsGeoJsonOptions): { readonly count: number; readonly ids: readonly string[] };
+  importSiteDemGrid(ctx: ScriptContext, demGrid: DemElevationGrid, opts?: ImportSiteDemGridOptions): { readonly surfaceId: string; readonly pointCount: number };
+  setSiteImageryGeoBounds(ctx: ScriptContext, spec: SiteImageryGeoBoundsSpec): SiteImageryDrape;
+  addSurfaceDecal(ctx: ScriptContext, spec: SurfaceDecalInput): SurfaceDecal;
+  removeSurfaceDecal(ctx: ScriptContext, decalId: string): boolean;
+  setMaterialPlanarReflection(ctx: ScriptContext, elementIds: string | readonly string[], spec: MaterialPlanarReflectionInput | null): void;
 }
 
 /**
@@ -1415,5 +1940,47 @@ export const rendering: RenderingNamespace = Object.assign(createRenderingKit, {
   },
   setSiteContext(ctx: ScriptContext, spec: SiteContextSpec): SiteVisualContext {
     return createRenderingKit(ctx).setSiteContext(spec);
+  },
+  setViewAtmosphere(ctx: ScriptContext, viewId: string, atmosphere: ViewAtmosphere | null): void {
+    createRenderingKit(ctx).setViewAtmosphere(viewId, atmosphere);
+  },
+  stillSpec(ctx: ScriptContext, spec?: StillSpecInput): StillRenderSpec {
+    return createRenderingKit(ctx).stillSpec(spec);
+  },
+  cameraPath(ctx: ScriptContext, spec: CameraPathSpecInput): CameraPath {
+    return createRenderingKit(ctx).cameraPath(spec);
+  },
+  setMaterialUv(ctx: ScriptContext, elementIds: string | readonly string[], uv: MaterialUvInput | null): void {
+    createRenderingKit(ctx).setMaterialUv(elementIds, uv);
+  },
+  importSiteBuildingsGeoJson(
+    ctx: ScriptContext,
+    geojson: unknown,
+    opts?: ImportSiteBuildingsGeoJsonOptions,
+  ): { readonly count: number; readonly ids: readonly string[] } {
+    return createRenderingKit(ctx).importSiteBuildingsGeoJson(geojson, opts);
+  },
+  importSiteDemGrid(
+    ctx: ScriptContext,
+    demGrid: DemElevationGrid,
+    opts?: ImportSiteDemGridOptions,
+  ): { readonly surfaceId: string; readonly pointCount: number } {
+    return createRenderingKit(ctx).importSiteDemGrid(demGrid, opts);
+  },
+  setSiteImageryGeoBounds(ctx: ScriptContext, spec: SiteImageryGeoBoundsSpec): SiteImageryDrape {
+    return createRenderingKit(ctx).setSiteImageryGeoBounds(spec);
+  },
+  addSurfaceDecal(ctx: ScriptContext, spec: SurfaceDecalInput): SurfaceDecal {
+    return createRenderingKit(ctx).addSurfaceDecal(spec);
+  },
+  removeSurfaceDecal(ctx: ScriptContext, decalId: string): boolean {
+    return createRenderingKit(ctx).removeSurfaceDecal(decalId);
+  },
+  setMaterialPlanarReflection(
+    ctx: ScriptContext,
+    elementIds: string | readonly string[],
+    spec: MaterialPlanarReflectionInput | null,
+  ): void {
+    createRenderingKit(ctx).setMaterialPlanarReflection(elementIds, spec);
   },
 }) as RenderingNamespace;
