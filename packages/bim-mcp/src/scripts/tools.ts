@@ -2,7 +2,7 @@ import { stringifyToolJson } from "../answers";
 import { createHash } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { DEFAULT_SETTINGS, MAX_EDIT_BATCH_STEPS, assistantSelectionContextSchema, branchAcceptsEdits, commandSchema, modelSetupHostPacks, canonicalJson, checkAssistantSelection, elementCount, elementLevel, elementValues, executeCommand, gatedRecordFeatures, hostedIds, isDeterminationRecord, recordsOfKinds, slabCutKinds, surfaceBoundPlacement, withUpgradePolicy, type AssistantSelectionContext, type BimElement, type BranchRef, type Command, type LinkedSurfaceSource, type ModelState } from "@permitzip/bim-kernel";
+import { DEFAULT_SETTINGS, MAX_EDIT_BATCH_STEPS, assistantSelectionContextSchema, branchAcceptsEdits, commandSchema, modelSetupHostPacks, canonicalJson, checkAssistantSelection, draftElements, elementCount, elementLevel, elementValues, executeCommand, gatedRecordFeatures, hostedIds, isDeterminationRecord, recordsOfKinds, slabCutKinds, surfaceBoundPlacement, withUpgradePolicy, type AssistantSelectionContext, type BimElement, type BranchRef, type Command, type LinkedSurfaceSource, type ModelState } from "@permitzip/bim-kernel";
 import { contentHashOf, makeItem, scriptItemSchema, scriptReadsSchema, type ScriptItem, type ScriptReads } from "@permitzip/bim-library";
 import { PackSet, withModelStatePacks, withPackSet } from "@permitzip/bim-kernel/packs";
 import {
@@ -29,6 +29,8 @@ import {
   kitNamespaceCatalog,
   kitUseWarnings,
   lintScript,
+  nativeFirstOutputWarnings,
+  nativeFirstSourceWarnings,
   nearCommandNames,
   nearNamespaceNames,
   nearTopicNames,
@@ -44,6 +46,7 @@ import {
   searchReference,
   sliceAsModel,
   sliceModel,
+  stairArrivalDependencies,
   type ClashReport,
   type ModelSlice,
   type OutputCheck,
@@ -564,7 +567,13 @@ interface RunOnModel extends ScriptInput {
 /** `skip`: answers instead of running (a run already stopped on a cap with this script, values and revision). */
 type Skip = (slice: ModelSlice) => ScriptRunResult | null;
 
-type ReadBoundSurfaces = (model: ModelState, subjects: Iterable<BimElement>, touched?: ReadonlySet<string>) => Promise<ModelState>;
+interface SurfaceReadScope {
+  readonly includeSlabSubjects?: boolean;
+  readonly touchedIds?: readonly string[];
+  /** A checks script can request the readers of a slab or a specific level. */
+  readonly selectedIds?: readonly string[];
+}
+type ReadBoundSurfaces = (model: ModelState, subjects: Iterable<BimElement>, options: SurfaceReadScope) => Promise<ModelState>;
 
 /** A scoped session cannot tell whether an absent surface was deleted or is on another storey. */
 function scopedSurfaceReader(helpers: ScriptToolHelpers, extra: unknown, args: ModelArgs, base: ModelState): ReadBoundSurfaces | undefined {
@@ -572,11 +581,14 @@ function scopedSurfaceReader(helpers: ScriptToolHelpers, extra: unknown, args: M
   const cutKinds = withModelStatePacks(base, slabCutKinds);
   const junctions = withModelStatePacks(base, junctionInputRules);
   const junctionKinds = new Set<string>(junctions.flatMap(rule => rule.kinds));
-  // What the whole model holds for each id looked up so far, at `base`'s revision (null: nothing). The preview's
-  // clash check reuses what the slice already read, so one run opens the whole model at most once per id.
+  // An unbound stair can still have off-area inputs for another pack's junction rule.
+  const otherJunctionKinds = new Set<string>(junctions.flatMap(rule => rule.requiresArrivalSlab ? [] : rule.kinds));
+  // The slice and the host preview share one immutable snapshot. Cache the
+  // resolved inputs per subject until the preview changes its references.
+  let snapshot: ModelState | undefined;
   const read = new Map<string, readonly BimElement[] | null>();
   const resolvedJunctions = new Map<string, BimElement>();
-  return async (model, subjects, touched) => {
+  return async (model, subjects, options) => {
     const needed = new Set<string>();
     const candidates = new Set<string>();
     const collect = (element: BimElement) => {
@@ -588,7 +600,7 @@ function scopedSurfaceReader(helpers: ScriptToolHelpers, extra: unknown, args: M
         }
       }
       // The slab can be the sole edited element when a bound wall keeps its saved body.
-      if (touched && cutKinds.length > 0 && element.kind === "slab" && base.elements[element.id]?.kind === "slab") {
+      if (options.includeSlabSubjects && cutKinds.length > 0 && element.kind === "slab" && base.elements[element.id]?.kind === "slab") {
         needed.add(element.id);
       }
       const bound = surfaceBoundPlacement(element);
@@ -603,12 +615,29 @@ function scopedSurfaceReader(helpers: ScriptToolHelpers, extra: unknown, args: M
         if (cutKinds.length > 0 && target?.kind === "slab" && base.elements[id] && binding.to === slabRole) needed.add(id);
       }
     };
+    // A landing slab and the stair arriving there can be in different areas. A
+    // floor-only edit needs the reverse lookup even if the stair is off screen.
+    const arrivalSubjects: BimElement[] = [];
+    const touched = new Set(options.touchedIds);
+    const levelIds = options.selectedIds ? new Set(options.selectedIds) : touched;
+    const reverse = !!(options.touchedIds || options.selectedIds);
     for (const element of subjects) {
       collect(element);
-      if (junctionKinds.has(element.kind)) needed.add(element.id);
+      const stair = String(element.kind) === "architecture.stair";
+      const slabId = stair ? (element as { values?: Readonly<Record<string, unknown>> }).values?.["architecture.arrival_slab"] : undefined;
+      const bound = typeof slabId === "string" && slabId.length > 0;
+      if (bound || otherJunctionKinds.has(element.kind)) needed.add(element.id);
+      if (bound || (reverse && (
+        element.kind === "slab" || element.kind === "element_type" || cutKinds.includes(element.kind) || (element.kind === "level" && levelIds.has(element.id))
+      ))) arrivalSubjects.push(element);
+    }
+    // Keep the old dependency as a lookup key, never as the new geometry.
+    for (const id of touched) {
+      const old = base.elements[id];
+      if (old && (cutKinds.includes(old.kind) || (!model.elements[id] && (old.kind === "slab" || old.kind === "level")))) arrivalSubjects.push(old);
     }
     // A wall, its level or an opening type can be edited without editing the saved junction.
-    if (touched && junctions.length) withModelStatePacks(model, () => {
+    if (options.touchedIds && junctions.length) withModelStatePacks(model, () => {
       // An off-area opening can be the only link to an edited type. Likewise
       // an off-area wall can be the only link to its level.
       const sharedEdit = [...touched].some(id => {
@@ -628,7 +657,13 @@ function scopedSurfaceReader(helpers: ScriptToolHelpers, extra: unknown, args: M
         }
       }
     });
-    if (needed.size === 0) return model;
+    if (!needed.size && !arrivalSubjects.length) return model;
+    const dependencies: Record<string, BimElement> = {};
+    const add = (dep: BimElement) => {
+      if (!model.elements[dep.id] && !base.elements[dep.id]) dependencies[dep.id] = dep;
+    };
+    // A level or slab can require a reverse lookup even without a visible stair.
+    for (const subject of arrivalSubjects) needed.add(subject.id);
     // A chain of attachments may cross the area boundary in either direction.
     // Always use the preview's version of a wall that is already here.
     for (const id of needed) {
@@ -637,66 +672,101 @@ function scopedSurfaceReader(helpers: ScriptToolHelpers, extra: unknown, args: M
       if (resolvedJunctions.has(id) && resolvedJunctions.get(id) !== target) read.delete(id);
       if (target?.kind === "wall") collect(target);
     }
+    const resolveInputs = (full: ModelState) => {
+      if (arrivalSubjects.length) {
+        // Overlay only preview writes. Deleted elements stay deleted even when
+        // a stair on a different storey still names them.
+        const elements = draftElements(full.elements);
+        for (const id of touched) {
+          const edited = model.elements[id];
+          if (edited) elements[id] = edited;
+          else delete elements[id];
+        }
+        for (const dep of stairArrivalDependencies({ ...full, elements }, arrivalSubjects)) {
+          add(dep);
+          if (junctionKinds.has(dep.kind)) needed.add(dep.id);
+        }
+      }
+      for (const id of needed) {
+        const known = model.elements[id] ?? dependencies[id];
+        if (known?.kind === "wall") {
+          collect(known);
+          continue;
+        }
+        if (read.has(id)) continue;
+        // Resolve the preview's references at the same revision, including hosted
+        // openings outside the area. Only missing records are added below.
+        if (known && junctionKinds.has(known.kind)) {
+          const ids = withModelStatePacks(model, () => new Set(junctions.flatMap(rule =>
+            rule.kinds.includes(known.kind) ? rule.dependencyIds(full, known) : [])));
+          const related: BimElement[] = [];
+          for (const key of ids) {
+            const input = full.elements[key];
+            if (input) related.push(input);
+          }
+          read.set(id, related);
+          resolvedJunctions.set(id, known);
+          continue;
+        }
+        const target = full.elements[id];
+        if (!target) { read.set(id, null); continue; }
+        if (target.kind === "wall") collect(target);
+        const related = [target];
+        const level = elementLevel(full.elements, target);
+        if (level) related.push(level);
+        if (target.kind === "slab" && cutKinds.length > 0) {
+          for (const hostedId of hostedIds(full.elements, id)) {
+            const hosted = full.elements[hostedId];
+            if (hosted && cutKinds.includes(hosted.kind)) related.push(hosted);
+          }
+        }
+        read.set(id, related);
+      }
+    };
+    if (snapshot) resolveInputs(snapshot);
     if ([...needed].some(id => model.elements[id]?.kind !== "wall" && !read.has(id))) {
-      await helpers.withModel(extra, { project_id: args.project_id, model_id: args.model_id }, async (session) => {
+      // Name the branch this run is on. Without it the host opens the thread's active branch.
+      const whole = { project_id: args.project_id, model_id: args.model_id, ...(args.branch !== undefined ? { branch: args.branch } : {}) };
+      await helpers.withModel(extra, whole, async (session) => {
         const full = session.model();
         if (full.modelId !== base.modelId || full.revision !== base.revision) {
           throw new ScriptToolRefusal("The model changed while checking a bound surface outside this area. Run the check again.");
         }
-        for (const id of needed) {
-          const known = model.elements[id] ?? read.get(id)?.[0];
-          if (known?.kind === "wall") {
-            collect(known);
-            continue;
-          }
-          if (read.has(id)) continue;
-          // Resolve the preview's references at the same revision, including hosted
-          // openings outside the area. Only missing records are added below.
-          if (known && junctionKinds.has(known.kind)) {
-            const ids = withModelStatePacks(model, () => new Set(junctions.flatMap(rule =>
-              rule.kinds.includes(known.kind) ? rule.dependencyIds(full, known) : [])));
-            const related: BimElement[] = [];
-            for (const key of ids) {
-              const input = full.elements[key];
-              if (input) related.push(input);
-            }
-            read.set(id, related);
-            resolvedJunctions.set(id, known);
-            continue;
-          }
-          const target = full.elements[id];
-          if (!target) { read.set(id, null); continue; }
-          if (target.kind === "wall") collect(target);
-          const related = [target];
-          const level = elementLevel(full.elements, target);
-          if (level) related.push(level);
-          if (target.kind === "slab" && cutKinds.length > 0) {
-            for (const hostedId of hostedIds(full.elements, id)) {
-              const hosted = full.elements[hostedId];
-              if (hosted && cutKinds.includes(hosted.kind)) related.push(hosted);
-            }
-          }
-          read.set(id, related);
-        }
+        snapshot = full;
+        resolveInputs(full);
       });
     }
-    const dependencies: Record<string, BimElement> = {};
     for (const id of needed) {
       const related = read.get(id) ?? [];
       if (candidates.has(id) && !related.some(input => touched?.has(input.id))) continue;
-      for (const element of related) {
-        if (!model.elements[element.id] && !base.elements[element.id]) dependencies[element.id] = element;
-      }
+      for (const element of related) add(element);
     }
     return Object.keys(dependencies).length ? { ...model, elements: { ...model.elements, ...dependencies } } : model;
   };
 }
 
-async function scriptReadSlice(head: ModelState, build: (model: ModelState) => ModelSlice, readSurfaces?: ReadBoundSurfaces): Promise<ModelSlice> {
-  const slice = build(head);
+async function scriptReadSlice(
+  head: ModelState,
+  build: (model: ModelState, arrivalLevelReaders: boolean) => ModelSlice,
+  readSurfaces: ReadBoundSurfaces | undefined,
+  script: Pick<ResolvedScript, "source" | "reads">,
+): Promise<ModelSlice> {
+  const { reads } = script;
+  const usesChecks = /\bchecks\b/.test(script.source);
+  // A level catalogue alongside a selection is often just a name lookup.
+  // Include readers for level checks and edits even alongside other reads.
+  const onlyLevels = !reads.ids?.length && !reads.kinds?.some(kind => kind !== "level");
+  const editsLevels = /\b(?:create_level|update_level|sync_levels|delete_elements)\b|\.\s*(?:level|syncLevels)\s*\(/.test(script.source);
+  const levelReaders = usesChecks && (onlyLevels || editsLevels) && !!(reads.all || reads.levels || reads.kinds?.includes("level"));
+  const slice = build(head, levelReaders);
   if (!readSurfaces) return slice;
-  const resolved = await readSurfaces(head, Object.values(slice.elements));
-  return resolved === head ? slice : build(resolved);
+  const subjects = Object.values(slice.elements);
+  const selectedIds = levelReaders ? subjects.filter(el => el.kind === "level").map(el => el.id)
+    : reads.ids === "selection" ? slice.selection : reads.ids ?? [];
+  // A newly created stair can bind a slab before the model has any reverse
+  // references. Its material still depends on cutters outside this area.
+  const resolved = await readSurfaces(head, subjects, usesChecks ? { selectedIds, includeSlabSubjects: true } : {});
+  return resolved === head ? slice : build(resolved, levelReaders);
 }
 
 const MAX_SLICE_LINKED_SOURCES = 32;
@@ -790,13 +860,13 @@ async function scriptInputFor(helpers: ScriptToolHelpers, extra: unknown, args: 
       }
     }
     const readSurfaces = scopedSurfaceReader(helpers, extra, modelArgs, head);
-    const slice = await scriptReadSlice(head, (model) =>
+    const slice = await scriptReadSlice(head, (model, arrivalLevelReaders) =>
       sliceModel(model, script.reads, pin?.element_ids ?? args.selection ?? [], features, library, {
-        includePrivateNotes,
+        includePrivateNotes, arrivalLevelReaders,
         ...(branchesAvailable ? { branch: branchRef ? toSliceBranchInfo(branchRef) : null, branches: liveBranches.map(toSliceBranchInfo) } : {}),
         ...(args.seedRevision !== undefined ? { seedRevision: args.seedRevision } : {}),
         ...(linkedSources ? { linkedSources } : {}),
-      }), readSurfaces);
+      }), readSurfaces, script);
     return {
       slice,
       head,
@@ -842,7 +912,7 @@ interface Checked {
   readonly governance?: ScriptImpactReport;
 }
 
-const DEFAULT_RUN_CLASH_TYPES = ["hard", "self", "clearance", "dedicated_space", "ceiling"] as const;
+const DEFAULT_RUN_CLASH_TYPES = ["hard", "self", "clearance", "dedicated_space", "ceiling", "junctions"] as const;
 
 type RunClashesInput =
   | boolean
@@ -894,8 +964,9 @@ function refusedBatch(check: OutputCheck) {
 
 /** The run's output, checked and summarised. */
 async function checked(helpers: ScriptToolHost, run: RunOnModel, clashOptions?: RawClashReportOptions | null): Promise<Checked | { readonly stopped: Extract<ScriptRunResult, { ok: false }> } | ScriptChangeRefusal> {
-  if (!run.result.ok) return { stopped: run.result };
-  const output = parseScriptOutput(run.result.output);
+  const result = run.result;
+  if (!result.ok) return { stopped: result };
+  const output = withModelStatePacks(run.head, () => parseScriptOutput(result.output));
   if (output.kind === "part_types") await drawingEngine(helpers);
   let reportClashes: (() => Promise<ClashReport>) | undefined;
   const check = checkScriptOutput(run.head, output, {
@@ -908,9 +979,9 @@ async function checked(helpers: ScriptToolHost, run: RunOnModel, clashOptions?: 
               if (run.readSurfaces && (!clashOptions.types?.length || clashOptions.types.includes("junctions"))) {
                 const ids = clashOptions.scope === "touched" ? (clashOptions.ids?.length ? clashOptions.ids : touchedIds) : undefined;
                 const subjects = ids ? ids.flatMap(id => after.elements[id] ?? []) : elementValues(after.elements);
-                model = await run.readSurfaces(after, subjects, ids && new Set(ids));
+                model = await run.readSurfaces(after, subjects, { includeSlabSubjects: ids !== undefined, touchedIds });
               }
-              return withModelStatePacks(model, () => evaluateClashReport(model, clashOptions, touchedIds));
+              return withModelStatePacks(model, () => evaluateClashReport(model, clashOptions, touchedIds, run.head));
             };
           },
         }
@@ -921,7 +992,7 @@ async function checked(helpers: ScriptToolHost, run: RunOnModel, clashOptions?: 
   const refused = refusedBatch(check);
   if (refused) return { refused: refused.message, kernel_code: refused.kernel_code, element_ids: refused.element_ids };
   const clashes = await reportClashes?.();
-  const change = editsChange(run.head, output, run.slice);
+  const change = withModelStatePacks(run.head, () => editsChange(run.head, output, run.slice));
   if ("refused" in change) return change;
   // WS-5 automatic self-clash guard: when the script creates/edits runs or parts, surface any hard self-clashes automatically.
   let selfClashes: SelfClashReport | undefined;
@@ -1235,7 +1306,8 @@ function sliceSummary(slice: ModelSlice) {
 
 /** Compact one-line namespace summaries derived dynamically from `KIT_ENTRIES` — O(namespaces), never O(all functions). */
 function kitIndexLines(): string[] {
-  return kitNamespaceCatalog().map(formatKitNamespaceLine);
+  // Keep room for every example name. Namespace queries still return the full catalog.
+  return kitNamespaceCatalog(3).map(formatKitNamespaceLine);
 }
 
 const KEPT_HOURS = Math.round(KEPT_SCRIPT_KEEP_MS / 3_600_000);
@@ -1441,9 +1513,13 @@ function stageAnswer(stage: RecipeStage, search: string | undefined, targetPacks
 }
 
 /** On a server that lists opt-in add-ons, how to see their reads (only a model that pins one runs them). */
-function optInHint(): { readonly opt_in_add_ons?: string } {
-  const listed = (modelSetupHostPacks() ?? []).map((p) => p.manifest.id).filter((id) => !RECIPE_PACKS.some((known) => known === id));
-  return listed.length ? { opt_in_add_ons: `${listed.join(", ")}: target_add_ons:[id] lists its reads; a model must pin it to run them` } : {};
+function optInHint(): { readonly opt_in_add_ons?: string; readonly carried_add_ons?: readonly { readonly id: string; readonly version: string }[] } {
+  const hostPacks = (modelSetupHostPacks() ?? []).filter((p) => !RECIPE_PACKS.some((known) => known === p.manifest.id));
+  if (hostPacks.length === 0) return {};
+  return {
+    opt_in_add_ons: `${hostPacks.map((p) => p.manifest.id).join(", ")}: target_add_ons:[id] lists its reads; a model must pin it to run them`,
+    carried_add_ons: hostPacks.map((p) => ({ id: p.manifest.id, version: p.manifest.version })),
+  };
 }
 
 const referenceIndex = (keepsScripts: boolean, reads = scriptAddOnReads()) => ({
@@ -1462,6 +1538,7 @@ const referenceIndex = (keepsScripts: boolean, reads = scriptAddOnReads()) => ({
     parts: "Define: parts.part + ctx.parts.define; place: equipment.place",
     reads: "reads: walls for spaces; segments/fittings/systems for routes",
     provenance: "strictProvenance; blocking_decisions: ctx.decisions.supersede",
+    native_first: "Native live views: documents.diagram, documents.schedule/formSchedule, documents.placeLegend, cost.takeoff — not hand-drawn schematics/tables",
     see_values: "ctx.report:50/16KB; await",
     units: "Kit:units.*; ctx.edit:mm",
   },
@@ -1953,6 +2030,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
         const body: Record<string, unknown> = {};
         let ok = true;
         let checkedReads: ScriptReads | null = null;
+        let checkedSource = "";
         let scriptId: string | undefined;
         if (args.script && !("key" in args.script)) {
           const store = helpers.previews?.(extra) ?? null;
@@ -1979,16 +2057,34 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
           if (excerpt) body.excerpt = excerpt;
           ok = findings.length === 0;
           checkedReads = text.reads;
-          const warnings: { line: number; rule: string; message: string }[] = [...(text.reads ? readsWarnings(text.source, text.reads) : []), ...kitUseWarnings(text.source)];
+          checkedSource = text.source;
+          const warnings: { line: number; rule: string; message: string; code?: string }[] = [
+            ...(text.reads ? readsWarnings(text.source, text.reads) : []),
+            ...kitUseWarnings(text.source),
+            ...nativeFirstSourceWarnings(text.source),
+          ];
           const declared = declaredReadsOf(text.source);
           if (text.reads && declared && canonicalJson(declared) !== canonicalJson(text.reads)) {
             warnings.push({ line: text.source.split("\n").findIndex((l) => /\breads\s*:/.test(l)) + 1, rule: "reads", message: `The script declares reads ${canonicalJson(declared)} but this call sends ${canonicalJson(text.reads)}. A run is refused unless they match: send the reads the script declares.` });
           }
-          if (warnings.length > 0) body.warnings = capped(warnings.sort((a, b) => a.line - b.line), MAX_FINDINGS).shown.map((w) => ({ line: w.line, rule: w.rule, message: w.message }));
+          if (warnings.length > 0) body.warnings = capped(warnings.sort((a, b) => a.line - b.line), MAX_FINDINGS).shown.map((w) => ({ line: w.line, rule: w.rule, ...(w.code ? { code: w.code } : {}), message: w.message }));
           const kept = text.reads ? (!text.changed && text.base ? text.base : await keepQuietly(store, ownerId, text.source, text.reads, now)) : null;
           scriptId = kept?.id;
           if (excerpt && scriptId) body.fix_hint = inspectHint(scriptId);
         }
+        const mergeOutputWarnings = (outputWarnings: readonly { line: number; rule: string; code: string; message: string }[]) => {
+          if (outputWarnings.length === 0) return;
+          const existing = Array.isArray(body.warnings) ? (body.warnings as { line: number; rule: string; code?: string; message: string }[]) : [];
+          const seen = new Set(existing.map((w) => (w.code ? `${w.rule}:${w.code}` : `${w.rule}:${w.line}:${w.message}`)));
+          const merged = [...existing];
+          for (const w of outputWarnings) {
+            const key = `${w.rule}:${w.code}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            merged.push({ line: w.line, rule: w.rule, code: w.code, message: w.message });
+          }
+          body.warnings = capped(merged.sort((a, b) => a.line - b.line), MAX_FINDINGS).shown;
+        };
         if ((args.script || args.output) && args.model_id && args.project_id) {
           const modelArgs = validateBranchModelArgs({
             project_id: args.project_id,
@@ -2003,15 +2099,23 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
             const head = session.model();
             if (checkedReads) {
               const reads = checkedReads;
-              const slice = await scriptReadSlice(head, (model) => sliceModel(model, reads, args.selection ?? [], features),
-                scopedSurfaceReader(helpers, extra, modelArgs, head));
+              const slice = await scriptReadSlice(head, (model, arrivalLevelReaders) =>
+                sliceModel(model, reads, args.selection ?? [], features, {}, { arrivalLevelReaders }),
+                scopedSurfaceReader(helpers, extra, modelArgs, head), { source: checkedSource, reads });
               body.reads = sliceSummary(slice);
             }
             if (args.output) {
-              const output = parseScriptOutput(args.output);
+              const output = withModelStatePacks(head, () => parseScriptOutput(args.output));
               if (output.kind === "part_types") await drawingEngine(helpers);
-              const check = checkScriptOutput(head, output, { features });
-              body.output = { status: check.ok ? "ok" : "has_issues", revision: head.revision, checks: checkLines(check) };
+              const check = withModelStatePacks(head, () => checkScriptOutput(head, output, { features }));
+              const outWarnings = check.kind === "edits" && check.warnings ? check.warnings : [];
+              body.output = {
+                status: check.ok ? "ok" : "has_issues",
+                revision: head.revision,
+                checks: checkLines(check),
+                ...(outWarnings.length > 0 ? { warnings: capped(outWarnings, MAX_FINDINGS).shown } : {}),
+              };
+              mergeOutputWarnings(outWarnings);
               const refused = refusedBatch(check);
               if (refused) Object.assign(body, { kernel_code: refused.kernel_code, element_ids: refused.element_ids });
               ok = ok && check.ok;
@@ -2019,7 +2123,14 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
           });
         } else if (args.output) {
           const output = parseScriptOutput(args.output);
-          body.output = { status: "parsed", kind: output.kind, message: "Give project_id and model_id to check it against the model." };
+          const outWarnings = nativeFirstOutputWarnings(output);
+          body.output = {
+            status: "parsed",
+            kind: output.kind,
+            message: "Give project_id and model_id to check it against the model.",
+            ...(outWarnings.length > 0 ? { warnings: capped(outWarnings, MAX_FINDINGS).shown } : {}),
+          };
+          mergeOutputWarnings(outWarnings);
         }
         if (!args.script && !args.output) return failure("Give script (to lint it and see its reads) or output (to check a change set).");
         const next = !args.script ? {} : ok ? { next: `Run it with bim_run_script${scriptId ? ` and script: { id: "${scriptId}" }` : ""} (a preview; nothing is saved).` } : {};
@@ -2175,7 +2286,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
           // Replay from `run.head` (the exact validated snapshot) under `run.slice.features`
           // so transient rendered previews match the reports/checks.
           const featureSet = new Set(run.slice.features);
-          cachedPreviewModel = withUpgradePolicy((f) => featureSet.has(f), () => {
+          cachedPreviewModel = withModelStatePacks(run.head, () => withUpgradePolicy((f) => featureSet.has(f), () => {
             let m = run.head;
             const at = new Date().toISOString();
             if (got.output.kind === "edits" && got.output.steps > 0) {
@@ -2195,7 +2306,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
               if (res.ok) m = res.model;
             }
             return m;
-          });
+          }));
           return cachedPreviewModel;
         };
         if (renderRequests.length > 0 && args.model_id) {
@@ -2456,6 +2567,19 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
           const status = got.check.ok && one && !exportDestinationIssue && actionSupported ? "previewed" : "has_issues";
           const receipt = action ? actionReceipt(reviewInput(args, resolved.script.seed, values, run.slice, run.branch),
             got.output, got.hash, { ...got.change.summary, changedIds: got.change.changedIds }, status === "previewed" ? "staged" : "unattempted") : undefined;
+          const previewNativeWarnings = (() => {
+            const raw = [
+              ...nativeFirstSourceWarnings(resolved.script.source),
+              ...(got.check.kind === "edits" && got.check.warnings ? got.check.warnings : []),
+            ];
+            const seen = new Set<string>();
+            return raw.filter((w) => {
+              const key = `${w.rule}:${w.code}`;
+              if (seen.has(key)) return false;
+              seen.add(key);
+              return true;
+            });
+          })();
           const body = {
             status,
             kind: "edits",
@@ -2464,6 +2588,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
             steps: got.output.steps,
             changes: { creates: got.change.summary.creates, edits: got.change.summary.edits, deletes: got.change.summary.deletes },
             checks: checkLines(got.check),
+            ...(previewNativeWarnings.length > 0 ? { warnings: capped(previewNativeWarnings, MAX_FINDINGS).shown } : {}),
             ...(got.clashes ? { clashes: got.clashes } : {}),
             ...(got.selfClashes ? { self_clashes: got.selfClashes } : {}),
             ...(got.governance
@@ -3096,12 +3221,6 @@ type ApplyArgs = ModelArgs & { base_revision: number; output?: Record<string, un
 async function applyOutsideOutput(helpers: ScriptToolHelpers, server: McpServer, extra: unknown, args: ApplyArgs, ask: (proposal: ApprovalProposal) => Promise<ToolResult | null>, landedPreviews?: LandedPreviewLedger): Promise<ToolResult> {
   if (!args.provenance) return json({ status: "refused", message: "An output from an outside client needs provenance (script_hash, kit_version, client).", nothing_changed: true });
   if (args.approval !== "ask_every_time") return json({ status: "refused", message: "An outside client's output asks the person every time; call again with approval: ask_every_time.", nothing_changed: true });
-  const output = parseScriptOutput(args.output);
-  if (output.kind !== "edits") return json({ status: "refused", message: "Only edits land here; part types are saved by running their script with bim_run_script and bim_save_part_type.", nothing_changed: true });
-  if (output.reviewActions) return json({ status: "refused", message: "An action review must go through its kept script preview, not outside output.", nothing_changed: true });
-  if (outputHash(output) !== args.output_hash) return json({ status: "refused", message: "output_hash isn't this output's hash.", nothing_changed: true });
-  const [batch] = output.batches;
-  if (!batch || output.batches.length !== 1) return json({ status: "refused", message: "One result lands as one undo step of at most 500 steps; split the work.", nothing_changed: true });
   const scope = helpers.scope(extra, args.project_id);
   const outsideLandingKey = createHash("sha256").update(canonicalJson({
     kind: "outside",
@@ -3119,6 +3238,12 @@ async function applyOutsideOutput(helpers: ScriptToolHelpers, server: McpServer,
   if (alreadyLanded) return alreadyLanded;
   const verdict = await helpers.withModel(extra, args, async (session) => {
     const head = session.model();
+    const output = withModelStatePacks(head, () => parseScriptOutput(args.output));
+    if (output.kind !== "edits") return { refuse: "Only edits land here; part types are saved by running their script with bim_run_script and bim_save_part_type." } as const;
+    if (output.reviewActions) return { refuse: "An action review must go through its kept script preview, not outside output." } as const;
+    if (outputHash(output) !== args.output_hash) return { refuse: "output_hash isn't this output's hash." } as const;
+    const [batch] = output.batches;
+    if (!batch || output.batches.length !== 1) return { refuse: "One result lands as one undo step of at most 500 steps; split the work." } as const;
     if (head.revision < args.base_revision) return { stale: `The model is at Rev ${head.revision}; the output was made at Rev ${args.base_revision}.` } as const;
     let interveningChangedIds: readonly string[] | undefined;
     if (head.revision > args.base_revision && typeof session.request === "function") {
@@ -3131,8 +3256,8 @@ async function applyOutsideOutput(helpers: ScriptToolHelpers, server: McpServer,
     }
     const policy = session.upgradePolicy();
     const features = sliceFeatures(policy);
-    const check = checkScriptOutput(head, output, { features });
-    const change = editsChange(head, output, sliceModel(head, {}, [], features));
+    const check = withModelStatePacks(head, () => checkScriptOutput(head, output, { features }));
+    const change = withModelStatePacks(head, () => editsChange(head, output, sliceModel(head, {}, [], features)));
     if (head.revision > args.base_revision) {
       if (!check.ok || "refused" in change || differingFields(args, output.label, output.steps, change.summary).length > 0) {
         return { stale: `The model advanced from Rev ${args.base_revision} to Rev ${head.revision} and this output no longer applies cleanly with the same changes.` } as const;
@@ -3145,8 +3270,9 @@ async function applyOutsideOutput(helpers: ScriptToolHelpers, server: McpServer,
         } as const;
       }
     }
-    return { head, check, change } as const;
+    return { head, output, batch, check, change } as const;
   });
+  if ("refuse" in verdict) return json({ status: "refused", message: verdict.refuse, nothing_changed: true });
   if ("stale" in verdict) {
     return json({
       status: "stale_preview",
@@ -3155,6 +3281,7 @@ async function applyOutsideOutput(helpers: ScriptToolHelpers, server: McpServer,
       nothing_changed: true,
     });
   }
+  const { output, batch } = verdict;
   if (!verdict.check.ok) {
     const checks = checkLines(verdict.check);
     const refused = refusedBatch(verdict.check);

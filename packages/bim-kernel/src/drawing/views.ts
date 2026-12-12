@@ -1,4 +1,4 @@
-import { lengthText, unitSystemOf } from "../display-units";
+import { lengthText, unitSystemOf, type UnitSystem } from "../display-units";
 import { activeCategoryRegistry, isRepetitiveDevicePartCategory, type CategoryRegistry } from "../categories/registry";
 import { activePackSet } from "../packs/scope";
 import type { PackSet } from "../packs/set";
@@ -1469,7 +1469,7 @@ function drawPlan(
         const pb = b ? anchorOf(b) : null;
         if (pa && pb) {
           const startIdx = p.prims.length;
-          drawLinearDimension(p, pa, pb, el.offset, tone);
+          drawLinearDimension(p, pa, pb, el.offset, tone, unitSystemOf(model));
           if (view.props?.annotationCrop !== undefined) markAnnotationUnclipped(p, startIdx);
         }
         break;
@@ -2049,8 +2049,11 @@ function centroidOf(points: readonly Vec2[]): Vec2 {
   return scale(points.reduce((acc, q) => add(acc, q), { x: 0, y: 0 }), 1 / points.length);
 }
 
-/** Aligned dimension between two model points, offset to the left of a→b by `offset` model mm. */
-function drawLinearDimension(p: Painter, a: Vec2, b: Vec2, offset: number, tone: Tone): void {
+/**
+ * Aligned dimension between two model points, offset to the left of a→b by `offset` model mm.
+ * Its text is in the model's units: millimetres in a metric model, feet and inches to 1/2" otherwise.
+ */
+function drawLinearDimension(p: Painter, a: Vec2, b: Vec2, offset: number, tone: Tone, units: UnitSystem): void {
   const d = sub(b, a);
   const len = length(d);
   if (len === 0) return;
@@ -2065,7 +2068,7 @@ function drawLinearDimension(p: Painter, a: Vec2, b: Vec2, offset: number, tone:
   lineIn(p, sub(a2, tick), add(a2, tick), "medium", tone);
   lineIn(p, sub(b2, tick), add(b2, tick), "medium", tone);
   const mid = scale(add(a2, b2), 0.5);
-  textIn(p, add(mid, scale(n, 60)), feetInches(len), 2.5, "middle", tone);
+  textIn(p, add(mid, scale(n, 60)), units === "metric" ? lengthText(len, units) : feetInches(len), 2.5, "middle", tone);
 }
 
 // ── Sections ─────────────────────────────────────────────────────────────────
@@ -2757,7 +2760,7 @@ function drawItemInModel(p: Painter, item: DrawingItem, a: Vec2, b: Vec2 | undef
     case "dimension":
       if (b) {
         const startIdx = p.prims.length;
-        drawLinearDimension(p, a, b, 300, "ink");
+        drawLinearDimension(p, a, b, 300, "ink", unitSystemOf(model));
         markAnnotationUnclipped(p, startIdx);
       }
       break;

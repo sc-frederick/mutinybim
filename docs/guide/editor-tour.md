@@ -106,6 +106,15 @@ everything on it. You can undo adding a level.
 name and height. In the sidebar, **Show** has a **Level (3D model)** choice
 to show one level or **All levels**.
 
+When a wall follows a sloped roof, check the top of each door and window in
+3D. The opening stops at its head. The remaining wall follows the roof,
+even when the low end of the roof is below the top of the door.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/sloped-wall-opening-dark.png">
+  <img alt="Wall above a door following a sloped roof" src="images/sloped-wall-opening-light.png" width="420">
+</picture>
+
 ## Placing parts
 
 Press **Place part** on the **Model** tab (key `P`). The left sidebar shows

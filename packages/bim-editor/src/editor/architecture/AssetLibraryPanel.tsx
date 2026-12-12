@@ -15,8 +15,10 @@ import {
 } from '@permitzip/bim-kernel'
 import { withPackSet, type PackSet } from '@permitzip/bim-kernel/packs'
 import { getCachedVisualAssetThumbnail, renderVisualAssetThumbnail } from '@permitzip/bim-viewer-3d'
-import { Box, Download, Layers, Palette, Search, Sparkles, Star, Trees, X } from 'lucide-react'
+import { Box, Download, Layers, Palette, Plus, Search, Sparkles, Star, Trees, Upload, X } from 'lucide-react'
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { GlbUploadSection, type GlbAssetSubmission } from './GlbUploadSection'
+import { MaterialAuthorDialog, type AuthoredMaterialSubmission } from './MaterialAuthorDialog'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '../../ui/card'
@@ -70,6 +72,12 @@ export interface AssetLibraryPanelProps {
   readonly onApplyMaterial?: (material: MaterialDef) => void
   /** Called when the user clicks "Apply Assembly" on a layer assembly card. */
   readonly onApplyLayerSet?: (layerSet: MaterialLayerSet) => void
+  /** Optional base URL for the hosted/local library REST endpoints (defaults to `'/api/library'`). Set to `null` to disable HTTP sync. */
+  readonly libraryApiBase?: string | null
+  /** Optional callback when the user authors a new custom PBR material. */
+  readonly onCreateMaterial?: (submission: AuthoredMaterialSubmission) => Promise<void> | void
+  /** Optional callback when the user uploads a new `.glb` visual asset. */
+  readonly onUploadVisualAsset?: (submission: GlbAssetSubmission) => Promise<void> | void
   /** Optional container className. */
   readonly className?: string
 }
@@ -342,12 +350,101 @@ export function AssetLibraryPanel({
   onScatterAsset,
   onApplyMaterial,
   onApplyLayerSet,
+  libraryApiBase = '/api/library',
+  onCreateMaterial,
+  onUploadVisualAsset,
   className,
 }: AssetLibraryPanelProps): ReactNode {
   const [internalTab, setInternalTab] = useState<AssetLibraryTab>(defaultTab)
   const [searchQuery, setSearchQuery] = useState('')
   const [discipline, setDiscipline] = useState<AssetLibraryDiscipline>('all')
   const [featuredOnly, setFeaturedOnly] = useState(false)
+  const [hostedAssets, setHostedAssets] = useState<readonly VisualAssetDef[]>([])
+  const [hostedMaterials, setHostedMaterials] = useState<readonly MaterialDef[]>([])
+  const [authorMaterialOpen, setAuthorMaterialOpen] = useState(false)
+  const [showGlbUpload, setShowGlbUpload] = useState(false)
+
+  useEffect(() => {
+    if (!libraryApiBase || typeof fetch !== 'function') return
+    let cancelled = false
+    void (async () => {
+      try {
+        const [assetsRes, matsRes] = await Promise.all([
+          fetch(`${libraryApiBase}/assets`).catch(() => null),
+          fetch(`${libraryApiBase}/materials`).catch(() => null),
+        ])
+        if (cancelled) return
+        if (assetsRes?.ok) {
+          const body = (await assetsRes.json()) as { assets?: readonly VisualAssetDef[] }
+          if (Array.isArray(body.assets)) setHostedAssets(body.assets)
+        }
+        if (matsRes?.ok) {
+          const body = (await matsRes.json()) as { materials?: readonly MaterialDef[] }
+          if (Array.isArray(body.materials)) setHostedMaterials(body.materials)
+        }
+      } catch {
+        // Offline or non-hosted environment; fall back cleanly to built-in + prop catalogs.
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [libraryApiBase])
+
+  const handleSaveMaterial = async (submission: AuthoredMaterialSubmission) => {
+    if (onCreateMaterial) {
+      await onCreateMaterial(submission)
+    } else if (libraryApiBase && typeof fetch === 'function') {
+      try {
+        await fetch(`${libraryApiBase}/materials`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ scope: submission.scope, material: submission.material }),
+        })
+      } catch {
+        // Keep locally authored material visible in the current session even without a backend.
+      }
+    }
+    setHostedMaterials((prev) => [submission.material, ...prev.filter((m) => m.id !== submission.material.id)])
+    setAuthorMaterialOpen(false)
+  }
+
+  const handleUploadVisualAsset = async (submission: GlbAssetSubmission) => {
+    let finalAsset = submission.asset
+    if (onUploadVisualAsset) {
+      await onUploadVisualAsset(submission)
+    } else if (libraryApiBase && typeof fetch === 'function') {
+      try {
+        const blobRes = await fetch(`${libraryApiBase}/blobs`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'model/gltf-binary',
+            'x-filename': submission.filename,
+          },
+          body: submission.bytes as unknown as BodyInit,
+        })
+        if (blobRes.ok) {
+          const uploaded = (await blobRes.json()) as { url?: string; sha256?: string }
+          if (uploaded.url) {
+            finalAsset = { ...submission.asset, uri: uploaded.url }
+          }
+          await fetch(`${libraryApiBase}/assets`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              scope: submission.scope,
+              blobSha256: uploaded.sha256,
+              asset: finalAsset,
+            }),
+          })
+        }
+      } catch {
+        // Keep uploaded asset available in the current session.
+      }
+    }
+    setHostedAssets((prev) => [finalAsset, ...prev.filter((a) => a.id !== finalAsset.id)])
+    setShowGlbUpload(false)
+  }
 
   const currentTab: AssetLibraryTab = activeTab ?? internalTab
 
@@ -363,12 +460,12 @@ export function AssetLibraryPanel({
   const registeredLayerSets = allMaterialLayerSets(packSet)
 
   const mergedAssets = useMemo(
-    () => mergeById(registeredAssets, extraAssets),
-    [registeredAssets, extraAssets],
+    () => mergeById(mergeById(registeredAssets, extraAssets), hostedAssets),
+    [registeredAssets, extraAssets, hostedAssets],
   )
   const mergedMaterials = useMemo(
-    () => mergeById(registeredMaterials, extraMaterials),
-    [registeredMaterials, extraMaterials],
+    () => mergeById(mergeById(registeredMaterials, extraMaterials), hostedMaterials),
+    [registeredMaterials, extraMaterials, hostedMaterials],
   )
   const mergedLayerSets = useMemo(
     () => mergeById(registeredLayerSets, extraLayerSets),
@@ -633,6 +730,30 @@ export function AssetLibraryPanel({
           data-testid="asset-library-content-assets"
           className="mt-3 flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden"
         >
+          <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
+            <span className="text-[11px] text-muted-foreground">
+              Browse built-in and firm/community 3D .glb assets.
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant={showGlbUpload ? 'secondary' : 'outline'}
+              disabled={Boolean(disabledReason)}
+              data-testid="asset-library-upload-glb-toggle"
+              onClick={() => setShowGlbUpload((v) => !v)}
+            >
+              <Upload className="size-3" />
+              {showGlbUpload ? 'Hide Upload' : 'Upload .glb'}
+            </Button>
+          </div>
+          {showGlbUpload ? (
+            <div className="mb-2.5 shrink-0">
+              <GlbUploadSection
+                disabled={Boolean(disabledReason)}
+                onUploadAsset={handleUploadVisualAsset}
+              />
+            </div>
+          ) : null}
           {filteredAssets.length > 0 ? (
             <div className="min-h-0 flex-1 overflow-y-auto pr-2" data-testid="asset-library-scroll-assets">
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -835,6 +956,29 @@ export function AssetLibraryPanel({
           data-testid="asset-library-content-materials"
           className="mt-3 flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden"
         >
+          <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
+            <span className="text-[11px] text-muted-foreground">
+              Built-in architectural/MEP materials and custom PBR finishes.
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={Boolean(disabledReason)}
+              data-testid="asset-library-new-material-btn"
+              onClick={() => setAuthorMaterialOpen(true)}
+            >
+              <Plus className="size-3" />
+              New Material
+            </Button>
+          </div>
+          <MaterialAuthorDialog
+            open={authorMaterialOpen}
+            onOpenChange={setAuthorMaterialOpen}
+            showTrigger={false}
+            disabled={Boolean(disabledReason)}
+            onSaveMaterial={handleSaveMaterial}
+          />
           {filteredMaterials.length > 0 ? (
             <div className="min-h-0 flex-1 overflow-y-auto pr-2" data-testid="asset-library-scroll-materials">
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">

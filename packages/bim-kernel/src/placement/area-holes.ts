@@ -85,7 +85,11 @@ function ringsTouch(a: Ring, b: Ring): boolean {
  * there is no model scan. Hole-free placements keep their existing area check.
  */
 export function areaHolesProblem(outline: readonly Vec2[], holes: readonly (readonly Vec2[])[] = []): string | null {
-  if (holes.length === 0) return null;
+  return holes.length === 0 ? null : areaRingsProblem(outline, holes);
+}
+
+/** For verifiers that also need to prove a simple outer ring on hole-free areas. */
+export function areaRingsProblem(outline: readonly Vec2[], holes: readonly (readonly Vec2[])[] = []): string | null {
   const outer = checkedRing(outline, "outline");
   if (typeof outer === "string") return outer;
   const checked: Ring[] = [];

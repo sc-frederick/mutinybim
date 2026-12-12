@@ -890,10 +890,10 @@ export default defineScript({
   },
   {
     name: "PartBuilder.cylinder",
-    summary: "A cylinder along x, y or z (default \"z\", standing on the base): a tank, a water heater, a fan. Accepts `length` or `height`.",
-    signature: "cylinder(spec: { diameter: Length; length?: Length; height?: Length; axis?: \"x\" | \"y\" | \"z\" }, at?: { x?: Length; y?: Length; z?: Length } & BodyOptions): PartBuilder",
-    example: part(`    const b = parts.part("Water heater", { type: "50 gal", category: "plumbing_fixture" });\n    b.cylinder({ diameter: units.in(22), length: units.in(60), axis: "z" });\n    b.connector("top", { id: "cw", label: "Cold water", domain: "pipe", systemKind: "domestic_cold_water", shape: "round", diameter: units.in(0.75), offset: [units.in(-4), units.in(0)], endType: "plumbing_gas.sweat" });\n    ctx.parts.define("acme.wh.50", b.build());`),
-    topics: ["cylinder", "tank", "water heater", "fan", "round body"],
+    summary: "A cylinder along x, y or z (default \"z\", standing on the base): a tank, a water heater, a fan. Accepts `length` or `height`, and either `base` (bottom elevation) or `z` (center elevation).",
+    signature: "cylinder(spec: { diameter: Length; length?: Length; height?: Length; axis?: \"x\" | \"y\" | \"z\" }, at?: { x?: Length; y?: Length; z?: Length; base?: Length } & BodyOptions): PartBuilder",
+    example: part(`    const b = parts.part("Water heater", { type: "50 gal", category: "plumbing_fixture" });\n    b.cylinder({ diameter: units.in(22), length: units.in(60), axis: "z" }, { base: units.in(0) });\n    b.connector("top", { id: "cw", label: "Cold water", domain: "pipe", systemKind: "domestic_cold_water", shape: "round", diameter: units.in(0.75), offset: [units.in(-4), units.in(0)], endType: "plumbing_gas.sweat" });\n    ctx.parts.define("acme.wh.50", b.build());`),
+    topics: ["cylinder", "tank", "water heater", "fan", "round body", "base"],
   },
   {
     name: "PartBuilder.transition",
@@ -1045,6 +1045,13 @@ export default defineScript({
     topics: ["instance parameter", "per copy", "panel name", "property"],
   },
   {
+    name: "PartBuilder.preserveInstanceParams",
+    summary: "Copies declared `instanceParams` from an existing `PartTypeDefinition` (or `part_type` element) when not already declared on this builder, so editing an existing part type keeps placed instance parameter values intact.",
+    signature: "preserveInstanceParams(existing: Pick<PartTypeDefinition, \"instanceParams\"> | { readonly definition: Pick<PartTypeDefinition, \"instanceParams\"> }): PartBuilder",
+    example: part(`    const prev = parts.part("Box", { type: "24", category: "generic" }).box({ length: v.width, width: units.in(12), height: units.in(12) }).instanceParam("tag_note", { label: "Tag note", kind: "text" }).build();\n    const b = parts.part("Box", { type: "24", category: "generic" }).box({ length: v.width, width: units.in(14), height: units.in(12) }).preserveInstanceParams(prev);\n    ctx.parts.define("acme.box.24", b.build());`),
+    topics: ["instance parameter", "preserveInstanceParams", "update part type", "redefine part"],
+  },
+  {
     name: "PartBuilder.draft",
     summary: "The definition as built so far, unchecked.",
     signature: "draft(): PartTypeDefinition",
@@ -1091,10 +1098,17 @@ export default defineScript({
   },
   {
     name: "building.stair",
-    summary: "A stair (`architecture.stair`) supporting straight runs, 90° L-shape, and 180° U-shape switchbacks with landings; returns its id.",
-    signature: "stair(ctx: ScriptContext, spec: { readonly level: string; readonly from: PlanPoint; readonly to: PlanPoint; readonly width?: Measure; readonly topLevel?: string; readonly risers?: number; readonly flightRisers?: readonly [number, number]; readonly flight1Risers?: number; readonly form?: 'straight' | 'l_shape' | 'u_shape'; readonly turn?: 'left' | 'right'; readonly landingDepth?: Measure; readonly wellGap?: Measure; readonly material?: string; readonly id?: string }): string",
+    summary: "A stair (`architecture.stair`) supporting straight runs, 90° L-shape, and 180° U-shape switchbacks with landings. Returns its id. Set arrivalSlabId to check the last flight against a specific native slab. For L/U stairs, to sets the first flight direction. The level controls rise even when the arrival is bound.",
+    signature: "stair(ctx: ScriptContext, spec: { readonly level: string; readonly from: PlanPoint; readonly to: PlanPoint; readonly width?: Measure; readonly topLevel?: string; readonly arrivalSlabId?: string; readonly risers?: number; readonly flightRisers?: readonly [number, number]; readonly flight1Risers?: number; readonly form?: 'straight' | 'l_shape' | 'u_shape'; readonly turn?: 'left' | 'right'; readonly landingDepth?: Measure; readonly wellGap?: Measure; readonly material?: string; readonly id?: string }): string",
     example: layout(`    building.stair(ctx, { level: "L1", topLevel: "L2", form: "u_shape", turn: "right", flightRisers: [14, 9], from: { x: units.ft(4), y: units.ft(4) }, to: { x: units.ft(14), y: units.ft(4) }, width: units.in(44), landingDepth: units.ft(4) });`),
     topics: ["stair", "stairs", "circulation", "architecture"],
+  },
+  {
+    name: "building.setStairArrival",
+    summary: "Set or replace the native slab whose top should meet the upper stair exit. Read both IDs or create both elements first. Pass null to clear. The binding is saved as architecture.arrival_slab. It changes neither geometry nor level constraints. Deleting the slab preserves its ID for diagnosis.",
+    signature: "setStairArrival(ctx: ScriptContext, stairId: string, slabId: string | null): void",
+    example: KIT_EXAMPLE_SOURCES["stair-arrival"]!,
+    topics: ["stairs", "upper landing", "arrivalSlabId", "junctions", "floor opening"],
   },
   {
     name: "building.railing",
@@ -1303,8 +1317,8 @@ export default defineScript({
   },
   {
     name: "building.level",
-    summary: "A level at an elevation; returns its id. When the script reads the levels (reads.levels: true) and the model already has a level with this name at this elevation, it returns that level's id instead of making a second one (a new model starts with \"Level 1\" at 0). Every level argument in the kit takes a level's id (this one, or one from ctx.model.levels()); the kit's helpers also take the name of exactly one level the script read (reads.levels: true), and refuse an unknown or shared name with the levels there are.",
-    signature: "level(ctx: ScriptContext, spec: { name: string; elevation: Measure; id?: string }): string",
+    summary: "Returns a level ID for the requested name and elevation. With reads.levels set to true, a matching existing level is reused unchanged. A new model starts with \"Level 1\" at 0. Set buildingStory to false to create a reference datum that stairs skip when resolving the next story. Kit helpers accept a level ID or the unique name of a level the script read. They refuse unknown and ambiguous names.",
+    signature: "level(ctx: ScriptContext, spec: { name: string; elevation: Measure; buildingStory?: boolean; id?: string }): string",
     example: layout(`    building.level(ctx, { name: "Level 3", elevation: units.ft(24) });`),
     topics: ["level", "levels", "storey", "floor level", "roof level"],
   },
@@ -2444,8 +2458,15 @@ export default defineScript({
     topics: ["connector disposition", "connectorDispositions", "open_as_designed", "future port", "free connector", "unconnected port"],
   },
   {
+    name: "checks.stairArrival",
+    summary: "Read a native stair by ID. Across the full final exit, slab material must begin within tolerance in the direction of travel, excluding authored holes. The floor takes the last rise. The same tolerance (default 12.7 mm) applies to arrivalMm versus slabTopMm. The top is the slab level plus offsetMm plus zero (top), half (center) or all (bottom) of the thickness. A legacy slab without placement tops out at its level. Status is valid, invalid, missing (confirmed absent target), unknown (incomplete data, slope, invalid rings or registered cutter) or unbound. The point in mm marks the exit or a gap, falling back to the foot for unresolved layouts. uncoveredWidthMm totals the missed spans. gapMm measures the gap at the marker if material lies ahead. This check covers neither landing depth, headroom, load capacity nor code compliance.",
+    signature: "stairArrival(ctx: ScriptContext, stairId: string, spec?: { readonly tolerance?: Measure }): StairArrivalCheck",
+    example: KIT_EXAMPLE_SOURCES["stair-arrival"]!,
+    topics: ["stairs", "stair arrival", "upper landing", "verification", "junctions", "opening", "gap"],
+  },
+  {
     name: "checks.clashes",
-    summary: "Configurable coordination & clash check on the model as the script has it so far: filter by clash types (hard, self, soft, clearance, dedicated_space, ceiling, placement, connectors, junctions), minSeverity, level, ids, tolerances and maxFindings. The junctions filter reports wall ends that no longer meet their named wall end or face, missing named wall-top targets (a roof or other structure), missing wall-base targets, uncovered wall-top spans in roof plan, and differences between the modelled wall edge and its intended height at a named roof or slab. The height checks use the saved offset and the named element's authored footprint. A wall attached to a slab uses the selected face (by default, the slab top for a wall base and the slab underside for a wall top). Slab checks cover native horizontal slabs at their standard level placement, account for authored holes, and treat slabs hosting a registered slab-cutting kind as unmeasurable.",
+    summary: "Configurable coordination & clash check on the model as the script has it so far: filter by clash types (hard, self, soft, clearance, dedicated_space, ceiling, placement, connectors, junctions), minSeverity, level, ids, tolerances and maxFindings. The junctions filter reports invalid, missing or uncheckable bound stair arrivals, wall ends that no longer meet their named wall end or face, missing named wall-top targets (a roof or other structure), missing wall-base targets, uncovered wall-top spans in roof plan, and differences between the modelled wall edge and its intended height at a named roof or slab. The height checks use the saved offset and the named element's authored footprint. A wall attached to a slab uses the selected face (by default, the slab top for a wall base and the slab underside for a wall top). Wall-to-slab checks cover native horizontal slabs at their standard level placement, account for authored holes, and treat slabs hosting a registered slab-cutting kind as unmeasurable.",
     signature:
       'clashes(ctx: ScriptContext, spec?: { ruleset?: "default" | "coordination" | "documents" | "issue"; types?: readonly ClashType[]; minSeverity?: "error" | "warning" | "info"; scope?: "touched" | "level" | "all"; level?: string; ids?: readonly string[]; tolerance?: Measure; softClearance?: Measure; structureClearance?: Measure; maxFindings?: number; skipRules?: readonly string[] }): readonly Finding[]',
     example: route(`${DUCTS}\n    const found = checks.clashes(ctx, { types: ["hard", "clearance", "dedicated_space"], minSeverity: "error" });\n    ctx.label(found.length > 0 ? \`Ducts routed; \${found.length} hard clash to resolve: \${found[0]?.message ?? ""}\` : "Ducts routed, no clashes");`),
@@ -2453,7 +2474,7 @@ export default defineScript({
   },
   {
     name: "checks.clashReport",
-    summary: "Structured clash and clearance report with severity/rule totals and configurable verbosity (detail: 'summary' | 'compact' | 'full'). Use types: ['junctions'] and detail: 'full' for wall-to-wall, wall-to-roof and wall-to-slab findings with marker coordinates. Same options are also available directly on bim_run_script(..., { clashes: ... }).",
+    summary: "Structured clash and clearance report with severity/rule totals and configurable verbosity (detail: 'summary' | 'compact' | 'full'). Use types: ['junctions'] and detail: 'full' for stair arrivals and wall junctions with marker coordinates in feet. The architecture.stair_arrival warning names the stair and slab. For bim_run_script edit previews request clashes: { types: ['junctions'], detail: 'full' } (scope defaults to 'touched'). Unbound stairs emit no warning. Use checks.stairArrival for positive evidence.",
     signature:
       'clashReport(ctx: ScriptContext, spec?: ClashCheckSpec & { detail?: "summary" | "compact" | "full" }): ClashReport',
     example: route(`${DUCTS}\n    const report = checks.clashReport(ctx, { types: ["hard", "self", "clearance"], detail: "compact", maxFindings: 15 });\n    ctx.report("clashes", report);`),
@@ -3429,10 +3450,10 @@ export default defineScript({
   },
   {
     name: "rendering.realisticView",
-    summary: "Creates a saved perspective 3D view with `visualStyle: \"realistic\"` (physical sky / HDRI/EXR environment lighting, CSM cascaded sun shadows, GTAO ambient occlusion, and calibrated PBR), fine detail, and exact eye/target camera coordinates.",
+    summary: "Creates a saved perspective 3D view with `visualStyle: \"realistic\"`, exact eye/target camera coordinates, and optional persisted lighting/atmosphere (lightingPreset, localTimeHours, dayOfYear, exposureOffset, or full ViewAtmosphere).",
     signature: "realisticView(ctx: ScriptContext, spec: RenderingRealisticViewSpec): string",
-    example: layout(`    const viewId = rendering.realisticView(ctx, {\n      name: "3D — Exterior Hero (Realistic)",\n      eye: [units.m(24), units.m(-14), units.m(7)],\n      target: [units.m(10), units.m(6), units.m(2.5)],\n      fovDeg: 45,\n    });\n    ctx.report("Created realistic view", { viewId });`, "{}"),
-    topics: ["rendering", "realistic", "photorealistic", "hdri", "exr", "csm", "shadow", "shadows", "cascaded shadows", "sky", "sun", "3d view", "camera", "perspective", "presentation"],
+    example: layout(`    const viewId = rendering.realisticView(ctx, {\n      name: "3D — Exterior Hero (Realistic)",\n      eye: [units.m(24), units.m(-14), units.m(7)],\n      target: [units.m(10), units.m(6), units.m(2.5)],\n      fovDeg: 45,\n      lightingPreset: "afternoon",\n      localTimeHours: 16.5,\n      dayOfYear: 172,\n      exposureOffset: 0.1,\n    });\n    ctx.report("Created realistic view", { viewId });`, "{}"),
+    topics: ["rendering", "realistic", "photorealistic", "hdri", "exr", "csm", "shadow", "shadows", "cascaded shadows", "sky", "sun", "3d view", "camera", "perspective", "presentation", "atmosphere", "lighting", "exposure"],
   },
   {
     name: "rendering.walkthroughPreset",
@@ -3482,6 +3503,76 @@ export default defineScript({
     signature: "setSiteContext(ctx: ScriptContext, spec: SiteContextSpec): SiteVisualContext",
     example: layout(`    rendering.setSiteContext(ctx, {\n      surroundingMassing: [{\n        id: "neighbor-west",\n        label: "West Office Building",\n        footprint: [\n          { x: units.m(-30), y: units.m(-10) },\n          { x: units.m(-16), y: units.m(-10) },\n          { x: units.m(-16), y: units.m(14) },\n          { x: units.m(-30), y: units.m(14) },\n        ],\n        height: units.m(14),\n      }],\n      scatterGroups: [{\n        id: "street-trees",\n        assetId: "civil.deciduous_tree",\n        instances: [\n          { x: units.m(-6), y: units.m(-8), scale: 1.0 },\n          { x: units.m(12), y: units.m(-8), scale: 1.15 },\n        ],\n      }],\n    });`, "{}"),
     topics: ["rendering", "site", "context", "massing", "trees", "vegetation", "scatter", "imagery", "landscape", "surrounding"],
+  },
+  {
+    name: "rendering.setViewAtmosphere",
+    summary: "Persists or clears saved 3D lighting, solar date/time, HDRI environment, exposure offset, emitter dimmer/CCT, and site-context visibility (`ViewAtmosphere`) on an existing saved 3D view.",
+    signature: "setViewAtmosphere(ctx: ScriptContext, viewId: string, atmosphere: ViewAtmosphere | null): void",
+    example: layout(`    const viewId = rendering.realisticView(ctx, {\n      name: "3D — Dusk Hero",\n      eye: [units.m(24), units.m(-14), units.m(7)],\n      target: [units.m(10), units.m(6), units.m(2.5)],\n    });\n    rendering.setViewAtmosphere(ctx, viewId, {\n      lightingPreset: "dusk",\n      useSolarTime: true,\n      localTimeHours: 19.5,\n      dayOfYear: 172,\n      exposureOffset: 0.25,\n      emitterDimmer: 1.4,\n      emitterColorTempK: 3000,\n    });`, "{}"),
+    topics: ["rendering", "atmosphere", "lighting", "lightingPreset", "exposure", "hdri", "solar", "time of day", "view", "still"],
+  },
+  {
+    name: "rendering.stillSpec",
+    summary: "Validates and builds a deterministic high-resolution still render specification (1080p/1440p/4K UHD, PNG/JPEG/WebP or 16-bit HDR EXR, realtime or progressive studio/path-traced samples).",
+    signature: "stillSpec(ctx: ScriptContext, spec?: StillSpecInput): StillRenderSpec",
+    example: layout(`    const still = rendering.stillSpec(ctx, {\n      preset: "uhd_4k",\n      format: "exr",\n      samples: 64,\n      backendId: "viewer.pathtracer",\n      filename: "campus-hero-4k.exr",\n    });\n    ctx.report("Still spec", still);`, "{}"),
+    topics: ["rendering", "still", "pathtracer", "path tracing", "4k", "exr", "hdr", "png", "capture", "screenshot"],
+  },
+  {
+    name: "rendering.cameraPath",
+    summary: "Validates and builds a smooth multi-keyframe Catmull-Rom `CameraPath` with typed eye/target coordinates, FOV, easing, and optional solar/atmosphere transitions for flythrough previews and video export.",
+    signature: "cameraPath(ctx: ScriptContext, spec: CameraPathSpecInput): CameraPath",
+    example: layout(`    const path = rendering.cameraPath(ctx, {\n      name: "Campus Golden Hour Orbit",\n      fps: 30,\n      keyframes: [\n        { timeSec: 0, eye: [units.m(24), units.m(-14), units.m(7)], target: [units.m(10), units.m(6), units.m(2.5)], atmosphere: { localTimeHours: 14, useSolarTime: true } },\n        { timeSec: 6, eye: [units.m(18), units.m(-18), units.m(5)], target: [units.m(10), units.m(6), units.m(2.5)], atmosphere: { localTimeHours: 17.5, useSolarTime: true } },\n      ],\n    });\n    ctx.report("Camera path", path);`, "{}"),
+    topics: ["rendering", "flythrough", "cameraPath", "video", "animation", "keyframe", "walkthrough", "orbit"],
+  },
+  {
+    name: "rendering.setMaterialUv",
+    summary: "Sets or clears per-element texture UV scale, offset, and rotation overrides (`material.uv_*`) to align brick courses, tile joints, or wood grain in 3D rendering.",
+    signature: "setMaterialUv(ctx: ScriptContext, elementIds: string | readonly string[], uv: MaterialUvInput | null): void",
+    example: layout(`    const lv = building.level(ctx, { name: "Level 1", elevation: units.m(0) });\n    const wallId = building.wall(ctx, { level: lv, from: { x: units.m(0), y: units.m(0) }, to: { x: units.m(6), y: units.m(0) }, height: units.m(3), thickness: units.mm(200) });\n    rendering.setMaterialUv(ctx, [wallId], { scaleU: 1.5, scaleV: 1.5, offsetU: 0.25, rotationDeg: 0 });`, "{ levels: true }"),
+    topics: ["rendering", "uv", "texture", "scale", "offset", "rotation", "tile", "brick", "material"],
+  },
+  {
+    name: "rendering.importSiteBuildingsGeoJson",
+    summary: "Ingests a WGS84 GeoJSON FeatureCollection of surrounding building footprints into `site.visualContext.surroundingMassing`, parsing OSM height/levels tags and anchoring to `site.location` + `trueNorthDeg`.",
+    signature: "importSiteBuildingsGeoJson(ctx: ScriptContext, geojson: unknown, opts?: ImportSiteBuildingsGeoJsonOptions): { readonly count: number; readonly ids: readonly string[] }",
+    example: layout(`    const geojson = { type: "FeatureCollection", features: [{ type: "Feature", id: "b1", properties: { name: "West Office", height: "12" }, geometry: { type: "Polygon", coordinates: [[[-77.4366, 37.5409], [-77.4363, 37.5409], [-77.4363, 37.5411], [-77.4366, 37.5411], [-77.4366, 37.5409]]] } }] };\n    const res = rendering.importSiteBuildingsGeoJson(ctx, geojson, { origin: { latitudeDeg: 37.5407, longitudeDeg: -77.436 }, defaultHeight: units.m(10), excludeRadius: units.m(10) });\n    ctx.report("Imported context buildings", res.count);`, "{}"),
+    topics: ["rendering", "site", "context", "geojson", "osm", "buildings", "massing", "georeference"],
+  },
+  {
+    name: "rendering.importSiteDemGrid",
+    summary: "Converts a WGS84 gridded DEM elevation raster into a native `civil.grading_surface` TIN anchored to `site.location`.",
+    signature: "importSiteDemGrid(ctx: ScriptContext, demGrid: DemElevationGrid, opts?: ImportSiteDemGridOptions): { readonly surfaceId: string; readonly pointCount: number }",
+    example: layout(`    const demGrid = { cols: 2, rows: 2, boundsWgs84: { south: 37.5404, west: -77.4364, north: 37.541, east: -77.4356 }, elevationsM: [0, 0.5, 0.2, 0.8] };\n    const res = rendering.importSiteDemGrid(ctx, demGrid, { origin: { latitudeDeg: 37.5407, longitudeDeg: -77.436 }, name: "Existing Ground (DEM)", role: "existing" });\n    ctx.report("DEM TIN points", res.pointCount);`, "{}"),
+    topics: ["rendering", "site", "context", "dem", "terrain", "elevation", "tin", "grading"],
+  },
+  {
+    name: "rendering.setSiteImageryGeoBounds",
+    summary: "Maps a georeferenced ortho/aerial image URI and WGS84 bounding box into `site.visualContext.imageryDrape`.",
+    signature: "setSiteImageryGeoBounds(ctx: ScriptContext, spec: SiteImageryGeoBoundsSpec): SiteImageryDrape",
+    example: layout(`    rendering.setSiteImageryGeoBounds(ctx, { origin: { latitudeDeg: 37.5407, longitudeDeg: -77.436 }, uri: "https://example.com/site-ortho.jpg", boundsWgs84: { south: 37.539, west: -77.438, north: 37.542, east: -77.434 }, opacity: 0.9 });`, "{}"),
+    topics: ["rendering", "site", "context", "imagery", "ortho", "aerial", "satellite", "wgs84"],
+  },
+  {
+    name: "rendering.addSurfaceDecal",
+    summary: "Places or updates a projected 3D surface decal (signage, artwork, striping, or pavement marking) on `site.visualContext.decals`.",
+    signature: "addSurfaceDecal(ctx: ScriptContext, spec: SurfaceDecalInput): SurfaceDecal",
+    example: layout(`    rendering.addSurfaceDecal(ctx, { id: "lobby-sign", label: "Lobby Sign", kind: "signage", imageUri: "preset:signage", position: [units.m(4), units.m(0.02), units.m(2.1)], normal: [0, -1, 0], width: units.m(1.8), height: units.m(0.6) });`, "{}"),
+    topics: ["rendering", "decal", "signage", "artwork", "marking", "pavement", "surface"],
+  },
+  {
+    name: "rendering.removeSurfaceDecal",
+    summary: "Removes a projected 3D surface decal by id from `site.visualContext.decals`.",
+    signature: "removeSurfaceDecal(ctx: ScriptContext, decalId: string): boolean",
+    example: layout(`    const removed = rendering.removeSurfaceDecal(ctx, "lobby-sign");\n    ctx.report("Removed decal", removed);`, "{}"),
+    topics: ["rendering", "decal", "signage", "remove"],
+  },
+  {
+    name: "rendering.setMaterialPlanarReflection",
+    summary: "Enables, tunes, or clears real-time planar reflections (`material.planar_reflection` + opacity) on one or more elements (mirrors, water basins, polished floors).",
+    signature: "setMaterialPlanarReflection(ctx: ScriptContext, elementIds: string | readonly string[], spec: MaterialPlanarReflectionInput | null): void",
+    example: layout(`    const lv = building.level(ctx, { name: "Level 1", elevation: units.m(0) });\n    const mirrorWallId = building.wall(ctx, { level: lv, from: { x: units.m(0), y: units.m(0) }, to: { x: units.m(4), y: units.m(0) }, height: units.m(3), thickness: units.mm(150) });\n    rendering.setMaterialPlanarReflection(ctx, mirrorWallId, { enabled: true, opacity: 0.85 });`, "{ levels: true }"),
+    topics: ["rendering", "material", "reflection", "mirror", "water", "planar"],
   },
 ];
 

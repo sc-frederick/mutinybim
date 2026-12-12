@@ -1,3 +1,5 @@
+import { asStair, STAIR_KIND } from "@permitzip/bim-pack-architecture";
+import { stairArrivalDependencies } from "./stair-reads";
 import { z } from "zod";
 import { builtinCalcRegistry, type CalcInfo } from "@permitzip/bim-calc";
 import {
@@ -8,6 +10,7 @@ import {
   extractLinkedWalls,
   HOST_VOID_POINT,
   hostedIds,
+  isLiveElement,
   relianceOfRecord,
   slabCutKinds,
   snapToLinkedWallFace,
@@ -16,6 +19,7 @@ import {
   type AudienceWithheld,
   type BimElement,
   type Connection,
+  type Level,
   type LinkedOpening,
   type LinkedOpeningKind,
   type LinkedSpace,
@@ -91,6 +95,8 @@ export interface ModelSlice {
   readonly calcs?: readonly string[];
   /** Every element and connection of this snapshot was sent. Older slices omit this proof. */
   readonly complete?: true;
+  /** Stair reads include registered slab cutters. Record confirmed absences and implicit story coverage. */
+  readonly arrivalReads?: { readonly missingSlabs: readonly string[]; readonly stories: boolean };
   /**
    * Host-controlled opt-in: true only when the host verified that the caller
    * (and agent acting on their behalf) is authorized to read org/team-scoped
@@ -118,6 +124,8 @@ export interface ModelSlice {
 
 /** Options controlling how `sliceModel` builds a script's model slice. */
 export interface SliceModelOptions {
+  /** A checks script editing only levels may affect stairs on other storeys. */
+  readonly arrivalLevelReaders?: boolean;
   /**
    * Host-controlled opt-in to keep org/team-scoped `privateNote` fields in the
    * slice for authorized internal users and agents acting on their behalf
@@ -140,10 +148,12 @@ export const scriptCalcs = builtinCalcRegistry();
 /** At most this many library part types ride in one slice. */
 export const MAX_SLICE_LIBRARY_PARTS = 500;
 
-/** One add-on a slice names: its id and the version the model uses. */
+/** One add-on a slice names: its id, version, and optional pin digest/tier the model uses. */
 export interface ScriptAddOn {
   readonly id: string;
   readonly version: string;
+  readonly digest?: string;
+  readonly tier?: string;
 }
 
 /**
@@ -154,10 +164,24 @@ export interface ScriptAddOn {
 export function modelAddOns(model: ModelState): ScriptAddOn[] {
   const own = (modelStatePackSet(model) ?? modelPackSet(model.modelId))?.packs ?? [];
   const base = installedFirstPartyPacks().filter((p) => !own.some((o) => o.manifest.id === p.manifest.id));
-  return [...base, ...own].map((p) => ({ id: p.manifest.id, version: p.manifest.version }));
+  const pins = model.settings.packs ?? [];
+  return [...base, ...own].map((p) => {
+    const pin = pins.find((x) => x.id === p.manifest.id && x.version === p.manifest.version);
+    return {
+      id: p.manifest.id,
+      version: p.manifest.version,
+      ...(pin?.digest !== undefined ? { digest: pin.digest } : {}),
+      ...(pin?.tier !== undefined ? { tier: pin.tier } : {}),
+    };
+  });
 }
 
-const scriptAddOnSchema = z.object({ id: z.string().min(1).max(200), version: z.string().min(1).max(64) });
+const scriptAddOnSchema = z.object({
+  id: z.string().min(1).max(200),
+  version: z.string().min(1).max(64),
+  digest: z.string().min(1).max(128).optional(),
+  tier: z.string().min(1).max(40).optional(),
+});
 const sliceBranchInfoSchema = z.object({
   id: z.string().min(1).max(64),
   name: z.string().min(1).max(80),
@@ -207,6 +231,7 @@ export const modelSliceSchema = z.object({
     .optional(),
   calcs: z.array(z.string().min(1).max(120)).max(50).optional(),
   complete: z.literal(true).optional(),
+  arrivalReads: z.object({ missingSlabs: z.array(z.string()), stories: z.boolean() }).optional(),
   includePrivateNotes: z.boolean().optional(),
   audienceWithheld: z.object({
     outside: z.object({ records: z.number().int().min(0), notes: z.number().int().min(0) }),
@@ -308,7 +333,7 @@ export function sliceModel(
   let modelElementCount = 0;
   for (const id in model.elements) {
     const el = model.elements[id];
-    if (!el) continue;
+    if (!isLiveElement(el)) continue;
     modelElementCount++;
     if (whole || calcKinds.has(el.kind) || inReads(el, reads, ids)) elements[id] = el;
   }
@@ -368,6 +393,15 @@ export function sliceModel(
       if (linked?.kind === "run_segment" || linked?.kind === "run_fitting") elements[id] = linked;
     }
   }
+  // Walk explicit references even across storeys. A levels catalogue alone
+  // must not pull in every stair in an unrelated script.
+  if (!whole) {
+    const selected = Object.values(elements).filter(el => el.kind !== "level" || ids.has(el.id) || options.arrivalLevelReaders);
+    for (const dep of stairArrivalDependencies(model, selected)) elements[dep.id] = dep;
+  }
+  const missingArrivalSlabs = new Set<string>();
+  let hasStairs = false;
+  let implicitTop = false;
   // Named surface bindings need the line's own levels as well as each target and its level.
   // Even a missing target's plan marker is located on the line's level (#434).
   let slabCuts: readonly string[] | undefined;
@@ -381,6 +415,12 @@ export function sliceModel(
       ));
       const type = model.elements[el.typeId];
       if (type?.kind === "element_type" && wallVoidKinds.has(el.kind)) elements[type.id] = type;
+    }
+    if (String(el.kind) === STAIR_KIND) {
+      const stair = asStair(el);
+      hasStairs = true;
+      if (!stair?.topLevelId) implicitTop = true;
+      if (stair?.arrivalSlabId && !model.elements[stair.arrivalSlabId]) missingArrivalSlabs.add(stair.arrivalSlabId);
     }
     if (el.kind === "wall" && el.endAttachments) {
       const level = elementLevel(model.elements, el);
@@ -560,6 +600,7 @@ export function sliceModel(
     settings: model.settings,
     features: [...features],
     addOns: modelAddOns(model),
+    ...(!whole && hasStairs ? { arrivalReads: { missingSlabs: [...missingArrivalSlabs], stories: implicitTop } } : {}),
     ...(Object.keys(partLibrary).length > 0 ? { partLibrary } : {}),
     ...(calcs.length > 0 ? { calcs: calcs.map((c) => c.id) } : {}),
     ...(Object.keys(elements).length === modelElementCount && connections.length === model.connections.length ? { complete: true } : {}),
@@ -645,7 +686,8 @@ export interface SliceReader {
   find(id: string): BimElement | undefined;
   /** Every element of a kind the reads name. */
   ofKind(kind: string): BimElement[];
-  levels(): BimElement[];
+  /** Every live level in the slice, sorted ascending by `elevationMm`. */
+  levels(): Level[];
   /** The selection's elements (`reads.ids: "selection"`). */
   selection(): BimElement[];
   partTypes(pattern?: string): BimElement[];
@@ -799,32 +841,44 @@ function summarizeLinkedModels(
  */
 export function sliceReader(slice: ModelSlice, current: () => ModelState): SliceReader {
   const reads = slice.reads;
-  const all = () => Object.values(current().elements);
+  const all = () => Object.values(current().elements).filter(isLiveElement);
   const sources = (): readonly LinkedSurfaceSource[] => slice.linkedSources ?? [];
   return {
     revision: slice.revision,
     get(id) {
       const el = current().elements[id];
-      if (el) return el;
+      if (isLiveElement(el)) return el;
       throw new ScriptReadError(`This script read ${id}, which isn't in what it reads. Add "${id}" to reads.ids, or its kind to reads.kinds.`);
     },
     find(id) {
-      return current().elements[id];
+      const el = current().elements[id];
+      return isLiveElement(el) ? el : undefined;
     },
     ofKind(kind) {
       if (!reads.all && !reads.kinds?.includes(kind) && !(kind === "level" && reads.levels)) throw new ScriptReadError(`This script lists every ${kind}, which its reads don't name. Add "${kind}" to reads.kinds.`);
       return all().filter((e) => e.kind === kind);
     },
     levels() {
-      if (!reads.all && !reads.levels) throw new ScriptReadError("This script reads the levels, which its reads don't name. Set reads.levels to true.");
-      return all().filter((e) => e.kind === "level");
+      if (!reads.all && !reads.levels && !reads.kinds?.includes("level")) {
+        throw new ScriptReadError('This script reads the levels, which its reads don\'t name. Set reads.levels to true (or include "level" in reads.kinds).');
+      }
+      return all()
+        .filter((e): e is Level => e.kind === "level")
+        .map((level) => {
+          const rawElevation: unknown = (level as { elevationMm?: unknown }).elevationMm;
+          if (typeof rawElevation !== "number" || !Number.isFinite(rawElevation)) {
+            throw new ScriptReadError(`Level "${level.id}" (${level.name}) has a non-finite elevationMm (${String(rawElevation)}).`);
+          }
+          return Object.is(rawElevation, -0) ? { ...level, elevationMm: 0 } : level;
+        })
+        .sort((a, b) => a.elevationMm - b.elevationMm || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     },
     selection() {
       if (reads.ids !== "selection") throw new ScriptReadError(`This script reads the selection, which its reads don't name. Set reads.ids to "selection".`);
       const els = current().elements;
       return slice.selection.flatMap((id) => {
         const el = els[id];
-        return el ? [el] : [];
+        return isLiveElement(el) ? [el] : [];
       });
     },
     libraryPart(typeId) {

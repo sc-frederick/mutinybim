@@ -981,6 +981,7 @@ function buildShowcase(modelId: string): ModelState {
       placement: { kind: "line", start: pt(31.8 * FT, 15.2 * FT), end: pt(31.8 * FT, 24.386 * FT) },
       size: { widthMm: Math.round(3.0 * FT) },
       values: {
+        "architecture.arrival_slab": "slab-l2-main",
         "architecture.stair_form": "u_shape",
         "architecture.stair_turn": "left",
         "architecture.risers": 22,
@@ -2806,7 +2807,23 @@ function buildShowcase(modelId: string): ModelState {
         orthoHeightMm: Math.round(110 * FT),
       },
     },
-    { type: "set_view_properties", viewId: "view-3d-hero", props: { discipline: "architecture", visualStyle: "realistic", detailLevel: "fine" } },
+    {
+      type: "set_view_properties",
+      viewId: "view-3d-hero",
+      props: {
+        discipline: "architecture",
+        visualStyle: "realistic",
+        detailLevel: "fine",
+        atmosphere: {
+          lightingPreset: "noon",
+          useSolarTime: true,
+          localTimeHours: 13.5,
+          dayOfYear: 172,
+          hdriMode: "auto",
+          exposureOffset: 0,
+        },
+      },
+    },
     {
       type: "create_3d_view",
       viewId: "view-3d-realistic-exterior",
@@ -2820,7 +2837,24 @@ function buildShowcase(modelId: string): ModelState {
         orthoHeightMm: Math.round(44 * FT),
       },
     },
-    { type: "set_view_properties", viewId: "view-3d-realistic-exterior", props: { discipline: "architecture", visualStyle: "realistic", detailLevel: "fine" } },
+    {
+      type: "set_view_properties",
+      viewId: "view-3d-realistic-exterior",
+      props: {
+        discipline: "architecture",
+        visualStyle: "realistic",
+        detailLevel: "fine",
+        atmosphere: {
+          lightingPreset: "afternoon",
+          useSolarTime: true,
+          localTimeHours: 16.5,
+          dayOfYear: 172,
+          hdriMode: "golden_hour",
+          hdriAsBackground: true,
+          exposureOffset: 0.1,
+        },
+      },
+    },
     {
       type: "create_3d_view",
       viewId: "view-3d-walkthrough-reception",
@@ -2834,7 +2868,23 @@ function buildShowcase(modelId: string): ModelState {
         orthoHeightMm: Math.round(18 * FT),
       },
     },
-    { type: "set_view_properties", viewId: "view-3d-walkthrough-reception", props: { discipline: "architecture", visualStyle: "realistic", detailLevel: "fine" } },
+    {
+      type: "set_view_properties",
+      viewId: "view-3d-walkthrough-reception",
+      props: {
+        discipline: "architecture",
+        visualStyle: "realistic",
+        detailLevel: "fine",
+        atmosphere: {
+          lightingPreset: "evening",
+          useSolarTime: false,
+          emitterDimmer: 1.25,
+          emitterColorTempK: 3000,
+          interiorSpotShadows: true,
+          exposureOffset: 0.15,
+        },
+      },
+    },
     {
       type: "create_3d_view",
       viewId: "view-3d-walkthrough-studio",
@@ -2848,7 +2898,23 @@ function buildShowcase(modelId: string): ModelState {
         orthoHeightMm: Math.round(20 * FT),
       },
     },
-    { type: "set_view_properties", viewId: "view-3d-walkthrough-studio", props: { discipline: "architecture", visualStyle: "realistic", detailLevel: "fine" } },
+    {
+      type: "set_view_properties",
+      viewId: "view-3d-walkthrough-studio",
+      props: {
+        discipline: "architecture",
+        visualStyle: "realistic",
+        detailLevel: "fine",
+        atmosphere: {
+          lightingPreset: "noon",
+          hdriMode: "studio",
+          hdriAsBackground: false,
+          emitterDimmer: 1.0,
+          emitterColorTempK: 4000,
+          interiorSpotShadows: true,
+        },
+      },
+    },
     {
       type: "create_3d_view",
       viewId: "view-3d-walkthrough-conference",
@@ -3090,6 +3156,16 @@ function buildShowcase(modelId: string): ModelState {
     { type: "create_sheet", sheetId: "sheet-a102", number: "A-102", name: "LEVEL 2 PLAN & ENLARGED RESTROOM", discipline: "architecture", group: "Architectural", sortOrder: 102 },
     { type: "place_viewport", viewportId: "vp-plan-l2", sheetId: "sheet-a102", viewId: "view-plan-l2", center: { x: 235, y: 305 } },
     { type: "place_viewport", viewportId: "vp-enlarged-rr", sheetId: "sheet-a102", viewId: "view-enlarged-rr", center: { x: 615, y: 305 } },
+
+    {
+      type: "create_text_note", itemId: "note-a102-stair-arrival", ownerId: "view-plan-l2",
+      at: pt(39 * FT, 10.1 * FT), width: 65, textSize: 2.5,
+      paragraphs: [
+        { runs: [{ text: "STAIR 1 • LEVEL 2", bold: true }] },
+        { runs: [{ text: "Keep the south edge of the opening flush across the full exit width." }] },
+      ],
+      leaders: [{ to: pt(28.3 * FT, 15.2 * FT) }],
+    },
 
     { type: "create_sheet", sheetId: "sheet-a103", number: "A-103", name: "ARCHITECTURAL SCHEDULES", discipline: "architecture", group: "Architectural", sortOrder: 103 },
     { type: "place_viewport", viewportId: "vp-sched-rooms", sheetId: "sheet-a103", viewId: "view-sched-rooms", center: { x: 225, y: 175 } },
@@ -6759,6 +6835,32 @@ function buildShowcase(modelId: string): ModelState {
             { x: Math.round(48 * FT), y: Math.round(-8 * FT), z: -25, rotationDeg: 0, scale: 1.0 },
             { x: Math.round(58 * FT), y: Math.round(-8 * FT), z: -25, rotationDeg: 0, scale: 1.0 },
           ],
+        },
+      ],
+      decals: [
+        {
+          id: "showcase-lobby-signage",
+          label: "Main Entry Signage",
+          kind: "signage",
+          imageUri: "preset:signage",
+          positionMm: { x: Math.round(32 * FT), y: Math.round(-0.15 * FT), z: Math.round(10.5 * FT) },
+          normal: { x: 0, y: -1, z: 0 },
+          widthMm: Math.round(8 * FT),
+          heightMm: Math.round(1.6 * FT),
+          opacity: 0.95,
+          roughness: 0.35,
+        },
+        {
+          id: "showcase-entry-crosswalk",
+          label: "Entry Plaza Crosswalk Striping",
+          kind: "pavement",
+          imageUri: "preset:crosswalk",
+          positionMm: { x: Math.round(32 * FT), y: Math.round(-16 * FT), z: 0 },
+          normal: { x: 0, y: 0, z: 1 },
+          widthMm: Math.round(14 * FT),
+          heightMm: Math.round(6 * FT),
+          opacity: 0.9,
+          roughness: 0.8,
         },
       ],
     },

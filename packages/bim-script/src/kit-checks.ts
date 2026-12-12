@@ -1,4 +1,6 @@
-import { LintEngine, activeLintRules, readLintConfig, rulesFor, type Finding, type Ruleset, type Severity } from "@permitzip/bim-lint";
+import { asStair, checkStairArrival, STAIR_ARRIVAL_RULE, type StairArrivalResult } from "@permitzip/bim-pack-architecture";
+import { arrivalReadIssue, previousArrivalReaders } from "./stair-reads";
+import { findingOnLevel, LintEngine, activeLintRules, readLintConfig, rulesFor, type Finding, type Ruleset, type Severity } from "@permitzip/bim-lint";
 import {
   DEFAULT_SETTINGS,
   buildHistoryGraph,
@@ -43,6 +45,9 @@ import { orphanRuns, type OrphanRunsOptions, type OrphanRunsReport } from "./kit
 export const CLASH_TYPES = ["hard", "self", "soft", "clearance", "dedicated_space", "ceiling", "placement", "connectors", "junctions"] as const;
 export type ClashType = (typeof CLASH_TYPES)[number];
 
+/** An absent stair has no marker. */
+export type StairArrivalCheck = Omit<StairArrivalResult, "point"> & { readonly point?: StairArrivalResult["point"] };
+
 export const CLASH_DETAIL_LEVELS = ["summary", "compact", "full"] as const;
 export type ClashDetailLevel = (typeof CLASH_DETAIL_LEVELS)[number];
 
@@ -76,7 +81,7 @@ export interface ClashCheckSpec {
   readonly level?: string;
   /** Only findings near these elements. */
   readonly ids?: readonly string[];
-  /** Distance threshold for hard clashes and wall junction findings (default 1/2"). */
+  /** Distance threshold for hard clashes and junction findings (default 1/2"). */
   readonly tolerance?: Measure;
   /** Minimum clearance between MEP services (default 1"). */
   readonly softClearance?: Measure;
@@ -152,12 +157,12 @@ function allowedRules(types: readonly ClashType[] | undefined): ReadonlySet<stri
 export function junctionInputRules() {
   return activeLintRules().flatMap(rule =>
     rule.coordinationGroup === "junctions" && rule.kinds && rule.dependencyIds
-      ? [{ kinds: rule.kinds, dependencyIds: rule.dependencyIds }]
+      ? [{ kinds: rule.kinds, dependencyIds: rule.dependencyIds, requiresArrivalSlab: rule.id === STAIR_ARRIVAL_RULE }]
       : []);
 }
 
 /** Runs `@permitzip/bim-lint` on `model` with configurable clash types, severity, scope, tolerances and cap. */
-export function evaluateClashes(model: ModelState, options: RawClashReportOptions = {}, touchedIds: readonly string[] = [], slice?: ModelSlice): readonly Finding[] {
+export function evaluateClashes(model: ModelState, options: RawClashReportOptions = {}, touchedIds: readonly string[] = [], input?: ModelSlice | ModelState): readonly Finding[] {
   const scope: ClashScope = options.scope ?? "all";
   const ids =
     options.ids && options.ids.length > 0
@@ -176,7 +181,9 @@ export function evaluateClashes(model: ModelState, options: RawClashReportOption
     ...(options.skipRules ? { disabled_rules: [...options.skipRules] } : {}),
   });
   const rules = allowedRules(options.types);
-  const touched = scope === "touched" ? new Set(ids) : null;
+  const slice = input && "format" in input ? input : undefined;
+  const idSet = ids?.length ? new Set(ids) : null;
+  const touched = scope === "touched" ? idSet : null;
   const affected = new Map<string, Set<string>>();
   const partial = slice && !slice.complete && !slice.reads.all
     ? { holdsAll: (kind: string) => sliceHoldsAll(slice, kind) } : null;
@@ -209,10 +216,13 @@ export function evaluateClashes(model: ModelState, options: RawClashReportOption
   engine.build(model);
   const raw = engine.check({
     config,
+    ...(slice ? { readIssue: (el: BimElement) => arrivalReadIssue(slice, model, el) } : {}),
     ...(ids && ids.length > 0 ? { ids } : {}),
   });
 
   const minRank = options.minSeverity ? SEVERITY_RANK[options.minSeverity] : 2;
+  const previous = touched && input && (!rules || rules.has(STAIR_ARRIVAL_RULE))
+    ? previousArrivalReaders(model, input.elements, touched) : undefined;
   let wantedLevel: string | null = null;
   if (options.level) {
     const q = options.level.trim().toLowerCase();
@@ -224,8 +234,14 @@ export function evaluateClashes(model: ModelState, options: RawClashReportOption
   return raw.filter((f) => {
     if (rules && !rules.has(f.rule)) return false;
     if (SEVERITY_RANK[f.severity] > minRank) return false;
-    if (wantedLevel !== null && (f.at.level ?? "").toLowerCase() !== wantedLevel) return false;
-    if (touched && !f.elementIds.some(id => touched.has(id) || affected.get(f.rule)?.has(id))) return false;
+    if (wantedLevel !== null && !findingOnLevel(f, model, wantedLevel)) return false;
+    if (touched && !f.elementIds.some(id => touched.has(id) || affected.get(f.rule)?.has(id))) {
+      return f.rule === STAIR_ARRIVAL_RULE && !!previous && f.elementIds.some(id => previous.has(id));
+    }
+    // A changed slab reruns readers beyond the local search box. An explicit
+    // filter on an unrelated slab should not return these distant arrivals.
+    if (!touched && idSet && f.rule === STAIR_ARRIVAL_RULE
+        && !f.elementIds.some(id => idSet.has(id)) && !f.dependencyIds?.some(id => idSet.has(id))) return false;
     return true;
   });
 }
@@ -236,11 +252,11 @@ export function compactClashFinding(f: Finding): CompactClashFinding {
 }
 
 /** Formats clash findings into a summary, compact, or full report for scripts and `bim_run_script`. */
-export function evaluateClashReport(model: ModelState, options: RawClashReportOptions = {}, touchedIds: readonly string[] = [], slice?: ModelSlice): ClashReport {
+export function evaluateClashReport(model: ModelState, options: RawClashReportOptions = {}, touchedIds: readonly string[] = [], input?: ModelSlice | ModelState): ClashReport {
   const scope: ClashScope = options.scope ?? "all";
   const detail: ClashDetailLevel = options.detail ?? "compact";
   const maxFindings = Math.max(1, Math.min(100, Math.round(options.maxFindings ?? 20)));
-  const all = evaluateClashes(model, options, touchedIds, slice);
+  const all = evaluateClashes(model, options, touchedIds, input);
   const bySeverity = { error: 0, warning: 0, info: 0 };
   const byRule: Record<string, number> = {};
   for (const f of all) {
@@ -419,6 +435,16 @@ export const checks = {
    */
   orphanRuns(ctx: ScriptContext, options: OrphanRunsOptions = {}): OrphanRunsReport {
     return onWorking(ctx, "checks.orphanRuns", (model) => orphanRuns(model, options));
+  },
+  /** Check one upper stair connection, including unbound and unmeasurable cases that a finding count cannot distinguish. */
+  stairArrival(ctx: ScriptContext, stairId: string, spec: { readonly tolerance?: Measure } = {}): StairArrivalCheck {
+    return onWorking(ctx, "checks.stairArrival", model => {
+      const el = model.elements[stairId];
+      const stair = el && asStair(el);
+      const toleranceMm = readLintConfig(spec.tolerance ? { tolerance_in: inches(spec.tolerance, "Tolerance") } : {}).tolerance_in * 25.4;
+      if (!el || !stair) return { status: "unknown", stairId, toleranceMm, reason: "Read a native stair by id or include architecture.stair in reads.kinds." };
+      return checkStairArrival(model.elements, stair, toleranceMm, arrivalReadIssue(sliceOf(ctx), model, el));
+    });
   },
   /** Every matching finding (worst first): rule, elements, location and fix hint. Supports filtering by `types`, `minSeverity`, `scope`, tolerances, and `maxFindings`. */
   clashes(ctx: ScriptContext, spec: ClashCheckSpec = {}): readonly Finding[] {

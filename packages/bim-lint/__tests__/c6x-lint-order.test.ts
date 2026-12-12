@@ -80,7 +80,7 @@ const ADDED_ENVELOPE = [
 ];
 
 /** Named wall surface bindings (#416, #561) and wall end attachments (#715) run immediately after the envelope rules. */
-const ADDED_JUNCTIONS = ["wall-junction-target", "wall-junction-coverage", "wall-junction-base-target", "wall-junction-clearance", "wall-floor-junction-clearance", "wall-top-slab-clearance", "wall-end-junction"];
+const ADDED_JUNCTIONS = ["wall-junction-target", "wall-junction-coverage", "wall-junction-base-target", "wall-junction-clearance", "wall-floor-junction-clearance", "wall-top-slab-clearance", "wall-end-junction", "architecture.stair_arrival"];
 
 /** Plumbing DWV & venting rules added alongside WS-2/WS-3 (IPC 708, 901, 909, 910, 912, 913, 914, 916). */
 const ADDED_PLUMBING_DWV_VENTS = [
@@ -122,7 +122,7 @@ describe("c6x-lint-order", () => {
     expect(ids.slice(-(1 + ADDED_CIVIL.length))).toEqual(["struct.footing_unsupported", ...ADDED_CIVIL]);
   });
 
-  it("runs the wall junction rules together after the envelope group", () => {
+  it("runs the junction rules together after the envelope group", () => {
     const ids = activeLintRules().map(rule => rule.id);
     const start = ids.indexOf("envelope-missing-thermal-zone") + 1;
     expect(ids.slice(start, start + ADDED_JUNCTIONS.length)).toEqual(ADDED_JUNCTIONS);

@@ -60,6 +60,7 @@ import {
   activeClassRegistry,
   classSolidsOf,
   hasClassSolids,
+  MATERIAL_ID_KEY,
   materialOf,
   resolveElementFaceMaterials,
   resolveElementMaterial,
@@ -71,7 +72,7 @@ import {
 import { withModelPacks } from "@permitzip/bim-kernel/packs";
 import { kernelToScene, MM, planAngleToSceneYaw, type Vec3Tuple } from "./coords";
 import { buildProfileRunSolids } from "./cable-tray-geometry";
-import { prismsSolid, type PrismBlock } from "./prism-mesh";
+import { clipHalfPlane2d, prismsSolid, type PrismBlock } from "./prism-mesh";
 
 export type SolidShape = "box" | "cylinder" | "mesh";
 
@@ -476,7 +477,26 @@ export function elementSolids(el: BimElement, rules: ElevationRules = DEFAULT_EL
     if (raw.length === 0) return raw;
     const mat = resolveElementMaterial(model, el);
     if (!mat) return raw;
-    return raw.map((s) => (s.group === "glazing" || s.materialId ? s : { ...s, materialId: mat.id }));
+    // Distinguish an explicit instance-level `el.values["material.id"]` override
+    // from default/type materials: when the user explicitly overrides a part, run,
+    // roof, stair, railing, or other element's material on the instance, that
+    // override must take precedence over default feature/run/class materials
+    // (preserving glazing, insulation, and wall/slab per-face splits).
+    const directValues = (el as { readonly values?: Readonly<Record<string, unknown>> }).values;
+    const directRef = directValues?.[MATERIAL_ID_KEY] ?? directValues?.material_id;
+    const hasInstanceOverride =
+      el.kind !== "wall" &&
+      el.kind !== "slab" &&
+      typeof directRef === "string" &&
+      materialOf(directRef) !== null;
+    return raw.map((s) => {
+      if (s.group === "glazing" || s.group === "insulation") return s;
+      if (hasInstanceOverride) {
+        const { tint: _dropSystemTint, ...rest } = s;
+        return { ...rest, materialId: mat.id };
+      }
+      return s.materialId ? s : { ...s, materialId: mat.id };
+    });
   });
 }
 
@@ -693,6 +713,7 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
       const blocks = model ? hostSolidBlocks(model.elements, el, effectiveHeight, profile) : null;
       const faces = model ? resolveElementFaceMaterials(model, el) : null;
       const splitWallFaces = Boolean(faces?.exterior && faces?.interior && faces.exterior.id !== faces.interior.id);
+      const singleWallMatId = faces?.exterior?.id ?? faces?.interior?.id ?? faces?.primary?.id;
       if (blocks) {
         // A constant-depth elevation can be meshed in one pass. This keeps
         // hidden station faces from bleeding through around small bores.
@@ -752,9 +773,10 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
           const ny = ux * extSign;
           const extBlocks: PrismBlock[] = [];
           const intBlocks: PrismBlock[] = [];
+          const distance = (p: Vec2) => (p.x - el.start.x) * nx + (p.y - el.start.y) * ny;
           for (const blk of prismBlocks) {
-            const extPoly = clipHalfPlane2d(blk.outline, el.start.x, el.start.y, nx, ny);
-            const intPoly = clipHalfPlane2d(blk.outline, el.start.x, el.start.y, -nx, -ny);
+            const extPoly = clipHalfPlane2d(blk.outline, distance);
+            const intPoly = clipHalfPlane2d(blk.outline, (p) => -distance(p));
             if (extPoly.length >= 3 && polyArea2(extPoly) > 10) extBlocks.push({ ...blk, outline: extPoly });
             if (intPoly.length >= 3 && polyArea2(intPoly) > 10) intBlocks.push({ ...blk, outline: intPoly });
           }
@@ -766,7 +788,7 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
           if (out.length > 0) return out;
         }
         const solid = prismsSolid(el.id, el.version, "wall", prismBlocks);
-        return solid ? [solid] : [];
+        return solid ? [{ ...solid, ...(singleWallMatId ? { materialId: singleWallMatId } : {}) }] : [];
       }
       if (splitWallFaces && faces?.exterior && faces?.interior && model) {
         const extSign = wallExteriorSideSign(model, el, floor, rules);
@@ -808,6 +830,7 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
           center: kernelToScene((el.start.x + el.end.x) / 2, (el.start.y + el.end.y) / 2, floor + effectiveHeight / 2),
           size: [len * MM, effectiveHeight * MM, el.thickness * MM],
           yaw: planAngleToSceneYaw(dx, dy),
+          ...(singleWallMatId ? { materialId: singleWallMatId } : {}),
         },
       ];
     }
@@ -823,6 +846,7 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
       const splitSlabFaces = Boolean(faces?.top && faces?.bottom && faces.top.id !== faces.bottom.id && el.thickness > 10);
       const topLayerThick = Math.min(el.thickness * 0.4, 45);
       const slabMid = slabTop - topLayerThick;
+      const singleSlabMatId = faces?.top?.id ?? faces?.bottom?.id ?? faces?.primary?.id;
       const holes = el.placement?.kind === "area" && el.placement.holes ? el.placement.holes.filter((h) => h.length >= 3) : [];
       if (holes.length > 0) {
         if (splitSlabFaces && faces?.top && faces?.bottom) {
@@ -839,7 +863,7 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
           "slab",
           [{ outline: el.outline, holes, z0: slabBot, z1: slabTop }],
         );
-        return solid ? [solid] : [];
+        return solid ? [{ ...solid, ...(singleSlabMatId ? { materialId: singleSlabMatId } : {}) }] : [];
       }
       // Any outline but a plain rectangle is drawn as drawn (an L, a skewed corner), not as its bounding box.
       if (!isAxisRectangle(el.outline)) {
@@ -852,7 +876,7 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
           return out;
         }
         const solid = prismsSolid(el.id, el.version, "slab", [{ outline: el.outline, z0: slabBot, z1: slabTop }]);
-        return solid ? [solid] : [];
+        return solid ? [{ ...solid, ...(singleSlabMatId ? { materialId: singleSlabMatId } : {}) }] : [];
       }
       const minX = Math.min(...xs);
       const maxX = Math.max(...xs);
@@ -889,6 +913,7 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
           center: kernelToScene((minX + maxX) / 2, (minY + maxY) / 2, slabTop - el.thickness / 2),
           size: [(maxX - minX) * MM, el.thickness * MM, (maxY - minY) * MM],
           yaw: 0,
+          ...(singleSlabMatId ? { materialId: singleSlabMatId } : {}),
         },
       ];
     }
@@ -1067,23 +1092,6 @@ function overheadSlabUndersideMm(model: ModelState | undefined, rules: Elevation
     }
   }
   return underside;
-}
-
-/** Clip a 2D polygon to the half-plane `(p - origin) · normal >= 0` (Sutherland-Hodgman). */
-function clipHalfPlane2d(poly: readonly Vec2[], ox: number, oy: number, nx: number, ny: number): Vec2[] {
-  const out: Vec2[] = [];
-  for (let i = 0; i < poly.length; i++) {
-    const a = poly[i]!;
-    const b = poly[(i + 1) % poly.length]!;
-    const da = (a.x - ox) * nx + (a.y - oy) * ny;
-    const db = (b.x - ox) * nx + (b.y - oy) * ny;
-    if (da >= -1e-6) out.push(a);
-    if ((da >= 0) !== (db >= 0) && Math.abs(da - db) > 1e-9) {
-      const t = da / (da - db);
-      out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
-    }
-  }
-  return out;
 }
 
 /** Ray-casting 2D point-in-polygon check. */

@@ -235,6 +235,26 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(model.elements["slab-head-slab-level"]).toMatchObject({ elevationMm: 4000 });
   }, 120_000);
 
+  it("stair-arrival checks the gap across the exit and saves the restored opening", async () => {
+    const { model, report } = await run("stair-arrival");
+    const flush = { arrival: { status: "valid", arrivalMm: 3000 }, junctions: { total: 0 } };
+    expect(report).toMatchObject([
+      { label: "Flush arrival", value: flush },
+      { label: "Opening extended by 500 mm", value: {
+        arrival: { status: "invalid", gapMm: 500, uncoveredWidthMm: 1000 },
+        junctions: { total: 1, findings: [{
+          rule: "architecture.stair_arrival", elementIds: ["arrival-slab", "arrival-stair"],
+        }] },
+      } },
+      { label: "Opening restored", value: flush },
+    ]);
+    expect(model.elements["arrival-stair"]).toMatchObject({
+      start: { x: 0, y: 0 }, end: { x: 4760, y: 0 }, values: { "architecture.arrival_slab": "arrival-slab" },
+    });
+    const slab = model.elements["arrival-slab"];
+    expect(slab?.kind === "slab" && slab.placement?.kind === "area" && slab.placement.holes?.[0]?.[1]?.x).toBe(4760);
+  }, 120_000);
+
   it("wall-type-swap retypes a partition to the 8 in CMU and the saved wall is 194 mm thick", async () => {
     const { model, report } = await run("wall-type-swap");
     expect(report).toEqual([{ label: "Wall type swap", value: {

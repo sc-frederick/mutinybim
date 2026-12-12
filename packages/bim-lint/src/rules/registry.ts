@@ -24,6 +24,8 @@ export type RuleScope =
 export interface RuleContext {
   readonly model: ModelState;
   readonly config: LintConfig;
+  /** A scoped caller can flag dependencies it could not load for a subject. */
+  readonly readIssue?: (element: BimElement) => string | undefined;
   readonly linked: readonly LinkedModelIndex[];
   /** The model before the edit (edit-scope rules only). */
   readonly previous: ModelState | null;

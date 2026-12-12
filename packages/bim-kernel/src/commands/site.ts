@@ -28,6 +28,7 @@ import {
   type SiteLocation,
   type SitePoint,
   type SiteScatterGroup,
+  type SurfaceDecal,
   type SiteVisualContext,
 } from "../site";
 import { asElementId, type ModelState } from "../types";
@@ -225,6 +226,26 @@ export const siteCommandSchemas = [
         }),
       )
       .max(64)
+      .nullable()
+      .optional(),
+    /** Projected flat graphic decals (signage, artwork, striping, markings; `null` or `[]` to clear). */
+    decals: z
+      .array(
+        z.object({
+          id: z.string().min(1).max(120),
+          label: z.string().max(120).optional(),
+          imageUri: z.string().min(1).max(200_000),
+          positionMm: z.object({ x: z.number().finite(), y: z.number().finite(), z: z.number().finite() }),
+          normal: z.object({ x: z.number().finite(), y: z.number().finite(), z: z.number().finite() }),
+          widthMm: z.number().finite().gt(0).lte(200_000),
+          heightMm: z.number().finite().gt(0).lte(200_000),
+          rotationDeg: z.number().finite().optional(),
+          opacity: z.number().finite().gt(0).lte(1).optional(),
+          roughness: z.number().finite().min(0).max(1).optional(),
+          kind: z.enum(["signage", "artwork", "marking", "pavement", "custom"]).optional(),
+        }),
+      )
+      .max(256)
       .nullable()
       .optional(),
   }),
@@ -510,9 +531,10 @@ export function executeSiteCommand(model: ModelState, command: SiteCommand): Exe
         if (
           command.imageryDrape === undefined &&
           command.surroundingMassing === undefined &&
-          command.scatterGroups === undefined
+          command.scatterGroups === undefined &&
+          command.decals === undefined
         ) {
-          refuse("invalid_value", "Give an imagery drape, surrounding massing, or scatter groups to set (or null to clear)");
+          refuse("invalid_value", "Give an imagery drape, surrounding massing, scatter groups, or decals to set (or null to clear)");
         }
         const safeDrapeRe = /^(?:https:\/\/[^\s]+|\/(?!\/)[^\s]+|data:image\/(?:png|jpeg|jpg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+)$/;
         let nextDrape: SiteImageryDrape | undefined = before.visualContext?.imageryDrape;
@@ -572,10 +594,47 @@ export function executeSiteCommand(model: ModelState, command: SiteCommand): Exe
             };
           });
         }
+        let nextDecals: readonly SurfaceDecal[] | undefined = before.visualContext?.decals;
+        if (command.decals === null || (command.decals !== undefined && command.decals.length === 0)) {
+          nextDecals = undefined;
+        } else if (command.decals !== undefined) {
+          const safeDecalUriRe = /^(?:preset:[a-z0-9][a-z0-9._-]{0,63}|https:\/\/[^\s]+|\/[^\s]+|data:image\/(?:png|jpeg|jpg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+)$/;
+          const seen = new Set<string>();
+          nextDecals = command.decals.map((d) => {
+            if (seen.has(d.id)) refuse("invalid_value", `Duplicate surface decal id "${d.id}"`, [id]);
+            seen.add(d.id);
+            if (!safeDecalUriRe.test(d.imageUri)) {
+              refuse("invalid_value", "Surface decal imageUri must be preset:<slug>, https://, /-relative, or base64 image data URI", [id]);
+            }
+            const len = Math.hypot(d.normal.x, d.normal.y, d.normal.z);
+            if (!Number.isFinite(len) || len < 1e-6) {
+              refuse("invalid_value", `Surface decal "${d.id}" normal must be a non-zero vector`, [id]);
+            }
+            const inv = 1 / len;
+            return {
+              id: d.id,
+              ...(d.label !== undefined && d.label.trim() !== "" ? { label: d.label.trim() } : {}),
+              imageUri: d.imageUri,
+              positionMm: { x: round(d.positionMm.x), y: round(d.positionMm.y), z: round(d.positionMm.z) },
+              normal: {
+                x: Math.round(d.normal.x * inv * 10000) / 10000,
+                y: Math.round(d.normal.y * inv * 10000) / 10000,
+                z: Math.round(d.normal.z * inv * 10000) / 10000,
+              },
+              widthMm: round(d.widthMm),
+              heightMm: round(d.heightMm),
+              ...(d.rotationDeg !== undefined ? { rotationDeg: Math.round(d.rotationDeg * 100) / 100 } : {}),
+              ...(d.opacity !== undefined ? { opacity: Math.round(d.opacity * 1000) / 1000 } : {}),
+              ...(d.roughness !== undefined ? { roughness: Math.round(d.roughness * 1000) / 1000 } : {}),
+              ...(d.kind !== undefined ? { kind: d.kind } : {}),
+            };
+          });
+        }
         const mergedContext: SiteVisualContext = {
           ...(nextDrape !== undefined ? { imageryDrape: nextDrape } : {}),
           ...(nextMassing !== undefined ? { surroundingMassing: nextMassing } : {}),
           ...(nextScatter !== undefined ? { scatterGroups: nextScatter } : {}),
+          ...(nextDecals !== undefined ? { decals: nextDecals } : {}),
         };
         const { visualContext: _oldCtx, ...restBefore } = before;
         next = Object.keys(mergedContext).length > 0 ? { ...restBefore, visualContext: mergedContext } : restBefore;

@@ -1110,7 +1110,8 @@ function tagStyleExtrasFrom(was: TagStyleEntry | undefined, c: TagStyleExtrasInp
     ...(prefix ? { prefix } : {}),
     ...(suffix ? { suffix } : {}),
     ...(orientation && orientation !== "horizontal" ? { orientation } : {}),
-    ...(units && units !== "ft_in" ? { units } : {}),
+    // Units a person chose are kept, feet and inches too: a style that names none prints in the model's units.
+    ...(units ? { units } : {}),
     ...(leaderEnd && leaderEnd !== "dot" ? { leaderEnd } : {}),
     ...(appliesTo && appliesTo.length > 0 ? { appliesTo: [...appliesTo] } : {}),
     ...(arrow && arrow !== "none" ? { arrow } : {}),
