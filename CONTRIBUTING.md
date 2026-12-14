@@ -95,7 +95,7 @@ npm run lint        # TypeScript, React hooks, boundaries and licenses
 In product source, narrow optional values, parse unknown JSON before using it
 and avoid casts through `unknown`. ESLint tracks existing non-null assertions
 and these casts by file and rule in `eslint-suppressions.json`. When a fix
-removes one, run `npx eslint packages services/bim-authority/src apps --prune-suppressions`
+removes one, run `npx eslint packages services apps --prune-suppressions`
 and commit the smaller baseline. CI rejects new or increased allowances.
 
 Run one package's tests while you work, for example:

@@ -29,7 +29,7 @@
     "test": "jest",
     "typecheck": "node --max-old-space-size=6144 node_modules/typescript/bin/tsc -p packages/tsconfig.bim.json",
     "typecheck:authority": "cd services/bim-authority && tsc -p tsconfig.json",
-    "lint": "eslint packages services/bim-authority/src apps && node eslint/plugins/mutinybim-oss-boundary-licenses.mjs",
+    "lint": "eslint packages services apps && node eslint/plugins/mutinybim-oss-boundary-licenses.mjs",
     "example": "node packages/bim-mcp/bin/mutinybim-example.mjs",
     "mutinybim-script": "node packages/bim-script/bin/mutinybim-script.mjs",
     "mutiny": "node packages/bim-cli/bin/mutiny.mjs",

@@ -17,7 +17,7 @@ export default [
     languageOptions: { ecmaVersion: "latest", sourceType: "module", parserOptions: { ecmaFeatures: { jsx: true } } },
   },
   {
-    files: ["packages/*/src/**/*.{ts,tsx,mts,cts}", "services/bim-authority/src/**/*.{ts,tsx}", "apps/*/{client,src}/**/*.{ts,tsx}"],
+    files: ["packages/*/src/**/*.{ts,tsx,mts,cts}", "services/*/src/**/*.{ts,tsx,mts,cts}", "apps/*/{client,src}/**/*.{ts,tsx,mts,cts}"],
     ignores: ["**/{__tests__,__mocks__,fixtures}/**", "**/*.{test,spec,generated,d}.ts", "**/*.{test,spec,generated}.tsx"],
     plugins: { "@typescript-eslint": tseslint, "react-hooks": reactHooks },
     rules: {
