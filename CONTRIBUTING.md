@@ -88,9 +88,15 @@ store, run `docker compose up --build` instead (see the README).
 
 ```bash
 npm test            # unit tests (Jest)
-npm run typecheck   # TypeScript
-npm run lint        # ESLint, boundary and license rules
+npm run typecheck   # TypeScript for packages and apps
+npm run lint        # TypeScript, React hooks, boundaries and licenses
 ```
+
+In product source, narrow optional values, parse unknown JSON before using it
+and avoid casts through `unknown`. ESLint tracks existing non-null assertions
+and these casts by file and rule in `eslint-suppressions.json`. When a fix
+removes one, run `npx eslint packages services/bim-authority/src apps --prune-suppressions`
+and commit the smaller baseline. CI rejects new or increased allowances.
 
 Run one package's tests while you work, for example:
 

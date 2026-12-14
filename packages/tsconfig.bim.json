@@ -10,6 +10,7 @@
     "noUnusedParameters": true,
     "noUncheckedIndexedAccess": true,
     "noImplicitReturns": true,
+    "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true,
     "noEmit": true,
     "esModuleInterop": true,
@@ -107,5 +108,12 @@
       "@permitzip/bim-editor/*": ["./bim-editor/src/*"]
     }
   },
-  "include": ["bim-*/src/**/*.ts", "bim-*/src/**/*.tsx", "bim-*/__tests__/**/*.ts", "bim-*/__tests__/**/*.tsx", "bim-*/scripts/**/*.ts"]
+  "include": [
+    "bim-*/src/**/*.ts", "bim-*/src/**/*.tsx",
+    "bim-*/__tests__/**/*.ts", "bim-*/__tests__/**/*.tsx",
+    "bim-*/scripts/**/*.ts",
+    "../apps/*/src/**/*.ts", "../apps/*/src/**/*.tsx",
+    "../apps/*/client/**/*.ts", "../apps/*/client/**/*.tsx",
+    "../apps/*/__tests__/**/*.ts", "../apps/*/__tests__/**/*.tsx"
+  ]
 }
