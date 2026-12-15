@@ -1642,17 +1642,33 @@ function optInHint(): { readonly opt_in_add_ons?: string; readonly carried_add_o
   };
 }
 
+/**
+ * Experiment (#1091), off unless MUTINYBIM_REFERENCE_INDEX=lean: the first answer drops the per-example and
+ * per-recipe lists, so its size no longer grows with the catalog, and points at search instead. Search, example,
+ * topic and namespace lookups are unchanged.
+ */
+const leanIndex = () => process.env.MUTINYBIM_REFERENCE_INDEX === "lean";
+
+const catalogIndex = () => leanIndex()
+  ? {
+    start_here: 'bim_script_reference({search:"<a few words from the task>"}) lists matching example scripts, recipes, kit functions and commands; then {example:"<name>"} for a whole script to copy, or {topic:"<name>"}',
+    catalog: `${KIT_EXAMPLES.length} example scripts and ${allKitRecipes().length} worked recipes, found by search`,
+  }
+  : {
+    start_here: 'bim_script_reference({example:"<name>"})',
+    // Keep the lookup name and omit the title only when it repeats the name.
+    examples: KIT_EXAMPLES.map(({ name, title }) => (name.replaceAll("-", " ").toLowerCase() === title.toLowerCase() ? name : `${name}: ${title}`)),
+  };
+
 const referenceIndex = (keepsScripts: boolean, reads = scriptAddOnReads()) => ({
-  start_here: 'bim_script_reference({example:"<name>"})',
-  // Keep the lookup name and omit the title only when it repeats the name.
-  examples: KIT_EXAMPLES.map(({ name, title }) => (name.replaceAll("-", " ").toLowerCase() === title.toLowerCase() ? name : `${name}: ${title}`)),
+  ...catalogIndex(),
   workflow: "bim_check_output->bim_run_script->bim_apply_output",
   ...(keepsScripts ? { send_once: `script_id:{id}|{id,replace:[{old,new}]}; topic:"${SENDING_SCRIPTS.name}"` } : {}),
   read_more: "stage|namespace(+search)|search|topic|command|example",
   module: '@permitzip/bim-script: export default defineScript({kind,reads,parameters,run})',
   kit: kitIndexLines(),
   ...(reads.length ? { addon_reads: reads } : optInHint()),
-  tasks: Object.fromEntries(allKitRecipes().map((r) => [r.task, r.name])),
+  ...(leanIndex() ? {} : { tasks: Object.fromEntries(allKitRecipes().map((r) => [r.task, r.name])) }),
   rules: {
     levels: "Level IDs: ctx.model.levels()",
     parts: "Define: parts.part + ctx.parts.define; place: equipment.place",
