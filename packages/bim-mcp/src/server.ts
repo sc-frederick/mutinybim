@@ -4,6 +4,7 @@ import { BIM_TOOL_PACKS, CORE_PACK_ID, bimPack, bimPackOfTool } from "@permitzip
 import type { BimToolHost } from "./host";
 import { withBranchRouting, type BranchActions } from "./branches";
 import { registerBimNetworkReadTools, registerBimSummaryReadTools } from "./reads/tools";
+import { agentLevers, withoutLimits } from "./levers";
 import type { CoreSchemas } from "./schemas";
 import { HOST_STEP_TOOL_NAMES, LEGACY_TOOL_SCRIPT_EQUIVALENTS, isHostStepTool, withLegacyToolNudge } from "./scripts/coverage";
 import { registerBimScriptTools, type ScriptToolOptions } from "./scripts/tools";
@@ -125,6 +126,29 @@ const CORE_INSTRUCTIONS =
   "Workflow: write the script → bim_check_output → bim_run_script (a preview; nothing is saved) → show the person → bim_apply_output (or bim_save_part_type) with apply_with.args. " +
   "Nothing changes until the person approves; one result is one undo step. Pass base_revision = the revision you read; a stale preview is refused and you run it again. " +
   "Send a script's text once: when an answer carries script_id, name the script by it afterwards (script: { id }), and fix an error with script: { id, replace: [{ old, new }] } instead of sending it again.";
+
+/** The same instructions with the agent levers on (see levers.ts): no separate check step, and model_id named up front. */
+const LEVER_INSTRUCTIONS =
+  "MutinyBIM tool server: read and change a MutinyBIM building model by writing scripts with the open-source kit. " +
+  "Start with bim_script_reference (no arguments) and bim_model_summary({ model_id }); call both at once. " +
+  "Workflow: write the script → bim_run_script (it checks the script, then previews; nothing is saved; an error names its line) → show the person → bim_apply_output (or bim_save_part_type) with apply_with.args. bim_check_output only lints without running. " +
+  "Nothing changes until the person approves; one result is one undo step. Pass base_revision = the revision you read; a stale preview is refused and you run it again. " +
+  "Send a script's text once: when an answer carries script_id, name the script by it afterwards (script: { id }), and fix an error with script: { id, replace: [{ old, new }] } instead of sending it again.";
+
+/** With the levers on, tools/list leaves out validation limits; calls are still validated in full. */
+function listWithoutLimits(server: McpServer): McpServer {
+  if (!agentLevers()) return server;
+  // The SDK keeps one tools/list handler; wrap it in place (experiment only: this reaches into a private map).
+  type Listed = { readonly tools: readonly { readonly inputSchema?: unknown }[] };
+  const handlers = (server.server as unknown as { _requestHandlers: Map<string, (request: unknown, extra: unknown) => Promise<Listed>> })._requestHandlers;
+  const original = handlers.get("tools/list");
+  if (!original) return server;
+  handlers.set("tools/list", async (request, extra) => {
+    const answer = await original(request, extra);
+    return { ...answer, tools: answer.tools.map((tool) => ({ ...tool, inputSchema: withoutLimits(tool.inputSchema) })) };
+  });
+  return server;
+}
 
 /** Packs that would break the server: a core name, a name twice, an empty id. */
 export function packProblems(packs: readonly BimToolPack[]): string[] {
@@ -301,7 +325,7 @@ export function createBimToolServer(options: BimToolServerOptions): McpServer {
   const packLine = packs.length > 0 ? ` Legacy tool families stay off until enabled with ${PACK_CONTROL_TOOL}; prefer scripts (bim_script_reference) unless you need a host-step tool.` : "";
   const server = new McpServer(
     { name: options.name ?? "mutinybim", version: options.version ?? BIM_TOOL_SERVER_VERSION },
-    { instructions: `${CORE_INSTRUCTIONS}${packLine}${options.instructions ? ` ${options.instructions}` : ""}` },
+    { instructions: `${agentLevers() ? LEVER_INSTRUCTIONS : CORE_INSTRUCTIONS}${packLine}${options.instructions ? ` ${options.instructions}` : ""}` },
   );
   const target = options.aroundTool ? wrappingTools(server, options.aroundTool) : server;
   registerBimCoreTools(target, options.host, options);
@@ -312,7 +336,7 @@ export function createBimToolServer(options: BimToolServerOptions): McpServer {
     pack.register(recordingTools(packTarget, handles), options.host);
     for (const [name, handle] of handles) tools.set(name, { handle, family: toolFamily(name) ?? pack.id });
   }
-  if (options.families === "all") return server;
+  if (options.families === "all") return listWithoutLimits(server);
   const here = familiesHere(tools, packs);
   const on = new Set<string>();
   for (const name of options.families ?? []) {
@@ -322,5 +346,5 @@ export function createBimToolServer(options: BimToolServerOptions): McpServer {
   }
   for (const tool of tools.values()) if (!on.has(tool.family)) tool.handle.disable();
   if (tools.size > 0) registerPackControlTool(target, server, tools, here);
-  return server;
+  return listWithoutLimits(server);
 }

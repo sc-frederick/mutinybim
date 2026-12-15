@@ -95,6 +95,10 @@ export function createLocalHost(options: LocalHostOptions): LocalHost {
     caller: localCaller({ ...access, approvals }),
     withModel: models.withModel,
     withArea: models.withArea,
+    defaultModelId: () => {
+      const ids = options.server.models();
+      return ids.length === 1 ? ids[0] : undefined;
+    },
     edit: models.edit,
     runner: () => runnerHost,
     scope: (_extra, projectId) => ({ conversationId: runId, projectId }),

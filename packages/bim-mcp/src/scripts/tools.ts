@@ -1,4 +1,5 @@
 import { stringifyToolJson } from "../answers";
+import { agentLevers } from "../levers";
 import { createHash } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -1647,7 +1648,7 @@ function optInHint(): { readonly opt_in_add_ons?: string; readonly carried_add_o
  * per-recipe lists, so its size no longer grows with the catalog, and points at search instead. Search, example,
  * topic and namespace lookups are unchanged.
  */
-const leanIndex = () => process.env.MUTINYBIM_REFERENCE_INDEX === "lean";
+const leanIndex = () => process.env.MUTINYBIM_REFERENCE_INDEX === "lean" || agentLevers();
 
 const catalogIndex = () => leanIndex()
   ? {
@@ -1662,7 +1663,7 @@ const catalogIndex = () => leanIndex()
 
 const referenceIndex = (keepsScripts: boolean, reads = scriptAddOnReads()) => ({
   ...catalogIndex(),
-  workflow: "bim_check_output->bim_run_script->bim_apply_output",
+  workflow: agentLevers() ? "bim_run_script (checks, then previews)->bim_apply_output; bim_check_output lints only" : "bim_check_output->bim_run_script->bim_apply_output",
   ...(keepsScripts ? { send_once: `script_id:{id}|{id,replace:[{old,new}]}; topic:"${SENDING_SCRIPTS.name}"` } : {}),
   read_more: "stage|namespace(+search)|search|topic|command|example",
   module: '@permitzip/bim-script: export default defineScript({kind,reads,parameters,run})',

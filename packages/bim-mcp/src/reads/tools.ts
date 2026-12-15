@@ -7,6 +7,7 @@ import { explain, failure, text } from "../answers";
 import { READ_ONLY_TOOL } from "../annotations";
 import { validateBranchModelArgs, withBranchRouting } from "../branches";
 import type { ReadToolHost, RequirementsBinding } from "../host";
+import { agentLevers } from "../levers";
 import { BRANCH_ARG, PROJECT_SCHEMAS, area, type CoreSchemas } from "../schemas";
 import { notPlacedYet, questionsList, servedFromLinks, withDesignFacts } from "./design-reads";
 import { agentImpactOfRemoving, agentWhy } from "./graph";
@@ -159,13 +160,18 @@ export function registerBimSummaryReadTools(server: McpServer, rawHost: ReadTool
         "Counts by kind, areas, systems, serviceLinks, linked_models, issues, not-placed, decisions, questions, revision, and branches. Start here, then read one area.",
       inputSchema: {
         ...target,
+        // Agent levers experiment: model_id may be left out on a server that holds one model.
+        ...(agentLevers() ? { model_id: target.model_id.optional() } : {}),
         ...BRANCH_ARG,
         ...area,
         questions: z.string().trim().min(1).max(60).optional().describe('"all" or an audience (e.g. "architect") for open questions and draft email text (never sent).'),
       },
     },
-    async (args, extra) => {
+    async (rawArgs, extra) => {
       try {
+        const modelId = rawArgs.model_id ?? rawHost.defaultModelId?.();
+        if (!modelId) return failure("Pass model_id: this server holds more than one model.");
+        const args = { ...rawArgs, model_id: modelId };
         const targetArgs = validateBranchModelArgs(args);
         const ask = args.questions && args.questions.toLowerCase() !== "all" ? args.questions : null;
         return await host.withArea(extra, targetArgs, async (s) => {
