@@ -3,6 +3,7 @@ import { COMMAND_POINT, LOCKABLE_CATEGORIES, SERVICE_LINE_CODE_POINT, activeServ
 import { PACK_READ_POINT, activePackSet, isFirstPartyPackId } from "@permitzip/bim-kernel/packs";
 import { KIT_EXAMPLES, KIT_EXAMPLES_PATH } from "./examples";
 import { OPT_IN_EXAMPLE_SOURCES } from "./examples.generated";
+import { indexFunctions } from "./function-index";
 import { stepRefusal } from "./output";
 import { KIT_ENTRIES as BASE_KIT_ENTRIES, KIT_RECIPES, type KitEntry, type KitRecipe } from "./reference-entries";
 
@@ -207,6 +208,13 @@ export const KIT_ENTRIES: readonly KitEntry[] = [
   ...EXTRA_MECHANICAL_ENTRIES,
   ...EXTRA_THERMAL_ENTRIES,
 ];
+
+let functions: ReturnType<typeof indexFunctions> | undefined;
+
+/** Built-in function names and signatures, indexed lazily once per process. */
+export function kitFunctionIndex() {
+  return functions ??= indexFunctions(KIT_ENTRIES);
+}
 
 const MODULAR_HVAC_SCHEMATICS_AND_TOPOLOGY_RECIPE: KitRecipe = {
   name: "Modular HVAC/hydronic equipment, live schematics, EnergyPlus loops & cut-sheet checks",
@@ -1454,7 +1462,7 @@ export function referenceTopic(name: string): KitTopicResult | null {
       example: exactRecipe.example,
     };
   }
-  const exactEntry = KIT_ENTRIES.find((e) => e.name.toLowerCase() === key);
+  const exactEntry = kitFunctionIndex().find(key);
   if (exactEntry) {
     return {
       kind: "function",

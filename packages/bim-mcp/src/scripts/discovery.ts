@@ -1,16 +1,63 @@
-import { KIT_ENTRIES, KIT_EXAMPLES, allKitRecipes, kitDeclarations, referenceTopic, searchReference } from "@permitzip/bim-script";
+import { KIT_ENTRIES, KIT_EXAMPLES, allKitRecipes, kitDeclarations, kitFunctionIndex, referenceTopic, searchReference } from "@permitzip/bim-script";
+
+export const programmableDiscovery = () => process.env.MUTINYBIM_REFERENCE_INDEX === "programmable";
 
 export const discoveryGuide = {
-  discover: "Pass discover alone as a synchronous JS arrow function of kit. Return JSON, max 6000 characters. Filter and combine lookups in one call.",
-  kit: "kit.search(words) -> ranked hits (kind,name,summary); kit.topic(name) -> signature and sample; kit.example(name) -> complete source; kit.functions (name,summary,signature), kit.recipes, kit.examples are arrays; kit.declarations(term) -> TypeScript lines containing that literal, case insensitive.",
-  sample: 'kit => ({hits: kit.search("wall"), signatures: kit.functions.filter(f => f.name.includes("wall")).slice(0,3).map(f => f.signature)})',
+  discover: "Batch up to 16 lookups in one synchronous JS arrow. Return only needed fields. Lists and objects of lists over 6000 characters page by whole rows. Repeat the same deterministic query with offset set to next_offset.",
+  kit: "kit.list(prefix, offset=0) -> {names,next} up to 32 function names. kit.signature(name) -> text or null. kit.search(words) -> ranked hits. kit.topic(name) -> details. kit.example(name) -> source. kit.lines(term) -> string[] of matching declaration lines. kit.declarations(term) -> text.",
+  sample: 'kit => kit.list("building.wall").names.slice(0,4).map(n => [n, kit.signature(n)])',
   workflow: "Copy the closest example. Use bim_check_output, then bim_run_script, inspect preview, apply only with approval.",
   other: "Direct search, topic, example, namespace, command, stage and script_id lookups still work.",
 };
 
+const limit = 6000;
+
+function isList(value: unknown): value is unknown[] {
+  return Array.isArray(value);
+}
+
+// Page whole rows only. Parallel lists share a row offset, so a batched query
+// keeps its keys and each list can be reconstructed by concatenating its pages.
+function page(output: string, offset: number): string {
+  if (output.length <= limit && offset === 0) return output;
+  const narrow = "Discovery exceeds 6000 characters. Select fewer fields or slice long text before returning it.";
+  if (output.length > 256_000) throw new Error(narrow);
+  const value: unknown = JSON.parse(output).result;
+  if (!value || typeof value !== "object") throw new Error(offset ? "Offset requires a list." : narrow);
+  const columns: [string, unknown[]][] = [];
+  let total = 0;
+  const entries: [string, unknown][] = Object.entries(isList(value) ? { rows: value } : value);
+  for (const [key, rows] of entries) {
+    if (!isList(rows)) throw new Error(narrow);
+    columns.push([key, rows]);
+    total = Math.max(total, rows.length);
+  }
+  if (offset >= total) throw new Error("Offset is past the last row. Use next_offset from the previous page.");
+
+  function render(end: number): string {
+    const result = isList(value) ? value.slice(offset, end)
+      : Object.fromEntries(columns.map(([key, rows]) => [key, rows.slice(offset, end)]));
+    return JSON.stringify({ result, offset, total_rows: total, next_offset: end < total ? end : null });
+  }
+
+  // Reserve space for the longest continuation marker, then count encoded
+  // items and separators once. A late page never serializes earlier rows.
+  let end = offset;
+  let remaining = limit - render(offset).length - (Math.max(String(total).length, 4) - String(offset).length);
+  while (end < total) {
+    for (const [, rows] of columns) {
+      if (end < rows.length) remaining -= JSON.stringify(rows[end]).length + (end === offset ? 0 : 1);
+    }
+    if (remaining < 0) break;
+    end++;
+  }
+  if (end === offset) throw new Error(narrow);
+  return render(end);
+}
+
 // Fresh WASM runtime per call. Only primitive strings cross the boundary.
 // No model, file, saved script, network or module loader is provided to the guest.
-export async function discover(source: string): Promise<string> {
+export async function discover(source: string, offset = 0): Promise<string> {
   const { getQuickJS } = await import("quickjs-emscripten");
   const engine = await getQuickJS();
   const vm = engine.newContext();
@@ -19,27 +66,41 @@ export async function discover(source: string): Promise<string> {
     vm.runtime.setMaxStackSize(256 * 1024);
     const deadline = performance.now() + 250;
     vm.runtime.setInterruptHandler(() => performance.now() > deadline);
-    const refuse = (message: string) => ({ error: vm.newError(message) });
+    let refusal: string | undefined;
+    const refuse = (message: string) => {
+      refusal = message;
+      return { error: vm.newError(message) };
+    };
     let remaining = 16;
     let declarations: string[] | undefined;
-    const read = vm.newFunction("read", (op, arg) => {
+    let readText = false;
+    const read = vm.newFunction("read", (op, arg, offsetArg) => {
       if (--remaining < 0 || !op || !arg || vm.typeof(op) !== "string" || vm.typeof(arg) !== "string") {
         return refuse("Expected string arguments and at most 16 reads");
       }
       const name = vm.getString(arg);
       if (name.length > 200) return refuse("Lookup too long");
-      switch (vm.getString(op)) {
+      const operation = vm.getString(op);
+      switch (operation) {
+        case "list": {
+          const start = offsetArg && vm.typeof(offsetArg) === "number" ? vm.getNumber(offsetArg) : NaN;
+          if (!Number.isSafeInteger(start) || start < 0) return refuse("Expected a nonnegative integer list offset");
+          return vm.newString(JSON.stringify(kitFunctionIndex().list(name, start)));
+        }
+        case "signature": return vm.newString(JSON.stringify(kitFunctionIndex().find(name)?.signature ?? null));
         case "search": return vm.newString(JSON.stringify(searchReference(name).map(hit => ({
           kind: hit.kind, name: hit.name, summary: "summary" in hit ? hit.summary : hit.kind === "read" ? hit.label : hit.title,
         }))));
         case "topic": return vm.newString(JSON.stringify(referenceTopic(name) ?? null));
         case "example": return vm.newString(JSON.stringify(KIT_EXAMPLES.find(e => e.name === name)?.source ?? null));
-        case "declarations": {
+        case "text":
+        case "lines": {
+          readText ||= operation === "text";
           const term = name.trim().toLowerCase();
           if (!term) return refuse("Supply a declaration name or keyword");
           declarations ??= kitDeclarations().split("\n");
           const matches = declarations.filter(line => line.toLowerCase().includes(term));
-          return vm.newString(JSON.stringify(matches.join("\n")));
+          return vm.newString(JSON.stringify(matches));
         }
         case "functions": return vm.newString(JSON.stringify(KIT_ENTRIES.map(({ name, summary, signature }) => ({ name, summary, signature }))));
         case "recipes": return vm.newString(JSON.stringify(allKitRecipes()));
@@ -51,10 +112,12 @@ export async function discover(source: string): Promise<string> {
     vm.newString(source).consume(handle => vm.setProp(vm.global, "query", handle));
     const result = vm.evalCode(`
       (() => {
-        const get = (op, arg = "") => JSON.parse(read(op, arg));
+        const get = (op, arg = "", start = 0) => JSON.parse(read(op, arg, start));
         const kit = {
+          list: (prefix, start = 0) => get("list", prefix, start), signature: n => get("signature", n),
           search: q => get("search", q), topic: n => get("topic", n),
-          example: n => get("example", n), declarations: term => get("declarations", term)
+          example: n => get("example", n), lines: term => get("lines", term),
+          declarations: term => get("text", term).join("\\n")
         };
         for (const key of ["functions", "recipes", "examples"]) {
           let rows;
@@ -68,12 +131,14 @@ export async function discover(source: string): Promise<string> {
     `, "discover.js", { type: "global" });
     if (result.error) {
       result.error.dispose();
-      throw new Error("Discovery failed. Use a synchronous kit => expression within 16 lookups and 250 ms.");
+      if (refusal) throw new Error(refusal);
+      if (performance.now() > deadline) throw new Error("Discovery exceeded 250 ms. Narrow the search before processing results.");
+      if (readText) throw new Error("Query failed. kit.declarations(term) returns text. Use kit.lines(term).filter(...) for rows.");
+      throw new Error("Check the JS expression. Pass a synchronous arrow such as kit => kit.search('wall').map(h => h.name).");
     }
     const output = result.value.consume(handle => vm.getString(handle));
     if (!output || output === "{}") throw new Error("Return a synchronous JSON value from kit => ...");
-    if (output.length > 6000) throw new Error("Discovery exceeds 6000 characters. Select fewer fields or slice the result.");
-    return output;
+    return page(output, offset);
   } finally {
     vm.dispose();
   }

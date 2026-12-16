@@ -27,19 +27,66 @@ describe("programmable discovery experiment", () => {
   }
 
   it("offers a fixed guide and composes ranked search, signatures and example source", async () => {
+    expect(client.getInstructions()).toContain("batch relevant signatures");
     const guide = await reference({});
     expect(guide).toHaveProperty("discover");
     expect(JSON.stringify(guide).length).toBeLessThan(1200);
     expect(guide).not.toHaveProperty("examples");
     expect(await reference({ discover: String(guide.sample) })).toMatchObject({
-      result: { hits: expect.arrayContaining([expect.objectContaining({ kind: "recipe" })]) },
+      result: expect.arrayContaining([["building.wall", expect.any(String)]]),
     });
     expect(await reference({ discover: `kit => {
       const f = kit.functions.find(f => f.name === "ctx.edit");
       return [kit.topic(f.name).signature === f.signature, kit.example(kit.examples[0].name).length > 0, kit.recipes.length > 0];
     }` })).toEqual({ result: [true, true, true] });
     expect(await reference({ discover: 'kit => kit.declarations("routespec").includes("interface RouteSpec")' })).toEqual({ result: true });
+    expect(await reference({ discover: 'k => k.search("wall").map(h => h.kind)' }))
+      .toEqual({ result: expect.arrayContaining(["recipe"]) });
+    expect(await reference({ discover: 'k => [k.signature("ctx.edit") === k.topic("ctx.edit").signature, k.signature("unknown"), k.list("routes.").names.includes("routes.along")]' }))
+      .toEqual({ result: [true, null, true] });
+    expect(await reference({ discover: 'k => k.list("ctx.", -1)' })).toHaveProperty("refused");
     expect(await reference({ topic: "ctx.edit" })).toHaveProperty("signature");
+  });
+
+  it("keeps declaration text compatible and suggests a line lookup for array operations", async () => {
+    expect(await reference({ discover: 'k => k.declarations("cap").filter(Boolean)' }))
+      .toEqual({ refused: expect.stringContaining("kit.lines") });
+    expect(await reference({ discover: `k => {
+      const lines = k.lines("cap").filter(Boolean);
+      return [lines.length > 0, lines.join("\\n") === k.declarations("CAP")];
+    }` })).toEqual({ result: [true, true] });
+    expect(await reference({ discover: 'k => k.lines("  ")' })).toEqual({ refused: expect.stringContaining("keyword") });
+  });
+
+  it("pages complete examples without splitting source or retaining a cursor", async () => {
+    const names = ["small-office", "wall-end-attachments", "wall-junctions"];
+    const discover = `kit => ${JSON.stringify(names)}.map(n => kit.example(n))`;
+    const rows: unknown[] = [];
+    for (let i = 0; i < names.length; i++) {
+      const page = await reference({ discover, offset: rows.length });
+      expect(page).toMatchObject({ offset: rows.length, total_rows: names.length });
+      expect(JSON.stringify(page).length).toBeLessThanOrEqual(6000);
+      expect(Array.isArray(page.result)).toBe(true);
+      rows.push(...page.result as unknown[]);
+      if (page.next_offset === null) break;
+      expect(page.next_offset).toBe(rows.length);
+    }
+    expect(rows).toHaveLength(names.length);
+    for (const [i, name] of names.entries()) {
+      expect(await reference({ discover: `k => k.example("${name}")` })).toEqual({ result: rows[i] });
+    }
+    expect(await reference({ discover, offset: names.length })).toHaveProperty("refused");
+    expect(await reference({ offset: 1 })).toHaveProperty("refused");
+  });
+
+  it("pages uneven named lists together and preserves row order", async () => {
+    const discover = 'k => ({a: Array.from({length: 3}, (_, i) => i + "x".repeat(3000)), b: ["one", "two"]})';
+    for (let offset = 0; offset < 3; offset++) {
+      expect(await reference({ discover, offset })).toEqual({
+        result: { a: [offset + "x".repeat(3000)], b: ["one", "two"].slice(offset, offset + 1) },
+        offset, next_offset: offset === 2 ? null : offset + 1, total_rows: 3,
+      });
+    }
   });
 
   it("rejects mixed selectors, oversized responses and runaway queries, then serves a fresh runtime", async () => {

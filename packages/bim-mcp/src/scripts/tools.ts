@@ -1,5 +1,5 @@
 import { stringifyToolJson } from "../answers";
-import { discover, discoveryGuide } from "./discovery";
+import { discover, discoveryGuide, programmableDiscovery } from "./discovery";
 import { agentLevers } from "../levers";
 import { createHash } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -2091,17 +2091,20 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
   const helpers = withBranchRouting(rawHelpers);
   const landedPreviews = createLandedPreviewLedger();
   const target = { project_id: (options.schemas ?? PROJECT_SCHEMAS).scripts.project_id, model_id: MODEL_ID };
-  const programmable = process.env.MUTINYBIM_REFERENCE_INDEX === "programmable";
+  const programmable = programmableDiscovery();
   server.registerTool(
     "bim_script_reference",
     {
       title: "Script kit reference",
       annotations: READ_ONLY_TOOL,
       description: programmable
-        ? "Batch lookups with discover, a synchronous JS arrow returning JSON up to 6000 chars. Example: kit => kit.search('wall').map(h => h.name). Use kit.topic(name), kit.example(name), kit.functions, kit.recipes, kit.examples, kit.declarations('RouteSpec') for matching TypeScript lines. No args for help. Direct lookups still work."
+        ? "discover takes a synchronous JS arrow. kit => kit.list('routes.').names.slice(0,5).map(n => [n,kit.signature(n)]). kit.list(prefix,offset=0) returns {names,next}. Also kit.search(words), kit.topic(name), kit.example(name), kit.lines(term) for TypeScript string[] or kit.declarations(term) for text. Repeat with offset=next_offset for more rows. No args for help. Direct lookups still work."
         : "Read once before writing a script. No args: index. stage: recipes. namespace(+search)/search/topic/example/command: lookup. library: saved scripts. script_id: inspect.",
       inputSchema: {
-        ...(programmable ? { discover: z.string().trim().min(1).max(3000).optional() } : {}),
+        ...(programmable ? {
+          discover: z.string().trim().min(1).max(3000).optional(),
+          offset: z.number().int().nonnegative().optional(),
+        } : {}),
         example: z.string().min(1).max(80).optional(),
         namespace: z.string().min(1).max(60).optional(),
         search: z.string().min(1).max(200).optional(),
@@ -2120,10 +2123,12 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
     },
     async (args, extra) => {
       try {
-        if (programmable && args.discover !== undefined) {
-          if (Object.keys(args).length !== 1) return failure("Pass discover by itself.");
+        if (programmable && (args.discover !== undefined || args.offset !== undefined)) {
+          if (!args.discover || Object.keys(args).some(key => key !== "discover" && key !== "offset")) {
+            return failure("Pass discover with only an optional offset.");
+          }
           try {
-            return { content: [{ type: "text" as const, text: await discover(args.discover) }] };
+            return { content: [{ type: "text" as const, text: await discover(args.discover, args.offset) }] };
           } catch (error) {
             return failure(error instanceof Error ? error.message : "Discovery failed");
           }
