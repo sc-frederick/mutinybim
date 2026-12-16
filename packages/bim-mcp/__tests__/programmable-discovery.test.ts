@@ -33,6 +33,8 @@ describe("programmable discovery experiment", () => {
     expect(client.getInstructions()).toContain("batch relevant signatures");
     const guide = await reference({});
     expect(guide).toHaveProperty("discover");
+    expect(guide.module).toBe('import { defineScript } from "@permitzip/bim-script";\nexport default defineScript({kind,reads,parameters,run})');
+    expect(guide.kit).toContain("kit.examples");
     expect(JSON.stringify(guide).length).toBeLessThan(1200);
     expect(guide).not.toHaveProperty("examples");
     expect(await reference({ discover: String(guide.sample) })).toMatchObject({
@@ -49,6 +51,16 @@ describe("programmable discovery experiment", () => {
       .toEqual({ result: [true, null, true] });
     expect(await reference({ discover: 'k => k.list("ctx.", -1)' })).toHaveProperty("refused");
     expect(await reference({ topic: "ctx.edit" })).toHaveProperty("signature");
+  });
+
+  it("suggests functions for unmatched bare words only on the first page", async () => {
+    expect(await reference({ discover: `k => [
+      k.list("room"), k.list("building").names.every(n => n.startsWith("building.")),
+      k.list("building", 9999), k.list("room."), k.example("building.room")
+    ]` })).toEqual({ result: [
+      { names: expect.arrayContaining(["building.room"]), next: null }, true,
+      { names: [], next: null }, { names: [], next: null }, null,
+    ] });
   });
 
   it("scopes search, topics and declarations to the requested add-on for one call", async () => {

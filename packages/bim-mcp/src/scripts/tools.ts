@@ -1,5 +1,5 @@
 import { stringifyToolJson } from "../answers";
-import { discover, discoveryGuide, grepDeclarations, programmableDiscovery } from "./discovery";
+import { discover, discoveryGuide, grepDeclarations, programmableDiscovery, scriptExport, scriptReads } from "./discovery";
 import { agentLevers } from "../levers";
 import { createHash } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -1672,14 +1672,14 @@ const referenceIndex = (keepsScripts: boolean, reads = scriptAddOnReads()) => ({
   workflow: agentLevers() ? "bim_run_script (checks, then previews)->bim_apply_output; bim_check_output lints only" : "bim_check_output->bim_run_script->bim_apply_output",
   ...(keepsScripts ? { send_once: `script_id:{id}|{id,replace:[{old,new}]}; topic:"${SENDING_SCRIPTS.name}"` } : {}),
   read_more: "stage|namespace(+search)|search|topic|command|example",
-  module: '@permitzip/bim-script: export default defineScript({kind,reads,parameters,run})',
+  module: `@permitzip/bim-script: ${scriptExport}`,
   kit: kitIndexLines(),
   ...(reads.length ? { addon_reads: reads } : optInHint()),
   ...(leanIndex() ? {} : { tasks: Object.fromEntries(allKitRecipes().map((r) => [r.task, r.name])) }),
   rules: {
     levels: "Level IDs: ctx.model.levels()",
     parts: "Define: parts.part + ctx.parts.define; place: equipment.place",
-    reads: "reads: walls for spaces; segments/fittings/systems for routes",
+    reads: scriptReads,
     provenance: "strictProvenance; blocking_decisions: ctx.decisions.supersede",
     native_first: "documents.diagram/schedule/formSchedule/placeLegend, cost.takeoff, not hand-drawn schematics/tables",
     see_values: "ctx.report:50/16KB; await",

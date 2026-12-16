@@ -4,12 +4,17 @@ import { MAX_GREP_CONTEXT } from "./source-inspect";
 
 export const programmableDiscovery = () => process.env.MUTINYBIM_REFERENCE_INDEX === "programmable";
 
+export const scriptExport = "export default defineScript({kind,reads,parameters,run})";
+export const scriptReads = "reads: walls for spaces; segments/fittings/systems for routes";
+
 export const discoveryGuide = {
-  discover: "Batch up to 16 lookups in one synchronous JS arrow. Pass target_add_ons:[id] for opt-in reads and commands. Return only needed fields. Lists page by row over 6000 characters. Mixed batches page as {key,value} rows or {key,json_part} fragments. Repeat the same deterministic query and target_add_ons with offset=next_offset.",
-  kit: "kit.list(prefix, offset=0) -> {names,next} up to 32 function names. kit.signature(name) -> text or null. kit.search(words) -> ranked hits. kit.topic(name) -> details. kit.example(name) -> source. kit.lines(term) -> string[] of matching declaration lines. kit.declarations(term) -> text.",
+  module: `import { defineScript } from "@permitzip/bim-script";\n${scriptExport}`,
+  reads: scriptReads,
+  discover: "Up to 16 lookups per synchronous JS arrow. For opt-in reads and commands pass target_add_ons:[id]. Lists page at 6000 chars. Mixed batches use {key,value} or {key,json_part} rows. Repeat the same query and target_add_ons with offset=next_offset.",
+  kit: "kit.list(prefix, offset=0) -> {names,next}, up to 32 functions (unmatched bare words use search). kit.signature(name) -> text or null. kit.search(words) -> ranked hits. kit.topic(name) -> details. kit.example(name) -> source or null; use names from kit.examples. kit.lines(term) -> string[]. kit.declarations(term) -> text.",
   sample: 'kit => kit.list("building.wall").names.slice(0,4).map(n => [n, kit.signature(n)])',
   workflow: "Copy the closest example. Use bim_check_output, then bim_run_script, inspect preview, apply only with approval.",
-  other: "Direct search, topic, example, namespace, command, stage and script_id lookups still work. grep searches kit declarations literally (context capped at 5).",
+  other: "Direct search, topic, example, namespace, command, stage and script_id still work. grep searches declarations literally (context up to 5).",
 };
 
 const limit = 6000;
@@ -151,7 +156,12 @@ export async function discover(source: string, referenceTopic: (name: string) =>
         case "list": {
           const start = offsetArg && vm.typeof(offsetArg) === "number" ? vm.getNumber(offsetArg) : NaN;
           if (!Number.isSafeInteger(start) || start < 0) return refuse("Expected a nonnegative integer list offset");
-          return vm.newString(JSON.stringify(kitFunctionIndex().list(name, start)));
+          const listed = kitFunctionIndex().list(name, start);
+          if (start === 0 && !listed.names.length && !name.includes(".")) {
+            const names = searchReference(name, 32).filter(hit => hit.kind === "function").map(hit => hit.name);
+            return vm.newString(JSON.stringify({ names, next: null }));
+          }
+          return vm.newString(JSON.stringify(listed));
         }
         case "signature": return vm.newString(JSON.stringify(kitFunctionIndex().find(name)?.signature ?? null));
         case "search": return vm.newString(JSON.stringify(searchReference(name).map(hit => ({
