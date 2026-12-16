@@ -1,54 +1,58 @@
 import { indexSubstrings } from "./substring-index";
 
 /**
- * The reference search's scoring, and an index that gives the same scores
- * without reading every document on every query.
- *
- * A document is a list of weighted text fields. Against a query's words and
- * its whole phrase, a field adds its weight for each query word among its
- * own words, and twice its weight when it holds the phrase (longer than 3
- * characters) as a substring. A document that matches more than one
- * distinct query word gets 4 more for each extra word.
- *
- * `scoreFields` reads one document directly; `buildSearchIndex` reads a
- * fixed list once and answers with only the documents that score.
+ * A whole name wins over a short name, then word and phrase matches.
+ * Each distinct query word earns the sum of its matching field weights
+ * plus one inverse-document-frequency contribution across the active
+ * catalog. A literal phrase longer than three characters earns twice each
+ * matching field's weight. Both paths score postings in query order.
  */
 
-/** One searchable text and what a match in it is worth. */
+/** The first field names the entry. */
 export interface SearchField {
   readonly text: string;
   readonly weight: number;
 }
 
-/** Splits a field or a query into its search words. */
-export type Tokenize = (text: string) => readonly string[];
+type Tokenize = (text: string) => readonly string[];
 
-/** A phrase this long or shorter is too short to count as a substring match. */
-const PHRASE_MIN_EXCLUSIVE = 3;
-const EXTRA_WORD_BONUS = 4;
+/** An exact full name outranks every text score; an exact name without its namespace comes next. */
+export const EXACT_NAME = Infinity;
+export const EXACT_SHORT_NAME = Number.MAX_VALUE;
 
-/** One document's score, read directly from its fields. */
-export function scoreFields(query: readonly string[], phrase: string, fields: readonly SearchField[], tokenize: Tokenize): number {
-  let total = 0;
-  const matched = new Set<string>();
-  for (const f of fields) {
-    const have = new Set(tokenize(f.text));
-    for (const q of query) {
-      if (have.has(q)) {
-        total += f.weight;
-        matched.add(q);
-      }
-    }
-    if (phrase.length > PHRASE_MIN_EXCLUSIVE && f.text.toLowerCase().includes(phrase)) total += f.weight * 2;
-  }
-  if (matched.size > 1) total += (matched.size - 1) * EXTRA_WORD_BONUS;
-  return total;
+/** Ignore separators between words but preserve the distinction between in and in_. */
+export function nameKey(name: string): string {
+  return name.toLowerCase().replace(/[.\s_-]+(?=\w)/g, "");
 }
 
-/** A fixed list of documents, scored by position. */
+/** Each dotted namespace may be omitted, as in ctx.decisions.query or decisions.query. */
+export function nameKeys(name: string): string[] {
+  const keys = [nameKey(name)];
+  for (let dot = name.indexOf("."); dot >= 0; dot = name.indexOf(".", dot + 1)) {
+    keys.push(nameKey(name.slice(dot + 1)));
+  }
+  return keys;
+}
+
+/** Pool posting lengths without copying the shared catalog into each pack. */
+export function searchQuery(words: readonly string[], phrase: string, indexes: readonly SearchIndex[]) {
+  const size = indexes.reduce((n, index) => n + index.size, 0);
+  const terms = new Map<string, number>();
+  for (const word of words) {
+    const count = indexes.reduce((n, index) => n + index.frequency(word), 0);
+    terms.set(word, Math.log((size + 1) / (count + 1)));
+  }
+  // Name keys bypass stemming, stop words and the minimum phrase length.
+  if (phrase) terms.set("=" + nameKey(phrase), 0);
+  return { terms, phrase };
+}
+
+type Query = ReturnType<typeof searchQuery>;
+
 export interface SearchIndex {
-  /** Every document that scores above zero, by position, with the same score `scoreFields` gives. A new map the caller owns. */
-  score(query: readonly string[], phrase: string): Map<number, number>;
+  readonly size: number;
+  frequency(word: string): number;
+  score(query: Query): Map<number, number>;
 }
 
 interface Posting {
@@ -56,42 +60,56 @@ interface Posting {
   readonly weight: number;
 }
 
-/** Sum field weights once per document and word. Phrase bonuses remain per field. */
+function weightsOf(fields: readonly SearchField[], tokenize: Tokenize) {
+  const weights = new Map<string, number>();
+  for (const { text, weight } of fields) {
+    for (const word of new Set(tokenize(text))) weights.set(word, (weights.get(word) ?? 0) + weight);
+  }
+  const name = fields[0]?.text ?? "";
+  // Reserve two ranks above every possible text score, independent of query length.
+  if (name) nameKeys(name).forEach((key, i) => weights.set("=" + key, i === 0 ? EXACT_NAME : EXACT_SHORT_NAME));
+  return weights;
+}
+
+function score({ terms, phrase }: Query, lookup: (word: string) => readonly Posting[], matches: (phrase: string) => readonly Posting[]) {
+  const totals = new Map<number, number>();
+  for (const [word, idf] of terms) {
+    for (const { doc, weight } of lookup(word)) totals.set(doc, (totals.get(doc) ?? 0) + weight + idf);
+  }
+  if (phrase.length > 3) {
+    for (const { doc, weight } of matches(phrase)) totals.set(doc, (totals.get(doc) ?? 0) + weight * 2);
+  }
+  return totals;
+}
+
+/** A single document needs no trigram index. */
+export function scoreFields(query: Query, fields: readonly SearchField[], tokenize: Tokenize): number {
+  const weights = weightsOf(fields, tokenize);
+  const lookup = (word: string) => {
+    const weight = weights.get(word);
+    return weight ? [{ doc: 0, weight }] : [];
+  };
+  const matches = (phrase: string) => fields
+    .filter(f => f.text.toLowerCase().includes(phrase))
+    .map(f => ({ doc: 0, weight: f.weight }));
+  return score(query, lookup, matches).get(0) ?? 0;
+}
+
 export function buildSearchIndex(docs: readonly (readonly SearchField[])[], tokenize: Tokenize): SearchIndex {
   const postings = new Map<string, Posting[]>();
   const phrases: (Posting & { readonly text: string })[] = [];
   docs.forEach((fields, doc) => {
-    const weights = new Map<string, number>();
-    for (const { text, weight } of fields) {
-      for (const word of new Set(tokenize(text))) weights.set(word, (weights.get(word) ?? 0) + weight);
-      if (text) phrases.push({ doc, text, weight });
-    }
-    for (const [word, weight] of weights) {
+    for (const [word, weight] of weightsOf(fields, tokenize)) {
       const list = postings.get(word);
       if (list) list.push({ doc, weight });
       else postings.set(word, [{ doc, weight }]);
     }
+    for (const { text, weight } of fields) if (text) phrases.push({ doc, text, weight });
   });
   const matchingFields = indexSubstrings(phrases, field => field.text);
-
   return {
-    score(query, phrase) {
-      const totals = new Map<number, number>();
-      const counted = new Set<string>();
-      for (const word of query) {
-        for (const { doc, weight } of postings.get(word) ?? []) {
-          const previous = totals.get(doc);
-          const bonus = previous !== undefined && !counted.has(word) ? EXTRA_WORD_BONUS : 0;
-          totals.set(doc, (previous ?? 0) + weight + bonus);
-        }
-        counted.add(word);
-      }
-      if (phrase.length > PHRASE_MIN_EXCLUSIVE) {
-        for (const { doc, weight } of matchingFields(phrase)) {
-          totals.set(doc, (totals.get(doc) ?? 0) + weight * 2);
-        }
-      }
-      return totals;
-    },
+    size: docs.length,
+    frequency: word => postings.get(word)?.length ?? 0,
+    score: query => score(query, word => postings.get(word) ?? [], matchingFields),
   };
 }

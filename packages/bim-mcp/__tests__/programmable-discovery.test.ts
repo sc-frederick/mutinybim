@@ -48,6 +48,12 @@ describe("programmable discovery experiment", () => {
     expect(await reference({ topic: "ctx.edit" })).toHaveProperty("signature");
   });
 
+  it("keeps exact names ahead of the sending scripts hint on both paths", async () => {
+    const search = "TextReplaceOp";
+    expect(await reference({ search })).toHaveProperty("hits.0.name", search);
+    expect(await reference({ discover: 'kit => kit.search("TextReplaceOp")[0].name' })).toEqual({ result: search });
+  });
+
   it("keeps declaration text compatible and suggests a line lookup for array operations", async () => {
     expect(await reference({ discover: 'k => k.declarations("cap").filter(Boolean)' }))
       .toEqual({ refused: expect.stringContaining("kit.lines") });

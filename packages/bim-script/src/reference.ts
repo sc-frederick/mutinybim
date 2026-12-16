@@ -6,7 +6,7 @@ import { KIT_EXAMPLES, KIT_EXAMPLES_PATH } from "./examples";
 import { OPT_IN_EXAMPLE_SOURCES } from "./examples.generated";
 import { indexNames } from "./function-index";
 import { stepRefusal } from "./output";
-import { buildSearchIndex, scoreFields, type SearchField } from "./search-index";
+import { buildSearchIndex, EXACT_NAME, EXACT_SHORT_NAME, nameKey, nameKeys, scoreFields, searchQuery, type SearchField } from "./search-index";
 import { KIT_ENTRIES as BASE_KIT_ENTRIES, KIT_RECIPES, type KitEntry, type KitRecipe } from "./reference-entries";
 
 /**
@@ -488,6 +488,7 @@ function brief(j: unknown, depth = 0): string {
 
 /** `options`: the option or field names the search words matched (`capEnd` for "cap"), when it was those that matched. */
 export type ReferenceHit =
+  | { readonly kind: "type"; readonly name: string; readonly summary: string }
   | ScriptReadEntry
   | { readonly kind: "function"; readonly name: string; readonly summary: string; readonly signature: string; readonly example: string; readonly options?: readonly string[] }
   | { readonly kind: "recipe"; readonly name: string; readonly task: string; readonly summary: string; readonly steps: readonly string[]; readonly uses: readonly string[]; readonly example: string }
@@ -512,6 +513,11 @@ function words(text: string): string[] {
 /** Normalize a search phrase by stripping trailing wildcards/punctuation (e.g. `"plumbing."`, `"plumbing.*"`, `"sizeSystem()"`). */
 function normalizeSearchPhrase(query: string): string {
   return query.toLowerCase().trim().replace(/[()]+$/g, "").replace(/[.*?!,:;]+$/g, "").trim();
+}
+
+/** Hosts can offer related topics without displacing an exact catalog match. */
+export function matchesReferenceName(query: string, name: string): boolean {
+  return nameKeys(name).includes(nameKey(normalizeSearchPhrase(query)));
 }
 
 /** Detect an explicit kit namespace query such as `"plumbing."`, `"mechanical."`, or `"plumbing.*"`. */
@@ -953,7 +959,7 @@ export function searchCommands(query: string, limit = 6): readonly CommandEntry[
     // The guess's own verb is the command's (`rotate_part` → rotate_elements): that says more than a shared noun.
     if (verb && !GENERIC_COMMAND_VERBS.has(verb) && cmdWords[0] === verb) total += 4;
     if (phrase.length > 3 && text.includes(phrase)) total += 4;
-    if (total > 0) hits.push({ entry, score: total });
+    if (total > 0) hits.push({ entry, score: text === phrase ? EXACT_NAME : total });
   }
   return hits
     .sort((a, b) => b.score - a.score || a.entry.type.localeCompare(b.entry.type))
@@ -1363,38 +1369,17 @@ export function queryKitNamespace(namespace: string, search?: string): KitNamesp
 
   const q = search ? words(search) : [];
   const phrase = search ? normalizeSearchPhrase(search) : "";
-  const matchedFns = q.length > 0
-    ? allFns
-        .map((e) => {
-          const options = kitOptions(e);
-          const s = score(q, phrase, [
-            { text: e.topics.join(" "), weight: 3 },
-            { text: e.name, weight: 3 },
-            { text: e.summary, weight: 2 },
-            { text: options.join(" "), weight: 2 },
-          ]);
-          return { entry: e, score: s };
-        })
-        .filter((x) => x.score > 0)
-        .sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name))
-        .map((x) => x.entry)
-    : allFns;
-
-  const matchedRecipes = q.length > 0
-    ? allRecipes
-        .map((r) => ({
-          recipe: r,
-          score: score(q, phrase, [
-            { text: r.topics.join(" "), weight: 4 },
-            { text: r.task, weight: 4 },
-            { text: r.name, weight: 3 },
-            { text: r.summary, weight: 1 },
-          ]),
-        }))
-        .filter((x) => x.score > 0)
-        .sort((a, b) => b.score - a.score || a.recipe.name.localeCompare(b.recipe.name))
-        .map((x) => x.recipe)
-    : allRecipes;
+  const query = phrase ? referenceSearch().query(q, phrase) : null;
+  function ranked<T extends { readonly name: string }>(entries: readonly T[], fields: (entry: T) => SearchField[]) {
+    if (!query) return entries;
+    return entries
+      .map(entry => ({ entry, score: scoreFields(query, fields(entry), words) }))
+      .filter(x => x.score > 0)
+      .sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name))
+      .map(x => x.entry);
+  }
+  const matchedFns = ranked(allFns, functionSearchFields);
+  const matchedRecipes = ranked(allRecipes, recipeSearchFields);
 
   const compact = matchedFns.length > COMPACT_NAMESPACE_THRESHOLD;
   const functions = compact
@@ -1521,38 +1506,20 @@ export function nearTopicNames(guess: string, limit = 5): readonly string[] {
   return [...new Set([...spelledNear(guess, names), ...searched])].slice(0, limit);
 }
 
-function score(query: readonly string[], phrase: string, fields: readonly SearchField[]): number {
-  return scoreFields(query, phrase, fields, words);
-}
+// Names and curated topics express intent more directly than options or prose.
+const primary = (text: string): SearchField => ({ text, weight: 4 });
+const secondary = (text: string): SearchField => ({ text, weight: 2 });
+const description = (text: string): SearchField => ({ text, weight: 1 });
 
-// ── Search index ────────────────────────────────────────────────────────────
-// Each kind of document has one field list, used both to build its index and
-// to score it directly, so the two can't drift apart.
-
-const recipeSearchFields = (r: KitRecipe): SearchField[] => [{ text: r.topics.join(" "), weight: 4 }, { text: r.task, weight: 4 }, { text: r.name, weight: 3 }, { text: r.summary, weight: 1 }];
-// A function's name and topics are as specific as a recipe's task and
-// topics. Examples often have a descriptive filename distinct from the
-// title. Keep incidental mentions in their descriptions at summary weight.
-const exampleSearchFields = (x: (typeof KIT_EXAMPLES)[number]): SearchField[] => [
-  { text: x.topics.join(" "), weight: 2 },
-  { text: x.name, weight: 2 },
-  { text: x.title, weight: 2 },
-  { text: x.builds, weight: 1 },
-];
-const functionSearchFields = (e: KitEntry): SearchField[] => [
-  { text: e.topics.join(" "), weight: 4 },
-  { text: e.name, weight: 4 },
-  { text: e.summary, weight: 1 },
-  { text: kitOptions(e).join(" "), weight: 2 },
-];
-const readSearchFields = (read: ScriptReadEntry): SearchField[] => [{ text: read.name, weight: 4 }, { text: read.label, weight: 3 }, { text: read.addOn, weight: 2 }];
-const commandSearchFields = (c: CommandEntry): SearchField[] => {
+const recipeSearchFields = (r: KitRecipe) => [primary(r.name), primary(r.topics.join(" ")), primary(r.task), description(r.summary)];
+const exampleSearchFields = (x: (typeof KIT_EXAMPLES)[number]) => [secondary(x.name), secondary(x.topics.join(" ")), secondary(x.title), description(x.builds)];
+const functionSearchFields = (e: KitEntry) => [primary(e.name), primary(e.topics.join(" ")), description(e.summary), secondary(kitOptions(e).join(" "))];
+const readSearchFields = (read: ScriptReadEntry) => [primary(read.name), primary(read.label), secondary(read.addOn)];
+const commandSearchFields = (c: CommandEntry) => {
   const fields = commandOptions(c);
   return [
-    { text: c.type.replace(/_/g, " "), weight: 2 },
-    { text: fields.map((f) => f.name).join(" "), weight: 2 },
-    { text: fields.map((f) => f.doc).join(" "), weight: 1 },
-    { text: aliasesOf(c.type).join(" "), weight: 3 },
+    secondary(c.type.replace(/_/g, " ")), secondary(fields.map(f => f.name).join(" ")),
+    description(fields.map(f => f.doc).join(" ")), primary(aliasesOf(c.type).join(" ")),
   ];
 };
 
@@ -1574,9 +1541,11 @@ function indexCommands(commands: readonly CommandEntry[]) {
   const index = buildSearchIndex(commands.map(commandSearchFields), words);
   return {
     entries,
-    score(query: readonly string[], phrase: string) {
-      const totals = index.score(query, phrase);
-      if (query.length) {
+    ...index,
+    score(query: ReturnType<typeof searchQuery>) {
+      const totals = index.score(query);
+      const { phrase } = query;
+      if (phrase) {
         const exact = byExactOption.get(phrase.replace(/[\s_]+/g, ""));
         for (const pos of exact ?? []) totals.set(pos, (totals.get(pos) ?? 0) + 6);
       }
@@ -1587,8 +1556,16 @@ function indexCommands(commands: readonly CommandEntry[]) {
 
 function buildStaticSearch() {
   const kernel = kernelCommands().sort(commandOrder);
+  // Only exact type names join the page. Indexing declaration bodies would
+  // flood ordinary searches with every use of a common field or type.
+  const types = new Map<string, { name: string; declaration: string }>();
+  const declarations = [...DECLARATION_HEADER_LINES, KIT_PRELUDE, CONTEXT_HEADER, BUILDER_HEADER].join("\n");
+  for (const match of declarations.matchAll(/^export (?:interface|type) (\w+)/gm)) {
+    const name = match[1];
+    if (name) types.set(nameKey(name), { name, declaration: match[0] });
+  }
   return {
-    kernel,
+    kernel, types,
     commands: indexCommands(kernel),
     recipes: buildSearchIndex(KIT_RECIPES.map(recipeSearchFields), words),
     examples: buildSearchIndex(KIT_EXAMPLES.map(exampleSearchFields), words),
@@ -1603,13 +1580,24 @@ let staticSearch: ReturnType<typeof buildStaticSearch> | undefined;
 function buildPackSearch() {
   const base = staticSearch ??= buildStaticSearch();
   const reads = scriptAddOnReads();
+  const readIndex = buildSearchIndex(reads.map(readSearchFields), words);
+  const commands = indexCommands(addOnCommands(base.kernel).sort(commandOrder));
+  const recipes = generatedRecipes();
+  const recipeIndex = buildSearchIndex(recipes.map(recipeSearchFields), words);
+  const indexes = [base.recipes, base.examples, base.functions, base.commands, readIndex, commands, recipeIndex];
   return {
-    base,
-    reads,
-    readIndex: buildSearchIndex(reads.map(readSearchFields), words),
-    readNames: indexNames(reads),
-    commands: indexCommands(addOnCommands(base.kernel).sort(commandOrder)),
+    base, reads, readIndex, readNames: indexNames(reads), commands, recipes, recipeIndex,
+    query(q: readonly string[], phrase: string) {
+      const query = searchQuery(q, phrase, indexes);
+      // Adding thousands of nouns should not make “create” a rare, decisive term.
+      for (const word of q) if (GENERIC_COMMAND_VERBS.has(word)) query.terms.set(word, 0);
+      return query;
+    },
   };
+}
+
+function referenceSearch() {
+  return activePackSet().memo("bim-script.reference.search", buildPackSearch);
 }
 
 /** A scored document, turned into a hit only if it makes the page. `rank` and `pos` keep the order documents were listed in. */
@@ -1636,27 +1624,33 @@ export function searchReference(query: string, limit = 8): readonly ReferenceHit
   const q = words(query);
   const phrase = normalizeSearchPhrase(query);
   const nsPrefix = namespacePrefixOf(query);
-  if (q.length === 0 && !nsPrefix) return [];
-  const pack = activePackSet().memo("bim-script.reference.search", buildPackSearch);
+  if (!phrase && !nsPrefix) return [];
+  const pack = referenceSearch();
+  const terms = pack.query(q, phrase);
   const own = pack.base;
   const found: SearchCandidate[] = [];
 
-  for (const [pos, s] of own.recipes.score(q, phrase)) {
-    const r = indexedRow(KIT_RECIPES, pos);
-    found.push({ score: s + 1, name: r.name, read: false, rank: 0, pos, hit: () => recipeHit(r) });
+  const type = own.types.get(nameKey(phrase));
+  if (type && !nsPrefix) {
+    const { name, declaration } = type;
+    found.push({
+      score: name.toLowerCase() === phrase ? EXACT_NAME : EXACT_SHORT_NAME, name, read: false, rank: 0, pos: 0,
+      hit: () => ({ kind: "type", name, summary: `Kit type: ${declaration}` }),
+    });
   }
-  // Recipes generated from the kernel and the set in force, after KIT_RECIPES; few, so scored directly.
-  generatedRecipes().forEach((r, i) => {
-    const s = score(q, phrase, recipeSearchFields(r));
-    if (s > 0) found.push({ score: s + 1, name: r.name, read: false, rank: 0, pos: KIT_RECIPES.length + i, hit: () => recipeHit(r) });
-  });
+  for (const [index, recipes] of [[own.recipes, KIT_RECIPES], [pack.recipeIndex, pack.recipes]] as const) {
+    for (const [pos, s] of index.score(terms)) {
+      const r = indexedRow(recipes, pos);
+      found.push({ score: s, name: r.name, read: false, rank: 0, pos, hit: () => recipeHit(r) });
+    }
+  }
 
-  for (const [pos, s] of own.examples.score(q, phrase)) {
+  for (const [pos, s] of own.examples.score(terms)) {
     const x = indexedRow(KIT_EXAMPLES, pos);
     found.push({ score: s, name: x.name, read: false, rank: 1, pos, hit: () => ({ kind: "example", name: x.name, title: x.title, builds: x.builds, read: `bim_script_reference({ example: "${x.name}" })` }) });
   }
 
-  const fnScores = own.functions.score(q, phrase);
+  const fnScores = own.functions.score(terms);
   const fnInNs = nsPrefix ? kitFunctionIndex().matches(nsPrefix) : [];
   for (const pos of fnInNs) fnScores.set(pos, (fnScores.get(pos) ?? 0) + 25);
   for (const [pos, s] of fnScores) {
@@ -1670,7 +1664,7 @@ export function searchReference(query: string, limit = 8): readonly ReferenceHit
     });
   }
 
-  const readScores = pack.readIndex.score(q, phrase);
+  const readScores = pack.readIndex.score(terms);
   const readInNs = nsPrefix ? pack.readNames.matches(nsPrefix) : [];
   for (const pos of readInNs) readScores.set(pos, (readScores.get(pos) ?? 0) + 25);
   for (const [pos, s] of readScores) {
@@ -1679,7 +1673,7 @@ export function searchReference(query: string, limit = 8): readonly ReferenceHit
   }
 
   for (const group of [own.commands, pack.commands]) {
-    for (const [pos, s] of group.score(q, phrase)) {
+    for (const [pos, s] of group.score(terms)) {
       const { command: c, names } = indexedRow(group.entries, pos);
       found.push({
         score: s, name: c.type, read: false, rank: group === own.commands ? 4 : 5, pos,
@@ -1695,7 +1689,14 @@ export function searchReference(query: string, limit = 8): readonly ReferenceHit
   const nsMatches = fnInNs.length + readInNs.length;
   const effectiveLimit = nsPrefix && nsMatches > limit ? nsMatches : limit;
   return found
-    .sort((a, b) => b.score - a.score || tiedOrder(a, b) || a.rank - b.rank || a.pos - b.pos)
+    .sort((a, b) => {
+      // A recipe and example can differ only in punctuation (Rooftop unit vs rooftop-unit).
+      if (a.score === EXACT_NAME && b.score === EXACT_NAME) {
+        const literal = Number(b.name.toLowerCase() === phrase) - Number(a.name.toLowerCase() === phrase);
+        if (literal) return literal;
+      }
+      return b.score - a.score || tiedOrder(a, b) || a.rank - b.rank || a.pos - b.pos;
+    })
     .slice(0, effectiveLimit)
     .map((c) => c.hit());
 }
@@ -4868,6 +4869,9 @@ const DECLARATION_HEADER_LINES: readonly string[] = [
   "export type EditCommand =",
 ];
 
+const CONTEXT_HEADER = "export interface ScriptContext";
+const BUILDER_HEADER = "export interface PartBuilder";
+
 function buildKitDeclarationsTail(): string {
   const groups = new Map<string, KitEntry[]>();
   const top: KitEntry[] = [];
@@ -4889,8 +4893,8 @@ function buildKitDeclarationsTail(): string {
   const namespaces = [...groups.entries()].filter(([ns]) => ns !== "ctx" && ns !== "PartBuilder");
   return [
     KIT_PRELUDE,
-    `export interface ScriptContext {\n  readonly kind: "part" | "layout" | "route";\n${ctxMembers(ctx)}\n}`,
-    `export interface PartBuilder {\n${builder.map(member).join("\n")}\n}`,
+    `${CONTEXT_HEADER} {\n  readonly kind: "part" | "layout" | "route";\n${ctxMembers(ctx)}\n}`,
+    `${BUILDER_HEADER} {\n${builder.map(member).join("\n")}\n}`,
     // Already ambient inside `declare module`: a second `declare` is an error (TS1038).
     ...top.map((e) => `/** ${e.summary} */\nexport ${e.signature};`),
     ...namespaces.map(([ns, entries]) => `export const ${ns}: {\n${entries.map(member).join("\n")}\n};`),

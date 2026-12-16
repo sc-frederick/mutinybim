@@ -7,24 +7,28 @@ function ranks(search: typeof searchReference, cases: typeof probes) {
   return cases.map(([query, target]) => search(query).findIndex(hit => hit.name === target) + 1);
 }
 
-it.each([
-  { split: "tuning", cases: [...probes, ...tuning] },
-  { split: "held out", cases: heldOut },
-])("keeps useful results near the top ($split)", ({ cases }) => {
-  const positions = ranks(searchReference, cases);
-  expect(positions.filter(r => r === 1).length / cases.length).toBeGreaterThanOrEqual(0.20);
-  expect(positions.filter(r => r > 0 && r <= 3).length / cases.length).toBeGreaterThanOrEqual(0.48);
-  expect(positions.reduce((sum, r) => sum + (r ? 1 / r : 0), 0) / cases.length).toBeGreaterThanOrEqual(0.41);
-});
+const splits = [
+  { split: "tuning", cases: [...probes, ...tuning], first: 0.29, three: 0.53, page: 0.94, mrr: 0.47 },
+  { split: "held out", cases: heldOut, first: 0.27, three: 0.55, page: 0.92, mrr: 0.46 },
+];
+
+function checkRanks(search: typeof searchReference, { cases, first, three, page, mrr }: (typeof splits)[number]) {
+  const positions = ranks(search, cases);
+  const within = (n: number) => positions.filter(r => r > 0 && r <= n).length / cases.length;
+  expect(within(1)).toBeGreaterThanOrEqual(first);
+  expect(within(3)).toBeGreaterThanOrEqual(three);
+  expect(within(8)).toBeGreaterThanOrEqual(page);
+  expect(positions.reduce((sum, r) => sum + (r ? 1 / r : 0), 0) / cases.length).toBeGreaterThanOrEqual(mrr);
+}
+
+it.each(splits)("keeps useful results near the top ($split)", split => checkRanks(searchReference, split));
 
 it("finds the discovery probes in the first three hits", () => {
   const positions = ranks(searchReference, probes);
   expect(probes.filter((_, i) => (positions[i] || Infinity) > 3)).toEqual([]);
 });
 
-it("preserves page ranks with 5,000 functions mentioning query terms", async () => {
-  const cases = [...probes, ...tuning, ...heldOut];
-  const baseline = ranks(searchReference, cases);
+it("keeps the same relevance floors with 5,000 functions mentioning query terms", async () => {
   const terms = [
     "wall", "window", "schedule", "units", "length", "numbers", "feet", "pipe", "duct", "circuit",
     "sheet", "panel", "room", "level", "floor", "load", "branch", "equipment", "model", "system",
@@ -43,6 +47,13 @@ it("preserves page ranks with 5,000 functions mentioning query terms", async () 
     }));
     Array.prototype.push.apply(reference.KIT_ENTRIES, extra);
     expect(reference.searchReference("synthetic.sample4999")[0]?.name).toBe("synthetic.sample4999");
-    expect(ranks(reference.searchReference, cases)).toEqual(baseline);
+    // Adding thousands of mentions changes IDF, so real hits can trade places.
+    for (const split of splits) {
+      checkRanks(reference.searchReference, split);
+      for (const [query] of split.cases) {
+        expect(reference.searchReference(query, 3).map(hit => hit.name)).not.toContainEqual(expect.stringMatching(/^synthetic\./));
+      }
+    }
+    expect(ranks(reference.searchReference, probes).every(rank => rank > 0 && rank <= 3)).toBe(true);
   });
 });

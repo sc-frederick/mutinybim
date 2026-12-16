@@ -199,4 +199,9 @@ describe("reference-did-you-mean", () => {
     expect(first?.summary).toContain("IFC 4.3");
     expect(first?.summary).toContain("documents.exportModel");
   });
+
+  it("leaves out a type hit it can't read outside programmable discovery", async () => {
+    const hits = (await reference({ search: "TextReplaceOp" })).hits as { kind: string }[];
+    expect(hits.some((h) => h.kind === "type")).toBe(false);
+  });
 });

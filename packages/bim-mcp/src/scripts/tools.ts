@@ -45,6 +45,7 @@ import {
   runFailureWords,
   scriptAddOnReadTopic,
   scriptAddOnReads,
+  matchesReferenceName,
   searchReference,
   sliceAsModel,
   sliceModel,
@@ -1491,7 +1492,10 @@ function referenceTopic(name: string) {
  */
 function searchHits(query: string) {
   let whole = 0;
-  const found = searchReference(query).map((h) => {
+  // Only programmable discovery can read a type's declaration, so other modes leave type hits out.
+  const programmable = programmableDiscovery();
+  const found = searchReference(query).filter((h) => programmable || h.kind !== "type").map((h) => {
+    if (h.kind === "type") return { ...h, read: `kit.lines("${h.name}")` };
     if (h.kind !== "function" && h.kind !== "recipe") return h;
     whole += 1;
     if (whole <= FULL_HITS) return h;
@@ -1499,6 +1503,7 @@ function searchHits(query: string) {
     return { kind: h.kind, name: h.name, summary: h.summary, ...options, read: `bim_script_reference({ topic: "${h.name}" })` };
   });
   const q = query.toLowerCase();
+  if (found[0] && matchesReferenceName(query, found[0].name)) return found;
   const sending = SENDING_WORDS.some((w) => q.includes(w)) ? [{ kind: "topic", name: SENDING_SCRIPTS.name, summary: SENDING_SCRIPTS.summary, read: `bim_script_reference({ topic: "${SENDING_SCRIPTS.name}" })` }] : [];
   return [...sending, ...found];
 }
