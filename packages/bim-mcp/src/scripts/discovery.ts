@@ -1,4 +1,4 @@
-import { KIT_ENTRIES, KIT_EXAMPLES, allKitRecipes, kitDeclarations, kitFunctionIndex, referenceTopic, searchReference } from "@permitzip/bim-script";
+import { KIT_ENTRIES, KIT_EXAMPLES, allKitRecipes, kitDeclarationLines, kitFunctionIndex, referenceTopic, searchReference } from "@permitzip/bim-script";
 
 export const programmableDiscovery = () => process.env.MUTINYBIM_REFERENCE_INDEX === "programmable";
 
@@ -72,7 +72,6 @@ export async function discover(source: string, offset = 0): Promise<string> {
       return { error: vm.newError(message) };
     };
     let remaining = 16;
-    let declarations: string[] | undefined;
     let readText = false;
     const read = vm.newFunction("read", (op, arg, offsetArg) => {
       if (--remaining < 0 || !op || !arg || vm.typeof(op) !== "string" || vm.typeof(arg) !== "string") {
@@ -98,9 +97,7 @@ export async function discover(source: string, offset = 0): Promise<string> {
           readText ||= operation === "text";
           const term = name.trim().toLowerCase();
           if (!term) return refuse("Supply a declaration name or keyword");
-          declarations ??= kitDeclarations().split("\n");
-          const matches = declarations.filter(line => line.toLowerCase().includes(term));
-          return vm.newString(JSON.stringify(matches));
+          return vm.newString(JSON.stringify(kitDeclarationLines(term)));
         }
         case "functions": return vm.newString(JSON.stringify(KIT_ENTRIES.map(({ name, summary, signature }) => ({ name, summary, signature }))));
         case "recipes": return vm.newString(JSON.stringify(allKitRecipes()));

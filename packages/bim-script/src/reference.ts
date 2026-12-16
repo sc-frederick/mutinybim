@@ -1,10 +1,12 @@
 import { z } from "zod";
 import { COMMAND_POINT, LOCKABLE_CATEGORIES, SERVICE_LINE_CODE_POINT, activeServiceRegistry, commandSchema, connectorEndTypeTable, type ConnectorEndTypeItem } from "@permitzip/bim-kernel";
 import { PACK_READ_POINT, activePackSet, isFirstPartyPackId } from "@permitzip/bim-kernel/packs";
+import { combineCommands, commandSection, declarationText } from "./declaration-index";
 import { KIT_EXAMPLES, KIT_EXAMPLES_PATH } from "./examples";
 import { OPT_IN_EXAMPLE_SOURCES } from "./examples.generated";
-import { indexFunctions } from "./function-index";
+import { indexNames } from "./function-index";
 import { stepRefusal } from "./output";
+import { buildSearchIndex, scoreFields, type SearchField } from "./search-index";
 import { KIT_ENTRIES as BASE_KIT_ENTRIES, KIT_RECIPES, type KitEntry, type KitRecipe } from "./reference-entries";
 
 /**
@@ -209,11 +211,11 @@ export const KIT_ENTRIES: readonly KitEntry[] = [
   ...EXTRA_THERMAL_ENTRIES,
 ];
 
-let functions: ReturnType<typeof indexFunctions> | undefined;
+let functions: ReturnType<typeof indexNames<KitEntry>> | undefined;
 
 /** Built-in function names and signatures, indexed lazily once per process. */
 export function kitFunctionIndex() {
-  return functions ??= indexFunctions(KIT_ENTRIES);
+  return functions ??= indexNames(KIT_ENTRIES);
 }
 
 const MODULAR_HVAC_SCHEMATICS_AND_TOPOLOGY_RECIPE: KitRecipe = {
@@ -321,19 +323,33 @@ function typeOf(schema: z.ZodObject): string | null {
   return t instanceof z.ZodLiteral && typeof t.value === "string" ? t.value : null;
 }
 
-/** Every single-edit command a script may send: the kernel's, then the add-ons' in force (sorted by type). */
-export function scriptCommands(): readonly CommandEntry[] {
+function kernelCommands(): CommandEntry[] {
   const out: CommandEntry[] = [];
   for (const option of commandSchema.options) {
     const type = typeOf(option);
     if (type && stepRefusal({ type }) === null) out.push({ type, from: "kernel", schema: option });
   }
-  const kernel = new Set(out.map((c) => c.type));
+  return out;
+}
+
+function addOnCommands(kernel: readonly CommandEntry[]): CommandEntry[] {
+  const types = new Set(kernel.map(c => c.type));
+  const out: CommandEntry[] = [];
   for (const def of activePackSet().items(COMMAND_POINT)) {
-    if (def.claims || kernel.has(def.type)) continue;
+    if (def.claims || types.has(def.type)) continue;
     out.push({ type: def.type, from: "add-on", schema: def.schema });
   }
-  return out.sort((a, b) => a.type.localeCompare(b.type));
+  return out;
+}
+
+function commandOrder(a: CommandEntry, b: CommandEntry): number {
+  return a.type.localeCompare(b.type);
+}
+
+/** Every single-edit command a script may send: the kernel's, then the add-ons' in force (sorted by type). */
+export function scriptCommands(): readonly CommandEntry[] {
+  const kernel = kernelCommands();
+  return kernel.concat(addOnCommands(kernel)).sort(commandOrder);
 }
 
 function jsonSchemaOf(schema: z.ZodType): Json {
@@ -867,7 +883,11 @@ function parameterTypes(signature: string): string[] {
   });
 }
 
-const KIT_OPTIONS = new Map<string, readonly string[]>();
+// Never key by name alone. Callers can supply their own signature under an
+// existing name, and Extract<EditCommand, ...> reads the active command set.
+function optionCache() {
+  return new WeakMap<KitEntry, readonly string[]>();
+}
 
 /**
  * The options a kit function takes: the fields of its parameters, resolved
@@ -876,10 +896,11 @@ const KIT_OPTIONS = new Map<string, readonly string[]>();
  * topLevel out). A property, not a function, takes none.
  */
 export function kitOptions(entry: KitEntry): readonly string[] {
-  const cached = KIT_OPTIONS.get(entry.name);
+  const options = activePackSet().memo("bim-script.reference.options", optionCache);
+  const cached = options.get(entry);
   if (cached) return cached;
   const out = [...new Set(parameterTypes(entry.signature).flatMap((t) => fieldsOfType(t)))];
-  KIT_OPTIONS.set(entry.name, out);
+  options.set(entry, out);
   return out;
 }
 
@@ -887,17 +908,6 @@ export function kitOptions(entry: KitEntry): readonly string[] {
 function matchedOptions(query: readonly string[], options: readonly string[]): string[] {
   if (query.length === 0) return [];
   return options.filter((o) => words(o).some((w) => query.includes(w))).slice(0, 4);
-}
-
-/**
- * A search that is the whole name of a command's field ("mark", "capEnd")
- * means that field, when the command's own name doesn't already say the word
- * (set_typical_cap's `cap` is counted once, by its name).
- */
-function exactOption(phrase: string, type: string, options: readonly string[]): number {
-  const p = phrase.replace(/[\s_]+/g, "");
-  if (p.length <= 2 || words(type.replace(/_/g, " ")).includes(p)) return 0;
-  return options.some((o) => o.toLowerCase() === p) ? 6 : 0;
 }
 
 /** Closest `ctx.edit` commands to a query or guessed command name (e.g. `"add_sheet_note"` → `create_text_note`, `"cap_run_end"` → `route_run`, which takes capEnd). */
@@ -1189,8 +1199,11 @@ export function annualEpwAndScenariosRecipe(): KitRecipe {
 
 /** Every recipe the kit serves, including kernel-generated recipes for active connector endTypes, service kinds, lockable categories, envelope/EnergyPlus inspection, and composable part performance. */
 export function allKitRecipes(): readonly KitRecipe[] {
+  return [...KIT_RECIPES, ...generatedRecipes()];
+}
+
+function generatedRecipes(): readonly KitRecipe[] {
   return [
-    ...KIT_RECIPES,
     connectorEndTypesRecipe(),
     systemKindsRecipe(),
     lockableCategoriesRecipe(),
@@ -1508,34 +1521,102 @@ export function nearTopicNames(guess: string, limit = 5): readonly string[] {
   return [...new Set([...spelledNear(guess, names), ...searched])].slice(0, limit);
 }
 
-function score(query: readonly string[], phrase: string, fields: readonly { readonly text: string; readonly weight: number }[]): number {
-  let total = 0;
-  const matched = new Set<string>();
-  for (const f of fields) {
-    const have = new Set(words(f.text));
-    for (const q of query) {
-      if (have.has(q)) {
-        total += f.weight;
-        matched.add(q);
-      }
-    }
-    if (phrase.length > 3 && f.text.toLowerCase().includes(phrase)) total += f.weight * 2;
-  }
-  if (matched.size > 1) total += (matched.size - 1) * 4;
-  return total;
+function score(query: readonly string[], phrase: string, fields: readonly SearchField[]): number {
+  return scoreFields(query, phrase, fields, words);
 }
 
-/**
- * Two hits with the same score: the kit's own (recipes, examples, functions,
- * commands) by name as before, then a model's add-on reads in code-point
- * order, so their order is the same on every machine. Keeping the two groups
- * apart keeps the order total and leaves the kit's own order unchanged.
- */
-function tiedHitOrder(a: ReferenceHit, b: ReferenceHit): number {
-  const aRead = a.kind === "read";
-  if (aRead !== (b.kind === "read")) return aRead ? 1 : -1;
-  return aRead ? codePointOrder(a.name, b.name) : a.name.localeCompare(b.name);
+// ── Search index ────────────────────────────────────────────────────────────
+// Each kind of document has one field list, used both to build its index and
+// to score it directly, so the two can't drift apart.
+
+const recipeSearchFields = (r: KitRecipe): SearchField[] => [{ text: r.topics.join(" "), weight: 4 }, { text: r.task, weight: 4 }, { text: r.name, weight: 3 }, { text: r.summary, weight: 1 }];
+const exampleSearchFields = (x: (typeof KIT_EXAMPLES)[number]): SearchField[] => [{ text: x.topics.join(" "), weight: 2 }, { text: x.title, weight: 2 }];
+const functionSearchFields = (e: KitEntry): SearchField[] => [{ text: e.topics.join(" "), weight: 3 }, { text: e.name, weight: 3 }, { text: e.summary, weight: 1 }, { text: kitOptions(e).join(" "), weight: 2 }];
+const readSearchFields = (read: ScriptReadEntry): SearchField[] => [{ text: read.name, weight: 4 }, { text: read.label, weight: 3 }, { text: read.addOn, weight: 2 }];
+const commandSearchFields = (c: CommandEntry): SearchField[] => {
+  const fields = commandOptions(c);
+  return [
+    { text: c.type.replace(/_/g, " "), weight: 2 },
+    { text: fields.map((f) => f.name).join(" "), weight: 2 },
+    { text: fields.map((f) => f.doc).join(" "), weight: 1 },
+    { text: aliasesOf(c.type).join(" "), weight: 3 },
+  ];
+};
+
+// The +6 bonus applies only to a whole field name that is not already a
+// word in the command name. Index those names alongside the search fields.
+function indexCommands(commands: readonly CommandEntry[]) {
+  const byExactOption = new Map<string, number[]>();
+  const entries = commands.map((c, pos) => {
+    const names = commandOptions(c).map((f) => f.name);
+    const own = words(c.type.replace(/_/g, " "));
+    for (const key of new Set(names.map((o) => o.toLowerCase()))) {
+      if (key.length <= 2 || own.includes(key)) continue;
+      const list = byExactOption.get(key);
+      if (list) list.push(pos);
+      else byExactOption.set(key, [pos]);
+    }
+    return { command: c, names };
+  });
+  const index = buildSearchIndex(commands.map(commandSearchFields), words);
+  return {
+    entries,
+    score(query: readonly string[], phrase: string) {
+      const totals = index.score(query, phrase);
+      if (query.length) {
+        const exact = byExactOption.get(phrase.replace(/[\s_]+/g, ""));
+        for (const pos of exact ?? []) totals.set(pos, (totals.get(pos) ?? 0) + 6);
+      }
+      return totals;
+    },
+  };
 }
+
+function buildStaticSearch() {
+  const kernel = kernelCommands().sort(commandOrder);
+  return {
+    kernel,
+    commands: indexCommands(kernel),
+    recipes: buildSearchIndex(KIT_RECIPES.map(recipeSearchFields), words),
+    examples: buildSearchIndex(KIT_EXAMPLES.map(exampleSearchFields), words),
+    functions: buildSearchIndex(KIT_ENTRIES.map(functionSearchFields), words),
+  };
+}
+
+let staticSearch: ReturnType<typeof buildStaticSearch> | undefined;
+
+// A set owns its add-on indexes and clears them on first-party installation.
+// It never owns a copy of the (much larger) kernel or kit indexes.
+function buildPackSearch() {
+  const base = staticSearch ??= buildStaticSearch();
+  const reads = scriptAddOnReads();
+  return {
+    base,
+    reads,
+    readIndex: buildSearchIndex(reads.map(readSearchFields), words),
+    readNames: indexNames(reads),
+    commands: indexCommands(addOnCommands(base.kernel).sort(commandOrder)),
+  };
+}
+
+/** A scored document, turned into a hit only if it makes the page. `rank` and `pos` keep the order documents were listed in. */
+interface SearchCandidate {
+  readonly score: number;
+  readonly name: string;
+  readonly read: boolean;
+  readonly rank: number;
+  readonly pos: number;
+  readonly hit: () => ReferenceHit;
+}
+
+/** Positions are internal to the immutable catalog from which the index was built. */
+function indexedRow<T>(rows: readonly T[], pos: number): T {
+  const row = rows[pos];
+  if (row === undefined) throw new Error("Search index and catalog disagree");
+  return row;
+}
+
+const recipeHit = (r: KitRecipe): ReferenceHit => ({ kind: "recipe", name: r.name, task: r.task, summary: r.summary, steps: r.steps, uses: r.uses, example: r.example });
 
 /** What the reference has on a topic ("how do I make a rooftop unit"), best first: recipes, kit functions and commands. */
 export function searchReference(query: string, limit = 8): readonly ReferenceHit[] {
@@ -1543,54 +1624,79 @@ export function searchReference(query: string, limit = 8): readonly ReferenceHit
   const phrase = normalizeSearchPhrase(query);
   const nsPrefix = namespacePrefixOf(query);
   if (q.length === 0 && !nsPrefix) return [];
-  const hits: { hit: ReferenceHit; score: number }[] = [];
-  const recipes = allKitRecipes();
-  for (const r of recipes) {
-    const s = score(q, phrase, [{ text: r.topics.join(" "), weight: 4 }, { text: r.task, weight: 4 }, { text: r.name, weight: 3 }, { text: r.summary, weight: 1 }]);
-    if (s > 0) hits.push({ hit: { kind: "recipe", name: r.name, task: r.task, summary: r.summary, steps: r.steps, uses: r.uses, example: r.example }, score: s + 1 });
+  const pack = activePackSet().memo("bim-script.reference.search", buildPackSearch);
+  const own = pack.base;
+  const found: SearchCandidate[] = [];
+
+  for (const [pos, s] of own.recipes.score(q, phrase)) {
+    const r = indexedRow(KIT_RECIPES, pos);
+    found.push({ score: s + 1, name: r.name, read: false, rank: 0, pos, hit: () => recipeHit(r) });
   }
-  for (const x of KIT_EXAMPLES) {
-    const s = score(q, phrase, [{ text: x.topics.join(" "), weight: 2 }, { text: x.title, weight: 2 }]);
-    if (s > 0) hits.push({ hit: { kind: "example", name: x.name, title: x.title, builds: x.builds, read: `bim_script_reference({ example: "${x.name}" })` }, score: s });
+  // Recipes generated from the kernel and the set in force, after KIT_RECIPES; few, so scored directly.
+  generatedRecipes().forEach((r, i) => {
+    const s = score(q, phrase, recipeSearchFields(r));
+    if (s > 0) found.push({ score: s + 1, name: r.name, read: false, rank: 0, pos: KIT_RECIPES.length + i, hit: () => recipeHit(r) });
+  });
+
+  for (const [pos, s] of own.examples.score(q, phrase)) {
+    const x = indexedRow(KIT_EXAMPLES, pos);
+    found.push({ score: s, name: x.name, read: false, rank: 1, pos, hit: () => ({ kind: "example", name: x.name, title: x.title, builds: x.builds, read: `bim_script_reference({ example: "${x.name}" })` }) });
   }
-  let nsMatches = 0;
-  for (const e of KIT_ENTRIES) {
-    const inNs = nsPrefix !== null && e.name.toLowerCase().startsWith(nsPrefix);
-    const options = kitOptions(e);
-    const baseScore = score(q, phrase, [{ text: e.topics.join(" "), weight: 3 }, { text: e.name, weight: 3 }, { text: e.summary, weight: 1 }, { text: options.join(" "), weight: 2 }]);
-    const s = baseScore + (inNs ? 25 : 0);
-    if (inNs) nsMatches += 1;
-    const matched = matchedOptions(q, options);
-    if (s > 0) hits.push({ hit: { kind: "function", name: e.name, summary: e.summary, signature: e.signature, example: e.example, ...(matched.length > 0 ? { options: matched } : {}) }, score: s });
-  }
-  for (const read of scriptAddOnReads()) {
-    const inNs = nsPrefix !== null && read.name.toLowerCase().startsWith(nsPrefix);
-    if (inNs) nsMatches += 1;
-    const s = score(q, phrase, [{ text: read.name, weight: 4 }, { text: read.label, weight: 3 }, { text: read.addOn, weight: 2 }]);
-    if (s || inNs) hits.push({ hit: read, score: s + (inNs ? 25 : 0) });
-  }
-  for (const c of scriptCommands()) {
-    const fields = commandOptions(c);
-    const names = fields.map((f) => f.name);
-    const s = score(q, phrase, [
-      { text: c.type.replace(/_/g, " "), weight: 2 },
-      { text: names.join(" "), weight: 2 },
-      { text: fields.map((f) => f.doc).join(" "), weight: 1 },
-      { text: aliasesOf(c.type).join(" "), weight: 3 },
-    ]) + (q.length > 0 ? exactOption(phrase, c.type, names) : 0);
-    if (s <= 0) continue;
-    const matched = matchedOptions(q, names);
-    const takes = matched.length > 0 ? ` takes ${matched.join(", ")};` : ";";
-    hits.push({
-      hit: { kind: "command", name: c.type, from: c.from, summary: `ctx.edit({ type: "${c.type}", … })${takes} its fields: bim_script_reference({ command: "${c.type}" })`, ...(matched.length > 0 ? { options: matched } : {}) },
-      score: s,
+
+  const fnScores = own.functions.score(q, phrase);
+  const fnInNs = nsPrefix ? kitFunctionIndex().matches(nsPrefix) : [];
+  for (const pos of fnInNs) fnScores.set(pos, (fnScores.get(pos) ?? 0) + 25);
+  for (const [pos, s] of fnScores) {
+    const e = indexedRow(KIT_ENTRIES, pos);
+    found.push({
+      score: s, name: e.name, read: false, rank: 2, pos,
+      hit: () => {
+        const matched = matchedOptions(q, kitOptions(e));
+        return { kind: "function", name: e.name, summary: e.summary, signature: e.signature, example: e.example, ...(matched.length > 0 ? { options: matched } : {}) };
+      },
     });
   }
+
+  const readScores = pack.readIndex.score(q, phrase);
+  const readInNs = nsPrefix ? pack.readNames.matches(nsPrefix) : [];
+  for (const pos of readInNs) readScores.set(pos, (readScores.get(pos) ?? 0) + 25);
+  for (const [pos, s] of readScores) {
+    const read = indexedRow(pack.reads, pos);
+    found.push({ score: s, name: read.name, read: true, rank: 3, pos, hit: () => ({ ...read }) });
+  }
+
+  for (const group of [own.commands, pack.commands]) {
+    for (const [pos, s] of group.score(q, phrase)) {
+      const { command: c, names } = indexedRow(group.entries, pos);
+      found.push({
+        score: s, name: c.type, read: false, rank: group === own.commands ? 4 : 5, pos,
+        hit: () => {
+          const matched = matchedOptions(q, names);
+          const takes = matched.length > 0 ? ` takes ${matched.join(", ")};` : ";";
+          return { kind: "command", name: c.type, from: c.from, summary: `ctx.edit({ type: "${c.type}", … })${takes} its fields: bim_script_reference({ command: "${c.type}" })`, ...(matched.length > 0 ? { options: matched } : {}) };
+        },
+      });
+    }
+  }
+
+  const nsMatches = fnInNs.length + readInNs.length;
   const effectiveLimit = nsPrefix && nsMatches > limit ? nsMatches : limit;
-  return hits
-    .sort((a, b) => b.score - a.score || tiedHitOrder(a.hit, b.hit))
+  return found
+    .sort((a, b) => b.score - a.score || tiedOrder(a, b) || a.rank - b.rank || a.pos - b.pos)
     .slice(0, effectiveLimit)
-    .map((h) => h.hit);
+    .map((c) => c.hit());
+}
+
+/**
+ * Two hits with the same score: the kit's own (recipes, examples, functions,
+ * commands) by name as before, then a model's add-on reads in code-point
+ * order, so their order is the same on every machine. Keeping the two groups
+ * apart keeps the order total and leaves the kit's own order unchanged. Read
+ * from the candidate, so only the hits on the page are built.
+ */
+function tiedOrder(a: SearchCandidate, b: SearchCandidate): number {
+  if (a.read !== b.read) return a.read ? 1 : -1;
+  return a.read ? codePointOrder(a.name, b.name) : a.name.localeCompare(b.name);
 }
 
 /** Shared types the kit's signatures use. Generated from the commands where a command defines them. */
@@ -4742,9 +4848,14 @@ function ctxMembers(entries: readonly KitEntry[]): string {
   return direct.join("\n");
 }
 
-/** The kit as TypeScript declarations (`declare module "@permitzip/bim-script"`), the commands generated from the kernel's schemas. */
-export function kitDeclarations(): string {
-  const commands = scriptCommands().map((c) => `  | ${jsonSchemaToTs(jsonSchemaOf(c.schema), "  ")}`);
+const DECLARATION_HEADER_LINES: readonly string[] = [
+  "// Generated by @permitzip/bim-script kitDeclarations(): the kit a MutinyBIM script imports.",
+  'declare module "@permitzip/bim-script" {',
+  "/** Every single edit `ctx.edit` takes: the kernel's commands and the add-ons' in force. */",
+  "export type EditCommand =",
+];
+
+function buildKitDeclarationsTail(): string {
   const groups = new Map<string, KitEntry[]>();
   const top: KitEntry[] = [];
   for (const e of KIT_ENTRIES) {
@@ -4752,17 +4863,18 @@ export function kitDeclarations(): string {
     if (dot < 0) top.push(e);
     else {
       const ns = e.name.slice(0, dot);
-      groups.set(ns, [...(groups.get(ns) ?? []), e]);
+      let list = groups.get(ns);
+      if (!list) {
+        list = [];
+        groups.set(ns, list);
+      }
+      list.push(e);
     }
   }
   const ctx = groups.get("ctx") ?? [];
   const builder = groups.get("PartBuilder") ?? [];
   const namespaces = [...groups.entries()].filter(([ns]) => ns !== "ctx" && ns !== "PartBuilder");
   return [
-    "// Generated by @permitzip/bim-script kitDeclarations(): the kit a MutinyBIM script imports.",
-    'declare module "@permitzip/bim-script" {',
-    "/** Every single edit `ctx.edit` takes: the kernel's commands and the add-ons' in force. */",
-    `export type EditCommand =\n${commands.join("\n")};`,
     KIT_PRELUDE,
     `export interface ScriptContext {\n  readonly kind: "part" | "layout" | "route";\n${ctxMembers(ctx)}\n}`,
     `export interface PartBuilder {\n${builder.map(member).join("\n")}\n}`,
@@ -4772,6 +4884,59 @@ export function kitDeclarations(): string {
     "}",
     "",
   ].join("\n");
+}
+
+const commandText = new WeakMap<z.ZodType, string>();
+
+function renderCommand({ type, schema }: CommandEntry) {
+  let text = commandText.get(schema);
+  if (text === undefined) {
+    text = `  | ${jsonSchemaToTs(jsonSchemaOf(schema), "  ")}`;
+    commandText.set(schema, text);
+  }
+  return { type, text };
+}
+
+function builtInDeclarations() {
+  const kernel = kernelCommands().sort(commandOrder);
+  return {
+    kernel,
+    commands: commandSection(kernel.map(renderCommand)),
+    tail: declarationText(buildKitDeclarationsTail()),
+  };
+}
+
+let builtIn: ReturnType<typeof builtInDeclarations> | undefined;
+
+function buildDeclarations() {
+  const base = builtIn ??= builtInDeclarations();
+  const extra = addOnCommands(base.kernel).sort(commandOrder);
+  const commands = combineCommands(base.commands, commandSection(extra.map(renderCommand)));
+  let text: string | undefined;
+  return {
+    text() {
+      return text ??= [...DECLARATION_HEADER_LINES, commands.text(), base.tail.text].join("\n");
+    },
+    lines(needle: string) {
+      const header = DECLARATION_HEADER_LINES.filter(line => line.toLowerCase().includes(needle));
+      return header.concat(commands.matches(needle), base.tail.matches(needle));
+    },
+  };
+}
+
+function declarations() {
+  return activePackSet().memo("bim-script.reference.declarations", buildDeclarations);
+}
+
+/** The kit as TypeScript declarations, generated from the active command schemas. */
+export function kitDeclarations(): string {
+  return declarations().text();
+}
+
+/** Literal, case-insensitive matches in declaration order, with original casing and duplicates. */
+export function kitDeclarationLines(term: string): readonly string[] {
+  const needle = term.trim().toLowerCase();
+  return needle && !needle.includes("\n") ? declarations().lines(needle) : [];
 }
 
 /** The reference as plain markdown, for agents and people outside a host app. */

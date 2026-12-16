@@ -2,7 +2,7 @@
  * @jest-environment node
  * @mutinybim-bare-kernel
  */
-import { indexFunctions } from "../src/function-index";
+import { indexNames } from "../src/function-index";
 import { KIT_ENTRIES, kitFunctionIndex } from "../src/reference";
 
 it("resolves every built-in name as before, including mixed case and duplicate keys", () => {
@@ -15,8 +15,8 @@ it("resolves every built-in name as before, including mixed case and duplicate k
 
 it("pages a large namespace in stable order and stops at the next namespace", () => {
   const names = Array.from({ length: 10_000 }, (_, i) => "kit.fn" + String(i).padStart(5, "0"));
-  const entries = ["before", ...names, "kitZ.after"].reverse().map(name => ({ ...KIT_ENTRIES[0]!, name }));
-  const index = indexFunctions(entries);
+  const entries = ["before", ...names, "kitZ.after"].reverse().map(name => ({ name }));
+  const index = indexNames(entries);
   const found: string[] = [];
   let offset: number | null = 0;
   while (offset !== null) {
@@ -29,6 +29,7 @@ it("pages a large namespace in stable order and stops at the next namespace", ()
   expect(found).toEqual(names);
   expect(index.list("kit.", names.length)).toEqual({ names: [], next: null });
   expect(index.list("missing")).toEqual({ names: [], next: null });
-  expect(index.find(names.at(-1)!)?.name).toBe(names.at(-1));
+  expect(index.find("kit.fn09999")?.name).toBe(names.at(-1));
+  expect(index.matches("KIT.fn09999")).toEqual([1]);
   expect(() => index.list("kit.", -1)).toThrow(RangeError);
 });
