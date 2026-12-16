@@ -1530,8 +1530,21 @@ function score(query: readonly string[], phrase: string, fields: readonly Search
 // to score it directly, so the two can't drift apart.
 
 const recipeSearchFields = (r: KitRecipe): SearchField[] => [{ text: r.topics.join(" "), weight: 4 }, { text: r.task, weight: 4 }, { text: r.name, weight: 3 }, { text: r.summary, weight: 1 }];
-const exampleSearchFields = (x: (typeof KIT_EXAMPLES)[number]): SearchField[] => [{ text: x.topics.join(" "), weight: 2 }, { text: x.title, weight: 2 }];
-const functionSearchFields = (e: KitEntry): SearchField[] => [{ text: e.topics.join(" "), weight: 3 }, { text: e.name, weight: 3 }, { text: e.summary, weight: 1 }, { text: kitOptions(e).join(" "), weight: 2 }];
+// A function's name and topics are as specific as a recipe's task and
+// topics. Examples often have a descriptive filename distinct from the
+// title. Keep incidental mentions in their descriptions at summary weight.
+const exampleSearchFields = (x: (typeof KIT_EXAMPLES)[number]): SearchField[] => [
+  { text: x.topics.join(" "), weight: 2 },
+  { text: x.name, weight: 2 },
+  { text: x.title, weight: 2 },
+  { text: x.builds, weight: 1 },
+];
+const functionSearchFields = (e: KitEntry): SearchField[] => [
+  { text: e.topics.join(" "), weight: 4 },
+  { text: e.name, weight: 4 },
+  { text: e.summary, weight: 1 },
+  { text: kitOptions(e).join(" "), weight: 2 },
+];
 const readSearchFields = (read: ScriptReadEntry): SearchField[] => [{ text: read.name, weight: 4 }, { text: read.label, weight: 3 }, { text: read.addOn, weight: 2 }];
 const commandSearchFields = (c: CommandEntry): SearchField[] => {
   const fields = commandOptions(c);

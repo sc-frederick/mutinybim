@@ -560,10 +560,10 @@ export default defineScript({
   },
   {
     name: "units.parse",
-    summary: "Read a displayed quantity as a measure. Choose the system that printed the text. Bare lengths use feet for imperial and millimetres for metric.",
+    summary: "Read a displayed quantity as a measure, including feet and inches or metric lengths with thousands separators. Choose the system that printed the text. Bare lengths use feet for imperial and millimetres for metric.",
     signature: 'parse(text: string, kind: string, unitSystem: "imperial" | "metric"): Measure',
     example: layout(`    const width = units.parse("1 524 mm", "length", "metric");\n    ctx.report("Width in feet", units.in_(width, "ft"));`),
-    topics: ["units", "parse", "schedule", "thousands", "metric", "imperial"],
+    topics: ["units", "parse", "schedule", "thousands", "metric", "imperial", "feet", "inches", "millimetres"],
   },
   {
     name: "units.in_",
@@ -2623,7 +2623,7 @@ export default defineScript({
   },
   {
     name: "documents.scheduleRows",
-    summary: "A schedule's rows as numbers and formatted display strings, on the model as the script has it so far: `rows[i].cells` (quantities in canonical SI by default, or converted into each column's resolved display unit when `{ units: \"display\" }` is passed), `rows[i].display` (formatted display-unit strings), `columns[i].unit` (resolved display unit), grand `totals` and formatted `displayTotals`, and `totalRows`. Form schedules (panels, feeders) are add-on reads (`electrical.loads`).",
+    summary: "Read a list schedule by id or name (such as Window Schedule or Door Schedule) from the current script model. Returns numbers and formatted strings: `rows[i].cells` (quantities in canonical SI by default, or converted into each column's resolved display unit when `{ units: \"display\" }` is passed), `rows[i].display` (formatted display-unit strings), `columns[i].unit` (resolved display unit), grand `totals` and formatted `displayTotals`, and `totalRows`. Form schedules (panels, feeders) are add-on reads (`electrical.loads`).",
     signature: "scheduleRows(ctx: ScriptContext, schedule: string, window?: ScheduleRowsOptions): ScheduleRows",
     example: layout(`${UNIT}\n    const rooms = documents.schedule(ctx, { name: "Room schedule", classes: ["arch.room"], columns: ["number", "name", "area"], sort: ["number"], totals: true });\n    const read = documents.scheduleRows(ctx, rooms, { units: "display" });\n    const areaUnit = read.columns.find((c) => c.id === "area")?.unit ?? "";\n    ctx.label(\`\${read.totalRows} rooms, total \${read.displayTotals.area ?? ""} (\${areaUnit})\`);`),
     topics: ["schedule rows", "read a schedule", "totals", "displayTotals", "display units", "formatted schedule", "room areas", "schedule values"],

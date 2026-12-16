@@ -15,7 +15,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`units.formatSlopeRatio`](#unitsformatsloperatio): Formats a dimensionless rise/run slope as an embankment/grading ratio (`0.25` -> `"4:1"`, `1/3` -> `"3:1"`).
 - [`units.formatBearingDms`](#unitsformatbearingdms): Formats an azimuth in degrees clockwise from north as a quadrant DMS survey bearing (`N 88°14'22" E`).
 - [`units.of`](#unitsof): A quantity of any kind in any unit the unit library knows (an airflow, a load, a pressure).
-- [`units.parse`](#unitsparse): Read a displayed quantity as a measure.
+- [`units.parse`](#unitsparse): Read a displayed quantity as a measure, including feet and inches or metric lengths with thousands separators.
 - [`units.in_`](#unitsin_): A measure's value in a unit (`units.in_(width, "in")` is 24 for a 24 in width).
 
 ## units.mm
@@ -257,13 +257,13 @@ export default defineScript({
 
 ## units.parse
 
-Read a displayed quantity as a measure. Choose the system that printed the text. Bare lengths use feet for imperial and millimetres for metric.
+Read a displayed quantity as a measure, including feet and inches or metric lengths with thousands separators. Choose the system that printed the text. Bare lengths use feet for imperial and millimetres for metric.
 
 ```ts
 parse(text: string, kind: string, unitSystem: "imperial" | "metric"): Measure
 ```
 
-Topics: units, parse, schedule, thousands, metric, imperial
+Topics: units, parse, schedule, thousands, metric, imperial, feet, inches, millimetres
 
 <details><summary>Example script</summary>
 
