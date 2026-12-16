@@ -5,7 +5,7 @@
 import { z } from "zod";
 import { COMMAND_POINT } from "@permitzip/bim-kernel";
 import { PACK_CONTRACT_VERSION, PACK_READ_POINT, PackSet, contribute, definePack, withPackSet } from "@permitzip/bim-kernel/packs";
-import { kitDeclarationLines, kitDeclarations, kitOptions, scriptCommands, searchReference } from "../src/reference";
+import { kitDeclarationLines, kitDeclarations, kitOptions, scriptCommands, searchCommands, searchReference } from "../src/reference";
 
 // Two model scopes can have identical manifests but different contributions.
 function fixture(field: string): PackSet {
@@ -39,6 +39,8 @@ it("keeps declarations, command options and read labels in the same pack scope a
       expect.objectContaining({ kind: "read", name: "scopeprobe.read", label: visible }),
     ]));
     expect(searchReference(hidden)).toEqual([]);
+    expect(searchCommands(visible)[0]?.type).toBe("scopeprobe_edit");
+    expect(searchCommands(hidden)).toEqual([]);
   }
   withPackSet(left, () => {
     check("westmarker", "eastmarker");
@@ -48,6 +50,7 @@ it("keeps declarations, command options and read labels in the same pack scope a
   expect(kitOptions(entry)).toEqual([]);
   expect(kitDeclarationLines("scopeprobe")).toEqual([]);
   expect(searchReference("scopeprobe")).toEqual([]);
+  expect(searchCommands("scopeprobe")).toEqual([]);
 });
 
 it.each([10, 1_000])("keeps the intended hits ahead of %i partial matches", count => {

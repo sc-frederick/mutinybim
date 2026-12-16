@@ -1,6 +1,6 @@
 /** @jest-environment node */
-import { searchReference, type KitEntry } from "../src/reference";
-import { probes, tuning, heldOut } from "./reference-queries";
+import { searchCommands, searchReference, type KitEntry } from "../src/reference";
+import { commandGuesses, probes, tuning, heldOut } from "./reference-queries";
 
 // A miss on the default eight-hit page contributes zero reciprocal rank.
 function ranks(search: typeof searchReference, cases: typeof probes) {
@@ -22,6 +22,19 @@ function checkRanks(search: typeof searchReference, { cases, first, three, page,
 }
 
 it.each(splits)("keeps useful results near the top ($split)", split => checkRanks(searchReference, split));
+
+it("keeps the intended commands near the top for guessed edit names", () => {
+  const positions = commandGuesses.map(([guess, target]) => searchCommands(guess).findIndex(c => c.type === target) + 1);
+  const within = (n: number) => positions.filter(r => r > 0 && r <= n).length;
+  expect(within(1)).toBeGreaterThanOrEqual(12);
+  expect(within(3)).toBeGreaterThanOrEqual(15);
+  expect(within(6)).toBeGreaterThanOrEqual(16);
+});
+
+it("ignores a generic verb alone but keeps exact names across word breaks", () => {
+  expect(searchCommands("create_foobar")).toEqual([]);
+  expect(searchCommands("create_textnote")[0]?.type).toBe("create_text_note");
+});
 
 it("finds the discovery probes in the first three hits", () => {
   const positions = ranks(searchReference, probes);

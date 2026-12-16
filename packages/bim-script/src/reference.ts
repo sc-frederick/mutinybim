@@ -712,10 +712,9 @@ function aliasesOf(type: string): readonly string[] {
     .map(([word]) => word);
 }
 
-/** One field a command takes: its name, and the words of its name and of its description. */
+/** One field a command takes: its name and description. */
 interface CommandOption {
   readonly name: string;
-  readonly words: ReadonlySet<string>;
   readonly doc: string;
 }
 
@@ -734,7 +733,7 @@ function commandOptions(entry: CommandEntry): readonly CommandOption[] {
   }
   const out = Object.entries(props)
     .filter(([k]) => k !== "type")
-    .map(([k, v]) => ({ name: k, words: new Set(words(k)), doc: isJson(v) && typeof v.description === "string" ? v.description : "" }));
+    .map(([k, v]) => ({ name: k, doc: isJson(v) && typeof v.description === "string" ? v.description : "" }));
   OPTIONS.set(entry.schema, out);
   return out;
 }
@@ -919,52 +918,25 @@ function matchedOptions(query: readonly string[], options: readonly string[]): s
 /** Closest `ctx.edit` commands to a query or guessed command name (e.g. `"add_sheet_note"` → `create_text_note`, `"cap_run_end"` → `route_run`, which takes capEnd). */
 export function searchCommands(query: string, limit = 6): readonly CommandEntry[] {
   const normalized = query.replace(/_/g, " ");
-  const q = words(normalized);
-  const phrase = normalizeSearchPhrase(normalized);
-  if (q.length === 0) return [];
-  const nouns = q.filter((w) => !GENERIC_COMMAND_VERBS.has(w));
-  const headNoun = nouns[nouns.length - 1];
-  const verb = q[0];
-  const hits: { entry: CommandEntry; score: number }[] = [];
-  for (const entry of scriptCommands()) {
-    const text = entry.type.replace(/_/g, " ");
-    const cmdWords = words(text);
-    const have = new Set(cmdWords);
-    const fields = commandOptions(entry);
-    let total = 0;
-    let nounMatches = 0;
-    for (const w of q) {
-      if (COMMAND_ALIASES[w]?.includes(entry.type)) {
-        total += 8;
-        nounMatches += 1;
-      } else if (have.has(w)) {
-        if (GENERIC_COMMAND_VERBS.has(w)) {
-          total += 1;
-        } else {
-          total += 4;
-          nounMatches += 1;
-        }
-      } else if (!GENERIC_COMMAND_VERBS.has(w) && w.length >= 4 && cmdWords.some((cw) => cw.includes(w) || (cw.length >= 4 && w.includes(cw)))) {
-        total += 2;
-        nounMatches += 1;
-      } else if (!GENERIC_COMMAND_VERBS.has(w) && fields.some((f) => f.words.has(w))) {
-        // A field adds weight to a command its name already matched; alone, it names no command.
-        total += 1;
-      }
-    }
-    if (nouns.length > 0 && nounMatches === 0) continue;
-    // The guess spells one of the command's fields (`cap_run_end` → capEnd): more than a word a field happens to share.
-    if (fields.some((f) => nouns.filter((w) => f.words.has(w)).length >= 2)) total += 3;
-    if (headNoun && have.has(headNoun)) total += 2;
-    // The guess's own verb is the command's (`rotate_part` → rotate_elements): that says more than a shared noun.
-    if (verb && !GENERIC_COMMAND_VERBS.has(verb) && cmdWords[0] === verb) total += 4;
-    if (phrase.length > 3 && text.includes(phrase)) total += 4;
-    if (total > 0) hits.push({ entry, score: text === phrase ? EXACT_NAME : total });
-  }
-  return hits
-    .sort((a, b) => b.score - a.score || a.entry.type.localeCompare(b.entry.type))
+  // A sheet note is a text note. Matching "sheet" instead favors sheet markup.
+  const guessed = normalized.replace(/\bsheet[\s-]+notes?\b/i, "text note");
+  // The preposition "at" alone would suggest every command with an at coordinate.
+  const q = words(guessed).filter(w => w !== "at");
+  if (!q.length) return [];
+  const pack = referenceSearch();
+  const groups = [pack.base.commands, pack.commands];
+  // A generic verb alone would fill the page for create_foobar. Keep exact name matching.
+  const specific = q.filter(w => !GENERIC_COMMAND_VERBS.has(w) || Object.hasOwn(COMMAND_ALIASES, w));
+  const unmatched = specific.length > 0 && !specific.some(w => groups.some(group => group.frequency(w)));
+  // Count only commands for IDF so aliases like "update" compete with part names.
+  const terms = searchQuery(unmatched ? [] : q, normalizeSearchPhrase(normalized), groups);
+  return groups
+    .flatMap(group => Array.from(group.score(terms), ([pos, score]) => ({
+      entry: indexedRow(group.entries, pos).command, score,
+    })))
+    .sort((a, b) => b.score - a.score || commandOrder(a.entry, b.entry))
     .slice(0, limit)
-    .map((h) => h.entry);
+    .map(h => h.entry);
 }
 
 /** Edits (insert, delete, substitute) that turn `a` into `b`. */

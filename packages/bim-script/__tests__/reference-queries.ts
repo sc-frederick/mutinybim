@@ -349,3 +349,27 @@ export const heldOut: readonly (readonly [string, string])[] = [
   ["wall door room", "building.spaceInWalls"],
   ["working clearance", "checks.clashes"],
 ];
+
+// Direct searchCommands targets from did-you-mean, lint and reference tests.
+// update_part must suggest both commands. For cap guesses, count only the
+// command itself, even when the reference can also suggest the cap recipe.
+export const commandGuesses: readonly (readonly [string, string])[] = [
+  ["rotate_part", "rotate_elements"],
+  ["rotate_element", "rotate_elements"],
+  ["set_part_mark", "set_parameters"],
+  ["update_part", "set_parameters"],
+  ["update_part", "set_element_values"],
+  ["create_levels", "create_level"],
+  ["add_sheet_note", "create_text_note"],
+  ["delete_viewport", "remove_viewport"],
+  ["set_schedule_cell", "edit_schedule"],
+  ["define_part_type", "save_part_types"],
+  ["cap_run_end", "route_run"],
+  ["create_run_fitting", "route_run"],
+  ["cap_run", "route_run"],
+  ["cap_open_end", "route_run"],
+  ["place_cap", "route_run"],
+  ["place_fitting", "route_run"],
+  // #1091 CK-01 replaced the unknown command in the next successful preview.
+  ["add_members_to_service_link", "add_link_members"],
+];
