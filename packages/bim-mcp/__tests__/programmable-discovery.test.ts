@@ -13,7 +13,10 @@ describe("programmable discovery experiment", () => {
   beforeAll(async () => {
     await client.connect(new StdioClientTransport({
       command: process.execPath,
-      args: [resolve(__dirname, "../bin/mutinybim-mcp.mjs"), "--stdio", "--read-only"],
+      args: [
+        "--import", "tsx", "--import", resolve(__dirname, "fixtures/discovery-add-on.ts"),
+        resolve(__dirname, "../bin/mutinybim-mcp.mjs"), "--stdio", "--read-only",
+      ],
       env: { MUTINYBIM_REFERENCE_INDEX: "programmable" },
     }));
   }, 60_000);
@@ -46,6 +49,41 @@ describe("programmable discovery experiment", () => {
       .toEqual({ result: [true, null, true] });
     expect(await reference({ discover: 'k => k.list("ctx.", -1)' })).toHaveProperty("refused");
     expect(await reference({ topic: "ctx.edit" })).toHaveProperty("signature");
+  });
+
+  it("scopes search, topics and declarations to the requested add-on for one call", async () => {
+    const discover = `kit => [
+      kit.search("optintest.answer").some(h => h.name === "optintest.answer"), kit.topic("optintest.answer")?.label,
+      kit.search("optintest_edit").some(h => h.name === "optintest_edit"), kit.lines("optintest_marker").length,
+      kit.declarations("optintest_marker").includes("optintest_marker")
+    ]`;
+    const unscoped = { result: [false, null, false, 0, false] };
+    expect(await reference({ discover })).toEqual(unscoped);
+    expect(await reference({ discover, target_add_ons: ["optintest"] })).toEqual({
+      result: [true, "Opt-in answer", true, 1, true],
+    });
+    expect(await reference({ discover })).toEqual(unscoped);
+  });
+
+  it("repeats the add-on lookup on each page", async () => {
+    const args = {
+      discover: 'k => ["x".repeat(3100), k.topic("optintest.answer").name.padEnd(3100)]',
+      target_add_ons: ["optintest"],
+    };
+    const page = await reference(args);
+    expect(page.next_offset).toBe(1);
+    expect(await reference({ ...args, offset: page.next_offset })).toMatchObject({
+      result: ["optintest.answer".padEnd(3100)], next_offset: null,
+    });
+  });
+
+  it.each([
+    { target_add_ons: ["missing"] },
+    { target_add_ons: ["optintest", "optintest"] },
+  ])("refuses $target_add_ons like direct search", async ({ target_add_ons }) => {
+    const direct = await reference({ search: "wall", target_add_ons });
+    expect(direct).toHaveProperty("refused");
+    expect(await reference({ discover: "k => 1", target_add_ons })).toEqual(direct);
   });
 
   it("keeps exact names ahead of the sending scripts hint on both paths", async () => {
@@ -161,8 +199,8 @@ describe("programmable discovery experiment", () => {
   });
 
   it("rejects mixed selectors, oversized responses and runaway queries, then serves a fresh runtime", async () => {
-    expect(await reference({ discover: "kit => 1", command: "edit_ceiling", context: 5 }))
-      .toEqual({ refused: expect.stringMatching(/command.*context/) });
+    expect(await reference({ discover: "kit => 1", target_add_ons: ["optintest"], command: "edit_ceiling", context: 5 }))
+      .toEqual({ refused: expect.stringMatching(/^Remove command, context\..*target_add_ons/) });
     expect(await reference({ discover: "kit => 'x'.repeat(6001)" })).toEqual({ refused: expect.stringMatching(/6000.*slice.*next_offset/) });
     expect(await reference({ discover: "kit => { while (true) {} }" })).toHaveProperty("refused");
     expect(await reference({ discover: "kit => Array.from({length:17}, () => kit.example('missing'))" })).toHaveProperty("refused");

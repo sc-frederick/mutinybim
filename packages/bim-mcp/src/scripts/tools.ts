@@ -2130,10 +2130,13 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
       try {
         if (programmable && (args.discover !== undefined || args.offset !== undefined)) {
           if (!args.discover) return failure("Repeat the discover expression with offset set to next_offset.");
-          const extras = Object.keys(args).filter(key => key !== "discover" && key !== "offset");
-          if (extras.length) return failure(`Remove ${extras.join(", ")}. Pass discover with only an optional offset.`);
+          const extras = Object.keys(args).filter(key => key !== "discover" && key !== "offset" && key !== "target_add_ons");
+          if (extras.length) return failure(`Remove ${extras.join(", ")}. Pass discover with optional offset and target_add_ons.`);
+          const scope = args.target_add_ons && targetAddOnSet(args.target_add_ons);
+          if (scope && "refused" in scope) return failure(scope.refused);
           try {
-            return { content: [{ type: "text" as const, text: await discover(args.discover, args.offset) }] };
+            const text = await discover(args.discover, scope ? referenceTopic : kitReferenceTopic, args.offset, scope?.set);
+            return { content: [{ type: "text" as const, text }] };
           } catch (error) {
             return failure(error instanceof Error ? error.message : "Discovery failed");
           }

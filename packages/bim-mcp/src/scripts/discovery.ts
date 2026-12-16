@@ -1,14 +1,15 @@
-import { KIT_ENTRIES, KIT_EXAMPLES, allKitRecipes, kitDeclarationLines, kitDeclarations, kitFunctionIndex, referenceTopic, searchReference } from "@permitzip/bim-script";
+import { withPackSet, type PackSet } from "@permitzip/bim-kernel/packs";
+import { KIT_ENTRIES, KIT_EXAMPLES, allKitRecipes, kitDeclarationLines, kitDeclarations, kitFunctionIndex, searchReference } from "@permitzip/bim-script";
 import { MAX_GREP_CONTEXT } from "./source-inspect";
 
 export const programmableDiscovery = () => process.env.MUTINYBIM_REFERENCE_INDEX === "programmable";
 
 export const discoveryGuide = {
-  discover: "Batch up to 16 lookups in one synchronous JS arrow. Return only needed fields. Lists page by row over 6000 characters. Mixed batches page as {key,value} rows or {key,json_part} fragments. Repeat the same deterministic query with offset set to next_offset.",
+  discover: "Batch up to 16 lookups in one synchronous JS arrow. Pass target_add_ons:[id] for opt-in reads and commands. Return only needed fields. Lists page by row over 6000 characters. Mixed batches page as {key,value} rows or {key,json_part} fragments. Repeat the same deterministic query and target_add_ons with offset=next_offset.",
   kit: "kit.list(prefix, offset=0) -> {names,next} up to 32 function names. kit.signature(name) -> text or null. kit.search(words) -> ranked hits. kit.topic(name) -> details. kit.example(name) -> source. kit.lines(term) -> string[] of matching declaration lines. kit.declarations(term) -> text.",
   sample: 'kit => kit.list("building.wall").names.slice(0,4).map(n => [n, kit.signature(n)])',
   workflow: "Copy the closest example. Use bim_check_output, then bim_run_script, inspect preview, apply only with approval.",
-  other: "Direct search, topic, example, namespace, command, stage and script_id lookups still work.",
+  other: "Direct search, topic, example, namespace, command, stage and script_id lookups still work. grep searches kit declarations literally (context capped at 5).",
 };
 
 const limit = 6000;
@@ -123,7 +124,7 @@ function page(output: string, offset: number): string {
 
 // Fresh WASM runtime per call. Only primitive strings cross the boundary.
 // No model, file, saved script, network or module loader is provided to the guest.
-export async function discover(source: string, offset = 0): Promise<string> {
+export async function discover(source: string, referenceTopic: (name: string) => unknown, offset = 0, packs?: PackSet): Promise<string> {
   const { getQuickJS } = await import("quickjs-emscripten");
   const engine = await getQuickJS();
   const vm = engine.newContext();
@@ -173,7 +174,8 @@ export async function discover(source: string, offset = 0): Promise<string> {
     });
     read.consume(handle => vm.setProp(vm.global, "read", handle));
     vm.newString(source).consume(handle => vm.setProp(vm.global, "query", handle));
-    const result = vm.evalCode(`
+    // Pack scopes are synchronous. All guest reads run during evaluation, after WASM startup.
+    const result = withPackSet(packs, () => vm.evalCode(`
       (() => {
         const get = (op, arg = "", start = 0) => JSON.parse(read(op, arg, start));
         const kit = {
@@ -191,7 +193,7 @@ export async function discover(source: string, offset = 0): Promise<string> {
         if (value === undefined || typeof value?.then === "function") return "";
         return JSON.stringify({result: value});
       })()
-    `, "discover.js", { type: "global" });
+    `, "discover.js", { type: "global" }));
     if (result.error) {
       const detail = result.error.consume(handle => vm.getString(handle).slice(0, 300));
       if (refusal) throw new Error(refusal);
