@@ -4,7 +4,7 @@ import { MAX_GREP_CONTEXT } from "./source-inspect";
 export const programmableDiscovery = () => process.env.MUTINYBIM_REFERENCE_INDEX === "programmable";
 
 export const discoveryGuide = {
-  discover: "Batch up to 16 lookups in one synchronous JS arrow. Return only needed fields. Lists and objects of lists over 6000 characters page by whole rows. Repeat the same deterministic query with offset set to next_offset.",
+  discover: "Batch up to 16 lookups in one synchronous JS arrow. Return only needed fields. Lists page by row over 6000 characters. Mixed batches page as {key,value} rows or {key,json_part} fragments. Repeat the same deterministic query with offset set to next_offset.",
   kit: "kit.list(prefix, offset=0) -> {names,next} up to 32 function names. kit.signature(name) -> text or null. kit.search(words) -> ranked hits. kit.topic(name) -> details. kit.example(name) -> source. kit.lines(term) -> string[] of matching declaration lines. kit.declarations(term) -> text.",
   sample: 'kit => kit.list("building.wall").names.slice(0,4).map(n => [n, kit.signature(n)])',
   workflow: "Copy the closest example. Use bim_check_output, then bim_run_script, inspect preview, apply only with approval.",
@@ -41,14 +41,55 @@ function isList(value: unknown): value is unknown[] {
   return Array.isArray(value);
 }
 
+// Pick one format for the entire batch, even if a large item comes late.
+// For an ordinary list, reserve the same continuation width as page().
+function needsKeyedRows(batch: object): boolean {
+  if (!isList(batch)) return !Object.values(batch).every(isList);
+  const total = batch.length;
+  const header = JSON.stringify({ result: [], offset: 0, total_rows: total, next_offset: total > 9999 ? total : null });
+  const available = limit - header.length + 1; // count the offset digits below
+  return batch.some((item, i) => {
+    if (typeof item !== "string" && (!item || typeof item !== "object")) return false;
+    return JSON.stringify(item).length + String(i).length > available;
+  });
+}
+
+type BatchRow = { key: string | number; value: unknown } | { key: string | number; json_part: string };
+
+// Keep each lookup intact when possible. JSON fragments also handle oversized
+// nested values without requiring a separate cursor for every level.
+function batchRows(batch: object) {
+  const rows: BatchRow[] = [];
+  for (const [name, value] of Object.entries(batch)) {
+    const key = isList(batch) ? Number(name) : name;
+    // Reserve the envelope, paging hint and row labels. Re-encoding serialized
+    // JSON at most doubles quotes and backslashes.
+    const available = limit - 256 - JSON.stringify(key).length;
+    if (available < 256) throw new Error("Discovery key too long. Use shorter keys to page this batch.");
+    const json = JSON.stringify(value);
+    if (json.length <= available) {
+      rows.push({ key, value });
+    } else {
+      const size = Math.floor(available / 2);
+      for (let i = 0; i < json.length; i += size) rows.push({ key, json_part: json.slice(i, i + size) });
+    }
+  }
+  return rows;
+}
+
 // Page whole rows only. Parallel lists share a row offset, so a batched query
 // keeps its keys and each list can be reconstructed by concatenating its pages.
 function page(output: string, offset: number): string {
   if (output.length <= limit && offset === 0) return output;
   const narrow = "Discovery exceeds 6000 characters. Use text.slice(0, 2000) or return a list of short rows such as kit.lines('WallSpec'). Repeat with offset=next_offset to page lists.";
   if (output.length > 256_000) throw new Error(narrow);
-  const value: unknown = JSON.parse(output).result;
-  if (!value || typeof value !== "object") throw new Error(offset ? "Offset requires a list." : narrow);
+  const batch: unknown = JSON.parse(output).result;
+  if (!batch || typeof batch !== "object") {
+    throw new Error(offset ? "Offset requires a list or object." : narrow + " Wrap long text in [text] to page it.");
+  }
+  const keyed = needsKeyedRows(batch);
+  const value = keyed ? batchRows(batch) : batch;
+  const paging = keyed ? "Join any json_part strings by key in order, then JSON.parse. Repeat with offset=next_offset." : undefined;
   const columns: [string, unknown[]][] = [];
   let total = 0;
   const entries: [string, unknown][] = Object.entries(isList(value) ? { rows: value } : value);
@@ -62,11 +103,11 @@ function page(output: string, offset: number): string {
   function render(end: number): string {
     const result = isList(value) ? value.slice(offset, end)
       : Object.fromEntries(columns.map(([key, rows]) => [key, rows.slice(offset, end)]));
-    return JSON.stringify({ result, offset, total_rows: total, next_offset: end < total ? end : null });
+    return JSON.stringify({ result, offset, total_rows: total, next_offset: end < total ? end : null, paging });
   }
 
   // Reserve space for the longest continuation marker, then count encoded
-  // items and separators once. A late page never serializes earlier rows.
+  // items and separators for the requested page.
   let end = offset;
   let remaining = limit - render(offset).length - (Math.max(String(total).length, 4) - String(offset).length);
   while (end < total) {

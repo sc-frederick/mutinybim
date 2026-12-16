@@ -116,6 +116,50 @@ describe("programmable discovery experiment", () => {
     }
   });
 
+  // Overflowing batches from the b3 programmable discovery traces.
+  it.each([
+    "k=>({hits:k.search('rebound space'),ctx:k.list('ctx.'),use:k.search('space use catalog')})",
+    "kit => ({panel:kit.search('panel'),transformer:kit.search('transformer'),feeder:kit.search('feeder'),level:kit.signature('building.level')})",
+    'kit => [kit.declarations("PlanPoint"),kit.example("building.grid"),kit.example("building.column"),kit.search("defineScript").slice(0,5),kit.topic("script")]',
+    'k=>[k.lines("insulat"),k.lines("wrap")]',
+  ])("reassembles every mixed batch value in order from %s", async (discover) => {
+    const entries = new Map<string | number, unknown>();
+    const parts = new Map<string | number, string>();
+    let offset = 0;
+    for (;;) {
+      const page = await reference({ discover, offset });
+      expect(page).toMatchObject({ offset, result: expect.any(Array) });
+      expect(JSON.stringify(page).length).toBeLessThanOrEqual(6000);
+      if (!Array.isArray(page.result)) throw new Error("Expected entry rows");
+      for (const row of page.result) {
+        if ("json_part" in row) {
+          expect(page.paging).toMatch(/join.*json_part.*JSON.parse.*next_offset/i);
+          parts.set(row.key, (parts.get(row.key) ?? "") + row.json_part);
+          entries.set(row.key, undefined);
+        } else {
+          expect(entries.has(row.key)).toBe(false);
+          entries.set(row.key, row.value);
+        }
+      }
+      offset += page.result.length;
+      if (page.next_offset === null) {
+        expect(page.total_rows).toBe(offset);
+        break;
+      }
+      expect(page.next_offset).toBe(offset);
+      expect(page.result.length).toBeGreaterThan(0);
+    }
+    for (const [key, json] of parts) entries.set(key, JSON.parse(json));
+    const result = entries.has(0) ? [...entries.values()] : Object.fromEntries(entries);
+    // Compare against the unpaged JSON in bounded slices from independent calls.
+    const json = JSON.stringify(result);
+    expect(json.length).toBeGreaterThan(6000);
+    for (let i = 0; i <= json.length; i += 2000) {
+      expect(await reference({ discover: `k => JSON.stringify((${discover})(k)).slice(${i}, ${i + 2000})` }))
+        .toEqual({ result: json.slice(i, i + 2000) });
+    }
+  });
+
   it("rejects mixed selectors, oversized responses and runaway queries, then serves a fresh runtime", async () => {
     expect(await reference({ discover: "kit => 1", command: "edit_ceiling", context: 5 }))
       .toEqual({ refused: expect.stringMatching(/command.*context/) });
