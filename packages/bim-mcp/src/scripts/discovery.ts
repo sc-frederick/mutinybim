@@ -1,4 +1,5 @@
-import { KIT_ENTRIES, KIT_EXAMPLES, allKitRecipes, kitDeclarationLines, kitFunctionIndex, referenceTopic, searchReference } from "@permitzip/bim-script";
+import { KIT_ENTRIES, KIT_EXAMPLES, allKitRecipes, kitDeclarationLines, kitDeclarations, kitFunctionIndex, referenceTopic, searchReference } from "@permitzip/bim-script";
+import { MAX_GREP_CONTEXT } from "./source-inspect";
 
 export const programmableDiscovery = () => process.env.MUTINYBIM_REFERENCE_INDEX === "programmable";
 
@@ -12,6 +13,30 @@ export const discoveryGuide = {
 
 const limit = 6000;
 
+// Keep the indexed literal matches (including duplicates) in declaration order.
+// Only explicit context needs the full text. Script grep interprets regexes and numbers lines.
+export function grepDeclarations(term: string, context = 0): string {
+  const matches = kitDeclarationLines(term);
+  const radius = Math.min(context, MAX_GREP_CONTEXT);
+  const lines = radius && matches.length ? kitDeclarations().split("\n") : matches;
+  const result: string[] = [];
+  let remaining = limit - JSON.stringify({ result, truncated: false }).length;
+  let cursor = 0;
+  let end = 0;
+  for (const match of matches) {
+    const index = lines.indexOf(match, cursor);
+    cursor = index + 1;
+    const start = Math.max(end, index - radius);
+    end = cursor + radius;
+    for (const line of lines.slice(start, end)) {
+      remaining -= JSON.stringify(line).length + (result.length ? 1 : 0);
+      if (remaining < 0) return JSON.stringify({ result, truncated: true });
+      result.push(line);
+    }
+  }
+  return JSON.stringify({ result, truncated: false });
+}
+
 function isList(value: unknown): value is unknown[] {
   return Array.isArray(value);
 }
@@ -20,7 +45,7 @@ function isList(value: unknown): value is unknown[] {
 // keeps its keys and each list can be reconstructed by concatenating its pages.
 function page(output: string, offset: number): string {
   if (output.length <= limit && offset === 0) return output;
-  const narrow = "Discovery exceeds 6000 characters. Select fewer fields or slice long text before returning it.";
+  const narrow = "Discovery exceeds 6000 characters. Use text.slice(0, 2000) or return a list of short rows such as kit.lines('WallSpec'). Repeat with offset=next_offset to page lists.";
   if (output.length > 256_000) throw new Error(narrow);
   const value: unknown = JSON.parse(output).result;
   if (!value || typeof value !== "object") throw new Error(offset ? "Offset requires a list." : narrow);
@@ -96,7 +121,7 @@ export async function discover(source: string, offset = 0): Promise<string> {
         case "lines": {
           readText ||= operation === "text";
           const term = name.trim().toLowerCase();
-          if (!term) return refuse("Supply a declaration name or keyword");
+          if (!term) return refuse("Supply a nonempty keyword, e.g. kit.lines('WallSpec'). For nearby lines use { grep: 'WallSpec', context: 3 } without discover.");
           return vm.newString(JSON.stringify(kitDeclarationLines(term)));
         }
         case "functions": return vm.newString(JSON.stringify(KIT_ENTRIES.map(({ name, summary, signature }) => ({ name, summary, signature }))));
@@ -127,11 +152,17 @@ export async function discover(source: string, offset = 0): Promise<string> {
       })()
     `, "discover.js", { type: "global" });
     if (result.error) {
-      result.error.dispose();
+      const detail = result.error.consume(handle => vm.getString(handle).slice(0, 300));
       if (refusal) throw new Error(refusal);
       if (performance.now() > deadline) throw new Error("Discovery exceeded 250 ms. Narrow the search before processing results.");
-      if (readText) throw new Error("Query failed. kit.declarations(term) returns text. Use kit.lines(term).filter(...) for rows.");
-      throw new Error("Check the JS expression. Pass a synchronous arrow such as kit => kit.search('wall').map(h => h.name).");
+      let hint = 'Pass a synchronous JS arrow, e.g. kit => kit.search("wall").';
+      if (!source.includes("=>")) hint = 'For keywords use { search: "wall" }. ' + hint;
+      else if (detail.includes("null")) hint = "kit.topic and kit.example can return null. Check the name or use optional chaining.";
+      else if (detail.includes("not a function")) {
+        hint = 'kit.topic returns an object or null. kit.search returns a list. For commands use { command: "..." } separately.';
+        if (readText) hint = "kit.declarations returns text. Use kit.lines(term) for array methods. kit.topic returns an object or null.";
+      }
+      throw new Error(`${detail} ${hint}`);
     }
     const output = result.value.consume(handle => vm.getString(handle));
     if (!output || output === "{}") throw new Error("Return a synchronous JSON value from kit => ...");

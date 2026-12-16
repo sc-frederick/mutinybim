@@ -54,14 +54,35 @@ describe("programmable discovery experiment", () => {
     expect(await reference({ discover: 'kit => kit.search("TextReplaceOp")[0].name' })).toEqual({ result: search });
   });
 
+  it("returns the same declaration lines through grep and kit.lines", async () => {
+    const direct = await reference({ grep: "PlaceDamperSpec" });
+    expect(direct.result).toContain("export interface PlaceDamperSpec {");
+    expect(await reference({ discover: 'k => k.lines("PlaceDamperSpec")' })).toEqual({ result: direct.result });
+  });
+
+  it("suggests grep when lines is a search string instead of a range", async () => {
+    expect(await reference({ lines: "system: {" })).toEqual({ refused: expect.stringContaining("grep") });
+  });
+
+  it("points plain words to search and reports the JS error for a missing example", async () => {
+    expect(await reference({ discover: "panel schedule" })).toEqual({ refused: expect.stringContaining("search") });
+    expect(await reference({ discover: 'k => [k.declarations("WallSpec"), k.example("missing").slice(0, 10)]' }))
+      .toEqual({ refused: expect.stringMatching(/TypeError: .*slice.*null/) });
+  });
+
+  it("points unsupported command calls to the direct selector", async () => {
+    expect(await reference({ discover: 'k => k.command("set_parameters")' }))
+      .toEqual({ refused: expect.stringMatching(/TypeError: .*command:/) });
+  });
+
   it("keeps declaration text compatible and suggests a line lookup for array operations", async () => {
     expect(await reference({ discover: 'k => k.declarations("cap").filter(Boolean)' }))
-      .toEqual({ refused: expect.stringContaining("kit.lines") });
+      .toEqual({ refused: expect.stringMatching(/TypeError: .*kit.lines/) });
     expect(await reference({ discover: `k => {
       const lines = k.lines("cap").filter(Boolean);
       return [lines.length > 0, lines.join("\\n") === k.declarations("CAP")];
     }` })).toEqual({ result: [true, true] });
-    expect(await reference({ discover: 'k => k.lines("  ")' })).toEqual({ refused: expect.stringContaining("keyword") });
+    expect(await reference({ discover: 'k => k.lines("  ")' })).toEqual({ refused: expect.stringMatching(/keyword.*grep.*context/) });
   });
 
   it("pages complete examples without splitting source or retaining a cursor", async () => {
@@ -82,7 +103,7 @@ describe("programmable discovery experiment", () => {
       expect(await reference({ discover: `k => k.example("${name}")` })).toEqual({ result: rows[i] });
     }
     expect(await reference({ discover, offset: names.length })).toHaveProperty("refused");
-    expect(await reference({ offset: 1 })).toHaveProperty("refused");
+    expect(await reference({ offset: 1 })).toEqual({ refused: expect.stringContaining("discover") });
   });
 
   it("pages uneven named lists together and preserves row order", async () => {
@@ -96,8 +117,9 @@ describe("programmable discovery experiment", () => {
   });
 
   it("rejects mixed selectors, oversized responses and runaway queries, then serves a fresh runtime", async () => {
-    expect(await reference({ discover: "kit => 1", topic: "ctx.edit" })).toHaveProperty("refused");
-    expect(await reference({ discover: "kit => 'x'.repeat(6001)" })).toEqual({ refused: expect.stringContaining("6000") });
+    expect(await reference({ discover: "kit => 1", command: "edit_ceiling", context: 5 }))
+      .toEqual({ refused: expect.stringMatching(/command.*context/) });
+    expect(await reference({ discover: "kit => 'x'.repeat(6001)" })).toEqual({ refused: expect.stringMatching(/6000.*slice.*next_offset/) });
     expect(await reference({ discover: "kit => { while (true) {} }" })).toHaveProperty("refused");
     expect(await reference({ discover: "kit => Array.from({length:17}, () => kit.example('missing'))" })).toHaveProperty("refused");
     expect(await reference({ discover: "kit => [typeof process, typeof fetch, typeof require, typeof kit.model]" }))

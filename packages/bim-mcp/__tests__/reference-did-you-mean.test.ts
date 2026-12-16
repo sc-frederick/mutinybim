@@ -15,7 +15,7 @@ import { installModelSetupHost } from "@permitzip/bim-kernel";
 import { PACK_READ_POINT, contribute, definePack, type Pack } from "@permitzip/bim-kernel/packs";
 import { addOnPack } from "../../bim-script-runner/__tests__/fixtures/opt-in-showcase";
 import { LOCAL_SCHEMAS, createBimToolServer } from "@permitzip/bim-mcp";
-import { KIT_RECIPES, RECIPE_STAGES, recipesForStage } from "@permitzip/bim-script";
+import { KIT_RECIPES, RECIPE_STAGES, kitDeclarationLines, recipesForStage } from "@permitzip/bim-script";
 import { createLocalHost, startInMemoryModelServer, starterModel, type LocalModelServer } from "@permitzip/bim-mcp/local";
 
 const REPO_ROOT = resolve(__dirname, "../../..");
@@ -200,7 +200,26 @@ describe("reference-did-you-mean", () => {
     expect(first?.summary).toContain("documents.exportModel");
   });
 
-  it("leaves out a type hit it can't read outside programmable discovery", async () => {
+  it("greps literal kit declarations by default and includes adjacent fields on request", async () => {
+    const grep = "placedamperspec";
+    expect(await reference({ grep })).toEqual({ result: kitDeclarationLines(grep), truncated: false });
+    const answer = await reference({ grep, context: 3 });
+    expect(answer.result).toEqual(expect.arrayContaining(["export interface PlaceDamperSpec {", expect.stringContaining("readonly segment:")]));
+    expect(await reference({ grep, context: 25 })).toEqual(await reference({ grep, context: 5 }));
+    expect(await reference({ grep: "PlaceDamper.*" })).toEqual({ result: [], truncated: false });
+    expect(await reference({ topic: "ctx.edit", grep })).toHaveProperty("signature");
+  });
+
+  it("caps broad declaration grep and explains how to search without a script", async () => {
+    const answer = await reference({ grep: "readonly", context: 5 });
+    expect(answer).toMatchObject({ truncated: true, result: expect.arrayContaining([expect.stringContaining("readonly")]) });
+    expect(JSON.stringify(answer).length).toBeLessThanOrEqual(6000);
+    for (const args of [{ lines: { start: 1 } }, { context: 2 }]) {
+      expect(await reference(args)).toEqual({ refused: expect.stringContaining("grep alone") });
+    }
+  });
+
+  it("keeps type hits out of the default ranked search", async () => {
     const hits = (await reference({ search: "TextReplaceOp" })).hits as { kind: string }[];
     expect(hits.some((h) => h.kind === "type")).toBe(false);
   });

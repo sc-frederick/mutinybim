@@ -1,5 +1,5 @@
 import { stringifyToolJson } from "../answers";
-import { discover, discoveryGuide, programmableDiscovery } from "./discovery";
+import { discover, discoveryGuide, grepDeclarations, programmableDiscovery } from "./discovery";
 import { agentLevers } from "../levers";
 import { createHash } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -1492,7 +1492,7 @@ function referenceTopic(name: string) {
  */
 function searchHits(query: string) {
   let whole = 0;
-  // Only programmable discovery can read a type's declaration, so other modes leave type hits out.
+  // Type hits point at kit.lines, which only programmable discovery offers.
   const programmable = programmableDiscovery();
   const found = searchReference(query).filter((h) => programmable || h.kind !== "type").map((h) => {
     if (h.kind === "type") return { ...h, read: `kit.lines("${h.name}")` };
@@ -2103,8 +2103,8 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
       title: "Script kit reference",
       annotations: READ_ONLY_TOOL,
       description: programmable
-        ? "discover takes a synchronous JS arrow. kit => kit.list('routes.').names.slice(0,5).map(n => [n,kit.signature(n)]). kit.list(prefix,offset=0) returns {names,next}. Also kit.search(words), kit.topic(name), kit.example(name), kit.lines(term) for TypeScript string[] or kit.declarations(term) for text. Repeat with offset=next_offset for more rows. No args for help. Direct lookups still work."
-        : "Read once before writing a script. No args: index. stage: recipes. namespace(+search)/search/topic/example/command: lookup. library: saved scripts. script_id: inspect.",
+        ? "discover takes a synchronous JS arrow. kit => kit.list('routes.').names.slice(0,5).map(n => [n,kit.signature(n)]). kit.list(prefix,offset=0) returns {names,next}. Also kit.search(words), kit.topic(name), kit.example(name), kit.lines(term) for TypeScript string[] or kit.declarations(term) for text. Repeat with offset=next_offset for more rows. No args for help. grep searches kit declarations literally (context capped at 5)."
+        : "Read first. No args: index. stage: recipes. namespace/search/topic/example/command. grep kit declarations literally (±5). script_id/library: scripts.",
       inputSchema: {
         ...(programmable ? {
           discover: z.string().trim().min(1).max(3000).optional(),
@@ -2121,17 +2121,17 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
         key: z.string().max(120).optional(),
         version: z.string().max(40).optional(),
         script_id: z.string().min(1).max(120).optional(),
-        lines: z.object({ start: z.number().int().min(1), end: z.number().int().min(1).optional() }).optional(),
+        lines: z.object({ start: z.number().int().min(1), end: z.number().int().min(1).optional() }, { error: "Use lines: { start, end } with a script, or grep for declaration text." }).optional(),
         grep: z.string().min(1).max(200).optional(),
-        context: z.number().int().min(0).max(5).optional(),
+        context: z.number().int().min(0).optional(),
       },
     },
     async (args, extra) => {
       try {
         if (programmable && (args.discover !== undefined || args.offset !== undefined)) {
-          if (!args.discover || Object.keys(args).some(key => key !== "discover" && key !== "offset")) {
-            return failure("Pass discover with only an optional offset.");
-          }
+          if (!args.discover) return failure("Repeat the discover expression with offset set to next_offset.");
+          const extras = Object.keys(args).filter(key => key !== "discover" && key !== "offset");
+          if (extras.length) return failure(`Remove ${extras.join(", ")}. Pass discover with only an optional offset.`);
           try {
             return { content: [{ type: "text" as const, text: await discover(args.discover, args.offset) }] };
           } catch (error) {
@@ -2165,11 +2165,13 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
         if (!detail && args.library) {
           return await libraryAnswer(helpers, extra, args.library, args.key, args.version, { lines: args.lines, grep: args.grep, context: args.context });
         }
-        if (!detail && (args.lines !== undefined || args.grep !== undefined || args.context !== undefined)) {
-          return failure('Pass script_id or library: "read" (with key) when using lines, grep, or context.');
+        if (!detail && (args.lines || (args.context !== undefined && !args.grep))) {
+          return failure('Pass script_id or library: "read" with key for script lines. Use grep alone to search kit declarations, optionally with context.');
         }
-        const blocked = detail ? null : await machineWords(helpers, extra);
-        const answer = () => referenceDetail(args) ?? json({ script_machine: blocked ? { ready: false, message: blocked } : { ready: true }, ...(programmable ? discoveryGuide : referenceIndex(helpers.previews !== undefined)) });
+        const blocked = detail || args.grep ? null : await machineWords(helpers, extra);
+        const answer = () => !detail && args.grep
+          ? { content: [{ type: "text" as const, text: grepDeclarations(args.grep, args.context) }] }
+          : referenceDetail(args) ?? json({ script_machine: blocked ? { ready: false, message: blocked } : { ready: true }, ...(programmable ? discoveryGuide : referenceIndex(helpers.previews !== undefined)) });
         if (!args.target_add_ons) return answer();
         const scope = targetAddOnSet(args.target_add_ons);
         return "refused" in scope ? failure(scope.refused) : withPackSet(scope.set, answer);
