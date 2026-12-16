@@ -1,4 +1,5 @@
 import { stringifyToolJson } from "../answers";
+import { discover, discoveryGuide } from "./discovery";
 import { agentLevers } from "../levers";
 import { createHash } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -2090,14 +2091,17 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
   const helpers = withBranchRouting(rawHelpers);
   const landedPreviews = createLandedPreviewLedger();
   const target = { project_id: (options.schemas ?? PROJECT_SCHEMAS).scripts.project_id, model_id: MODEL_ID };
+  const programmable = process.env.MUTINYBIM_REFERENCE_INDEX === "programmable";
   server.registerTool(
     "bim_script_reference",
     {
       title: "Script kit reference",
       annotations: READ_ONLY_TOOL,
-      description:
-        "Read once before writing a script. No args: index. stage: recipes. namespace(+search)/search/topic/example/command: lookup. library: saved scripts. script_id: inspect.",
+      description: programmable
+        ? "Batch lookups with discover, a synchronous JS arrow returning JSON up to 6000 chars. Example: kit => kit.search('wall').map(h => h.name). Use kit.topic(name), kit.example(name), kit.functions, kit.recipes, kit.examples, kit.declarations('RouteSpec') for matching TypeScript lines. No args for help. Direct lookups still work."
+        : "Read once before writing a script. No args: index. stage: recipes. namespace(+search)/search/topic/example/command: lookup. library: saved scripts. script_id: inspect.",
       inputSchema: {
+        ...(programmable ? { discover: z.string().trim().min(1).max(3000).optional() } : {}),
         example: z.string().min(1).max(80).optional(),
         namespace: z.string().min(1).max(60).optional(),
         search: z.string().min(1).max(200).optional(),
@@ -2116,6 +2120,14 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
     },
     async (args, extra) => {
       try {
+        if (programmable && args.discover !== undefined) {
+          if (Object.keys(args).length !== 1) return failure("Pass discover by itself.");
+          try {
+            return { content: [{ type: "text" as const, text: await discover(args.discover) }] };
+          } catch (error) {
+            return failure(error instanceof Error ? error.message : "Discovery failed");
+          }
+        }
           if (args.stage) {
             if (args.example || args.namespace || args.command || args.topic || args.library || args.key || args.version || args.script_id || args.lines || args.grep || args.context !== undefined) {
               return failure("Use a stage with optional search and target_add_ons, without other reference selectors.");
@@ -2147,7 +2159,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
           return failure('Pass script_id or library: "read" (with key) when using lines, grep, or context.');
         }
         const blocked = detail ? null : await machineWords(helpers, extra);
-        const answer = () => referenceDetail(args) ?? json({ script_machine: blocked ? { ready: false, message: blocked } : { ready: true }, ...referenceIndex(helpers.previews !== undefined) });
+        const answer = () => referenceDetail(args) ?? json({ script_machine: blocked ? { ready: false, message: blocked } : { ready: true }, ...(programmable ? discoveryGuide : referenceIndex(helpers.previews !== undefined)) });
         if (!args.target_add_ons) return answer();
         const scope = targetAddOnSet(args.target_add_ons);
         return "refused" in scope ? failure(scope.refused) : withPackSet(scope.set, answer);
