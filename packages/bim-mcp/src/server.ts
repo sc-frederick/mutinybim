@@ -124,7 +124,7 @@ export const BIM_TOOL_SERVER_VERSION = "0.1.0";
 const coreInstructions = () =>
   "MutinyBIM tool server: read and change a MutinyBIM building model by writing scripts with the open-source kit. " +
   (programmableDiscovery()
-    ? "Start with bim_model_summary({ model_id }). For scripts, batch relevant signatures and examples in one bim_script_reference({ discover }) call alongside it. No arguments gives help and runner status. "
+    ? "Start with bim_script_reference (no arguments) and bim_model_summary({ model_id }) together. Then batch relevant signatures and examples in one bim_script_reference({ discover }) call. "
     : "Start with bim_script_reference (no arguments: the workflow, the kit's functions, whether scripts can run here), then bim_model_summary. ") +
   "Workflow: write the script → bim_check_output → bim_run_script (a preview; nothing is saved) → show the person → bim_apply_output (or bim_save_part_type) with apply_with.args. " +
   "Nothing changes until the person approves; one result is one undo step. Pass base_revision = the revision you read; a stale preview is refused and you run it again. " +

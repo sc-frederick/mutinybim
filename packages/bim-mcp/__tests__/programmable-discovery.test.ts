@@ -29,15 +29,36 @@ describe("programmable discovery experiment", () => {
     return response.isError ? { refused: text } : JSON.parse(text);
   }
 
-  it("offers a fixed guide and composes ranked search, signatures and example source", async () => {
-    expect(client.getInstructions()).toContain("batch relevant signatures");
+  it("starts with the guide and model summary together, then batches lookups", () => {
+    expect(client.getInstructions()).toMatch(/Start with bim_script_reference \(no arguments\) and bim_model_summary.*together.*batch.*discover/);
+  });
+
+  it("shares the index rules and shows how to find recipes without listing them up front", async () => {
     const guide = await reference({});
     expect(guide).toHaveProperty("discover");
     expect(guide.module).toBe('import { defineScript } from "@permitzip/bim-script";\nexport default defineScript({kind,reads,parameters,run})');
     expect(guide.kit).toContain("kit.examples");
+    expect(guide.rules).toMatchObject({
+      levels: expect.stringContaining("ctx.model.levels"),
+      parts: expect.stringContaining("parts.part"),
+      reads: expect.stringContaining("walls for spaces"),
+      provenance: expect.stringContaining("strictProvenance"),
+      native_first: expect.stringContaining("documents.diagram"),
+      see_values: expect.stringContaining("ctx.report"),
+      units: expect.stringContaining("units.*"),
+    });
+    expect(guide.workflow).toMatch(/system-wide setters.*ctx\.note.*requested/);
+    expect(guide).not.toHaveProperty("tasks");
     expect(JSON.stringify(guide).length).toBeLessThan(1200);
     expect(guide).not.toHaveProperty("examples");
+    expect(guide.sample).toContain("kit.recipes");
     expect(await reference({ discover: String(guide.sample) })).toMatchObject({
+      result: expect.arrayContaining([["ifc export", "IFC export"]]),
+    });
+  });
+
+  it("composes ranked search, signatures and example source", async () => {
+    expect(await reference({ discover: 'kit => kit.list("building.wall").names.slice(0,4).map(n => [n, kit.signature(n)])' })).toMatchObject({
       result: expect.arrayContaining([["building.wall", expect.any(String)]]),
     });
     expect(await reference({ discover: `kit => {

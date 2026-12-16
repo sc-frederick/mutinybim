@@ -5,16 +5,23 @@ import { MAX_GREP_CONTEXT } from "./source-inspect";
 export const programmableDiscovery = () => process.env.MUTINYBIM_REFERENCE_INDEX === "programmable";
 
 export const scriptExport = "export default defineScript({kind,reads,parameters,run})";
-export const scriptReads = "reads: walls for spaces; segments/fittings/systems for routes";
+export const scriptRules = {
+  levels: "Level IDs: ctx.model.levels()",
+  parts: "Define: parts.part + ctx.parts.define; place: equipment.place",
+  reads: "reads: walls for spaces; segments/fittings/systems for routes",
+  provenance: "strictProvenance; blocking_decisions: ctx.decisions.supersede",
+  native_first: "documents.diagram/schedule/formSchedule/placeLegend, cost.takeoff, not hand-drawn schematics/tables",
+  see_values: "ctx.report:50/16KB; await",
+  units: "Kit:units.*; ctx.edit:mm",
+};
 
 export const discoveryGuide = {
   module: `import { defineScript } from "@permitzip/bim-script";\n${scriptExport}`,
-  reads: scriptReads,
-  discover: "Up to 16 lookups per synchronous JS arrow. For opt-in reads and commands pass target_add_ons:[id]. Lists page at 6000 chars. Mixed batches use {key,value} or {key,json_part} rows. Repeat the same query and target_add_ons with offset=next_offset.",
-  kit: "kit.list(prefix, offset=0) -> {names,next}, up to 32 functions (unmatched bare words use search). kit.signature(name) -> text or null. kit.search(words) -> ranked hits. kit.topic(name) -> details. kit.example(name) -> source or null; use names from kit.examples. kit.lines(term) -> string[]. kit.declarations(term) -> text.",
-  sample: 'kit => kit.list("building.wall").names.slice(0,4).map(n => [n, kit.signature(n)])',
-  workflow: "Copy the closest example. Use bim_check_output, then bim_run_script, inspect preview, apply only with approval.",
-  other: "Direct search, topic, example, namespace, command, stage and script_id still work. grep searches declarations literally (context up to 5).",
+  rules: scriptRules,
+  discover: "Up to 16 lookups per sync JS arrow. Opt in with target_add_ons:[id]. Repeat all args with offset=next_offset (6000 chars/page). Mixed rows use {key,value} or {key,json_part}.",
+  kit: "kit.list returns up to 32 names. kit.signature and kit.example may return null. Use names from kit.examples. Open recipes with kit.topic(name).",
+  sample: "kit => kit.recipes.map(r => [r.task, r.name])",
+  workflow: "Copy the closest example. Check, preview and apply only with approval. Change only what was asked. Use system-wide setters or ctx.note only if requested.",
 };
 
 const limit = 6000;

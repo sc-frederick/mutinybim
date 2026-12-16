@@ -1,5 +1,5 @@
 import { stringifyToolJson } from "../answers";
-import { discover, discoveryGuide, grepDeclarations, programmableDiscovery, scriptExport, scriptReads } from "./discovery";
+import { discover, discoveryGuide, grepDeclarations, programmableDiscovery, scriptExport, scriptRules } from "./discovery";
 import { agentLevers } from "../levers";
 import { createHash } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -1676,15 +1676,7 @@ const referenceIndex = (keepsScripts: boolean, reads = scriptAddOnReads()) => ({
   kit: kitIndexLines(),
   ...(reads.length ? { addon_reads: reads } : optInHint()),
   ...(leanIndex() ? {} : { tasks: Object.fromEntries(allKitRecipes().map((r) => [r.task, r.name])) }),
-  rules: {
-    levels: "Level IDs: ctx.model.levels()",
-    parts: "Define: parts.part + ctx.parts.define; place: equipment.place",
-    reads: scriptReads,
-    provenance: "strictProvenance; blocking_decisions: ctx.decisions.supersede",
-    native_first: "documents.diagram/schedule/formSchedule/placeLegend, cost.takeoff, not hand-drawn schematics/tables",
-    see_values: "ctx.report:50/16KB; await",
-    units: "Kit:units.*; ctx.edit:mm",
-  },
+  rules: scriptRules,
   limits: "500 steps,1GB,30s,2MB",
 });
 
