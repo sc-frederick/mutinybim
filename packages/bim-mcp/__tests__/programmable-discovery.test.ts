@@ -119,7 +119,28 @@ describe("programmable discovery experiment", () => {
     expect(await reference({ discover: "k => 1", target_add_ons })).toEqual(direct);
   });
 
+  it.each(["metric window width", "documents.*", "PartBuilder.mechanism", "PartBuilder.build"])(
+    "returns the same bounded cards for %s through direct and programmable search", async search => {
+      const direct = await reference({ search });
+      expect(JSON.stringify(direct).length).toBeLessThanOrEqual(6000);
+      expect(direct.hits).toEqual(expect.arrayContaining([expect.objectContaining({
+        kind: "function", signature: expect.any(String), example: expect.any(String),
+      })]));
+      expect(await reference({ discover: `kit => kit.search(${JSON.stringify(search)})` })).toEqual({ result: direct.hits });
+      if (search === "PartBuilder.build") expect(direct).toHaveProperty("hits.0.example", "b.build()");
+      if (search === "metric window width") {
+        expect(direct).toHaveProperty("hits.0.example", expect.stringMatching(/^building\.window\(ctx, .*width: units\.in\(48\).*\)$/));
+      }
+      if (search === "PartBuilder.mechanism") {
+        expect(direct).toHaveProperty("hits.0.example", expect.stringMatching(/^b\.mechanism\(.*joints: .*\)$/));
+      }
+    },
+  );
+
   it("keeps exact names ahead of the sending scripts hint on both paths", async () => {
+    const sending = await reference({ search: "sending scripts" });
+    expect(sending).toHaveProperty("hits.0.name", "Sending scripts");
+    expect(await reference({ discover: 'kit => kit.search("sending scripts")' })).toEqual({ result: sending.hits });
     const search = "TextReplaceOp";
     expect(await reference({ search })).toHaveProperty("hits.0.name", search);
     expect(await reference({ discover: 'kit => kit.search("TextReplaceOp")[0].name' })).toEqual({ result: search });

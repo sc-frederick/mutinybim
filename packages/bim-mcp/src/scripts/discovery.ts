@@ -24,7 +24,7 @@ export const discoveryGuide = {
   workflow: "Copy the closest example. Check, preview and apply only with approval. Change only what was asked. Use system-wide setters or ctx.note only if requested.",
 };
 
-const limit = 6000;
+export const DISCOVERY_LIMIT = 6000;
 
 // Keep the indexed literal matches (including duplicates) in declaration order.
 // Only explicit context needs the full text. Script grep interprets regexes and numbers lines.
@@ -33,7 +33,7 @@ export function grepDeclarations(term: string, context = 0): string {
   const radius = Math.min(context, MAX_GREP_CONTEXT);
   const lines = radius && matches.length ? kitDeclarations().split("\n") : matches;
   const result: string[] = [];
-  let remaining = limit - JSON.stringify({ result, truncated: false }).length;
+  let remaining = DISCOVERY_LIMIT - JSON.stringify({ result, truncated: false }).length;
   let cursor = 0;
   let end = 0;
   for (const match of matches) {
@@ -60,7 +60,7 @@ function needsKeyedRows(batch: object): boolean {
   if (!isList(batch)) return !Object.values(batch).every(isList);
   const total = batch.length;
   const header = JSON.stringify({ result: [], offset: 0, total_rows: total, next_offset: total > 9999 ? total : null });
-  const available = limit - header.length + 1; // count the offset digits below
+  const available = DISCOVERY_LIMIT - header.length + 1; // count the offset digits below
   return batch.some((item, i) => {
     if (typeof item !== "string" && (!item || typeof item !== "object")) return false;
     return JSON.stringify(item).length + String(i).length > available;
@@ -77,7 +77,7 @@ function batchRows(batch: object) {
     const key = isList(batch) ? Number(name) : name;
     // Reserve the envelope, paging hint and row labels. Re-encoding serialized
     // JSON at most doubles quotes and backslashes.
-    const available = limit - 256 - JSON.stringify(key).length;
+    const available = DISCOVERY_LIMIT - 256 - JSON.stringify(key).length;
     if (available < 256) throw new Error("Discovery key too long. Use shorter keys to page this batch.");
     const json = JSON.stringify(value);
     if (json.length <= available) {
@@ -93,7 +93,7 @@ function batchRows(batch: object) {
 // Page whole rows only. Parallel lists share a row offset, so a batched query
 // keeps its keys and each list can be reconstructed by concatenating its pages.
 function page(output: string, offset: number): string {
-  if (output.length <= limit && offset === 0) return output;
+  if (output.length <= DISCOVERY_LIMIT && offset === 0) return output;
   const narrow = "Discovery exceeds 6000 characters. Use text.slice(0, 2000) or return a list of short rows such as kit.lines('WallSpec'). Repeat with offset=next_offset to page lists.";
   if (output.length > 256_000) throw new Error(narrow);
   const batch: unknown = JSON.parse(output).result;
@@ -122,7 +122,7 @@ function page(output: string, offset: number): string {
   // Reserve space for the longest continuation marker, then count encoded
   // items and separators for the requested page.
   let end = offset;
-  let remaining = limit - render(offset).length - (Math.max(String(total).length, 4) - String(offset).length);
+  let remaining = DISCOVERY_LIMIT - render(offset).length - (Math.max(String(total).length, 4) - String(offset).length);
   while (end < total) {
     for (const [, rows] of columns) {
       if (end < rows.length) remaining -= JSON.stringify(rows[end]).length + (end === offset ? 0 : 1);
@@ -136,7 +136,7 @@ function page(output: string, offset: number): string {
 
 // Fresh WASM runtime per call. Only primitive strings cross the boundary.
 // No model, file, saved script, network or module loader is provided to the guest.
-export async function discover(source: string, referenceTopic: (name: string) => unknown, offset = 0, packs?: PackSet): Promise<string> {
+export async function discover(source: string, searchHits: (query: string) => readonly unknown[], referenceTopic: (name: string) => unknown, offset = 0, packs?: PackSet): Promise<string> {
   const { getQuickJS } = await import("quickjs-emscripten");
   const engine = await getQuickJS();
   const vm = engine.newContext();
@@ -171,9 +171,7 @@ export async function discover(source: string, referenceTopic: (name: string) =>
           return vm.newString(JSON.stringify(listed));
         }
         case "signature": return vm.newString(JSON.stringify(kitFunctionIndex().find(name)?.signature ?? null));
-        case "search": return vm.newString(JSON.stringify(searchReference(name).map(hit => ({
-          kind: hit.kind, name: hit.name, summary: "summary" in hit ? hit.summary : hit.kind === "read" ? hit.label : hit.title,
-        }))));
+        case "search": return vm.newString(JSON.stringify(searchHits(name)));
         case "topic": return vm.newString(JSON.stringify(referenceTopic(name) ?? null));
         case "example": return vm.newString(JSON.stringify(KIT_EXAMPLES.find(e => e.name === name)?.source ?? null));
         case "text":

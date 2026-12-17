@@ -1,5 +1,5 @@
 import { stringifyToolJson } from "../answers";
-import { discover, discoveryGuide, grepDeclarations, programmableDiscovery, scriptExport, scriptRules } from "./discovery";
+import { discover, discoveryGuide, DISCOVERY_LIMIT, grepDeclarations, programmableDiscovery, scriptExport, scriptRules } from "./discovery";
 import { agentLevers } from "../levers";
 import { createHash } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -55,6 +55,7 @@ import {
   type OutputCheck,
   type RawClashReportOptions,
   type RecipeStage,
+  type ReferenceHit,
   type ScriptAnalysisRequest,
   type ScriptBranchAction,
   type ScriptImpactReport,
@@ -148,8 +149,6 @@ const MAX_PART_LINES = 40;
 const MAX_FINDINGS = 30;
 /** A failure message an agent reads (a script's own error can be very long). */
 const MAX_MESSAGE_CHARS = 1_500;
-/** Reference hits returned whole; the rest come as a name and a line, read one at a time with `topic`. */
-const FULL_HITS = 2;
 const SEED_PREFIX = "sha256:";
 
 const MODEL_ID = z.string().min(1).max(200);
@@ -1484,28 +1483,63 @@ function referenceTopic(name: string) {
   return kit ?? read ?? null;
 }
 
-/**
- * What a search returns: the best FULL_HITS functions and recipes whole
- * (each carries a complete example script), the rest by name and one line,
- * read whole one at a time with `topic`. Commands and example scripts are
- * already one line each.
- */
+// Extract the call itself, including multiline arguments and nested calls.
+// PartBuilder examples use a local receiver or chain off the previous call.
+function usage(name: string, example: string) {
+  const member = name.replace(/^PartBuilder/, "");
+  const start = new RegExp(member.replaceAll(".", "\\.") + "(?!\\w)");
+  const source = example.replace(/^\s*(?:import |\/\/).*$/gm, "");
+  const pos = source.search(start);
+  if (pos < 0) return;
+  const call = source.slice(pos);
+  const before = source.slice(0, pos).split("\n").at(-1) ?? "";
+  const receiver = before.match(/\w+$/)?.[0] ?? before.split(" = ").at(-1)?.trim() ?? "";
+  const prefix = member.startsWith(".") ? receiver : "";
+  let depth = 0;
+  for (const match of call.matchAll(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`|[()]/g)) {
+    if (match[0] === "(") depth++;
+    if (match[0] !== ")") continue;
+    // Properties such as parts.faces appear in a for-of statement.
+    if (!depth) {
+      const line = (before + call.split("\n")[0]).trim();
+      return line.length <= 1100 ? line : undefined;
+    }
+    if (--depth === 0) {
+      const snippet = prefix + call.slice(0, match.index + 1).replace(/\s*\n\s*/g, " ");
+      if (snippet.length <= 1100) return snippet;
+      break;
+    }
+  }
+  return;
+}
+
+function searchCard(hit: ReferenceHit) {
+  if (hit.kind === "type") return { ...hit, read: `kit.lines("${hit.name}")` };
+  if (hit.kind === "recipe") return { kind: hit.kind, name: hit.name, summary: hit.summary, read: `bim_script_reference({ topic: "${hit.name}" })` };
+  if (hit.kind !== "function") return hit;
+  const sentence = hit.summary.replace(/\s+/g, " ").split(/(?<=\.) /, 1)[0] ?? "";
+  const summary = sentence.length <= 220 ? sentence : sentence.slice(0, 219).replace(/\s+\S*$/, "") + "…";
+  const example = usage(hit.name, hit.example);
+  return { ...hit, summary, example, ...(!example ? { read: `bim_script_reference({ topic: "${hit.name}" })` } : {}) };
+}
+
 function searchHits(query: string) {
-  let whole = 0;
-  // Type hits point at kit.lines, which only programmable discovery offers.
   const programmable = programmableDiscovery();
-  const found = searchReference(query).filter((h) => programmable || h.kind !== "type").map((h) => {
-    if (h.kind === "type") return { ...h, read: `kit.lines("${h.name}")` };
-    if (h.kind !== "function" && h.kind !== "recipe") return h;
-    whole += 1;
-    if (whole <= FULL_HITS) return h;
-    const options = h.kind === "function" && h.options ? { options: h.options } : {};
-    return { kind: h.kind, name: h.name, summary: h.summary, ...options, read: `bim_script_reference({ topic: "${h.name}" })` };
-  });
+  const found = searchReference(query).filter(h => programmable || h.kind !== "type");
+  const hits = [];
   const q = query.toLowerCase();
-  if (found[0] && matchesReferenceName(query, found[0].name)) return found;
-  const sending = SENDING_WORDS.some((w) => q.includes(w)) ? [{ kind: "topic", name: SENDING_SCRIPTS.name, summary: SENDING_SCRIPTS.summary, read: `bim_script_reference({ topic: "${SENDING_SCRIPTS.name}" })` }] : [];
-  return [...sending, ...found];
+  if ((!found[0] || !matchesReferenceName(query, found[0].name)) && SENDING_WORDS.some(w => q.includes(w))) {
+    hits.push({ kind: "topic", name: SENDING_SCRIPTS.name, summary: SENDING_SCRIPTS.summary, read: `bim_script_reference({ topic: "${SENDING_SCRIPTS.name}" })` });
+  }
+  // Reserve the larger direct-search envelope on both paths.
+  let remaining = DISCOVERY_LIMIT - JSON.stringify({ search: query, hits }).length;
+  for (const hit of found) {
+    const card = searchCard(hit);
+    remaining -= JSON.stringify(card).length + (hits.length ? 1 : 0);
+    if (remaining < 0) break;
+    hits.push(card);
+  }
+  return hits;
 }
 
 /** Detailed answers run synchronously inside the model's pack scope. */
@@ -1589,7 +1623,8 @@ function referenceDetail(args: { example?: string | undefined; command?: string 
   }
   if (args.search) {
     const hits = searchHits(args.search);
-    return json({ search: args.search, hits, ...(hits.length === 0 ? { message: "Nothing on that topic. Try a shorter word (wall, run, part, sheet) or ask for the index (no arguments)." } : {}) });
+    const answer = { search: args.search, hits, ...(hits.length === 0 ? { message: "Nothing on that topic. Try a shorter word (wall, run, part, sheet) or ask for the index (no arguments)." } : {}) };
+    return { content: [{ type: "text", text: JSON.stringify(answer) }] };
   }
   return null;
 }
@@ -2127,7 +2162,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
           const scope = args.target_add_ons && targetAddOnSet(args.target_add_ons);
           if (scope && "refused" in scope) return failure(scope.refused);
           try {
-            const text = await discover(args.discover, scope ? referenceTopic : kitReferenceTopic, args.offset, scope?.set);
+            const text = await discover(args.discover, searchHits, scope ? referenceTopic : kitReferenceTopic, args.offset, scope?.set);
             return { content: [{ type: "text" as const, text }] };
           } catch (error) {
             return failure(error instanceof Error ? error.message : "Discovery failed");

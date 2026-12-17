@@ -301,15 +301,19 @@ describe("script-sent-once", () => {
     expect(missingNs.namespaces).not.toContain("0");
 
     const search = await c.call("bim_script_reference", { search: "walls" });
-    const hits = search.hits as { kind: string; name: string; example?: string; read?: string }[];
-    const heavy = hits.filter((h) => h.kind === "function" || h.kind === "recipe");
-    expect(heavy.length).toBeGreaterThan(2);
-    expect(heavy.filter((h) => h.example !== undefined)).toHaveLength(2);
-    const brief = heavy.find((h) => h.example === undefined);
-    expect(brief?.read).toBe(`bim_script_reference({ topic: "${brief?.name ?? ""}" })`);
-
-    const whole = await c.call("bim_script_reference", { topic: brief?.name ?? "" });
-    expect(whole).toMatchObject({ name: brief?.name, example: expect.stringContaining("defineScript") });
+    expect(JSON.stringify(search).length).toBeLessThanOrEqual(6000);
+    if (!Array.isArray(search.hits)) throw new Error("Expected search hits");
+    const functions = search.hits.filter(h => h.kind === "function");
+    expect(functions.length).toBeGreaterThan(2);
+    for (const hit of functions) {
+      expect(hit).toMatchObject({ signature: expect.any(String), summary: expect.any(String), example: expect.stringContaining(hit.name) });
+      expect(hit.example).not.toContain("defineScript");
+    }
+    const recipe = search.hits.find(h => h.kind === "recipe");
+    expect(recipe.read).toBe(`bim_script_reference({ topic: "${recipe.name}" })`);
+    expect(recipe).not.toHaveProperty("example");
+    const whole = await c.call("bim_script_reference", { topic: recipe.name });
+    expect(whole).toMatchObject({ name: recipe.name, example: expect.stringContaining("defineScript") });
     const sending = await c.call("bim_script_reference", { topic: "sending scripts" });
     expect(sending).toMatchObject({ name: "Sending scripts", forms: expect.arrayContaining([expect.stringContaining("replace: [{ old, new }]")]) });
     const missingTopic = await c.call("bim_script_reference", { topic: "no such thing at all" });
