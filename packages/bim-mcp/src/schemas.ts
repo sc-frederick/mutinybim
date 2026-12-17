@@ -24,8 +24,8 @@ const MODEL_ID = z.string().min(1).max(200);
 /** The target every tool of a host with projects carries. */
 export const PROJECT_TARGET = {
   // A refine, not .uuid(): the uuid regex is ~40 schema tokens on every MutinyBIM tool a turn loads.
-  project_id: z.string().refine((v) => UUID.test(v), "project_id must be a project uuid").describe("Project id (uuid)."),
-  model_id: MODEL_ID.describe("Model id in that project."),
+  project_id: z.string().refine((v) => UUID.test(v), "project_id must be a project uuid").describe("Use the project UUID."),
+  model_id: MODEL_ID.describe("Choose a model in this project."),
 };
 
 export const PROJECT_SCHEMAS: CoreSchemas = {
@@ -36,16 +36,16 @@ export const PROJECT_SCHEMAS: CoreSchemas = {
 /** The one workspace a local server has. */
 export const LOCAL_PROJECT_ID = "local";
 
-const localProject = z.string().min(1).max(200).default(LOCAL_PROJECT_ID).describe("Workspace (this server has one: local).");
+const localProject = z.string().min(1).max(200).default(LOCAL_PROJECT_ID).describe("The only workspace is local.");
 
 export const LOCAL_SCHEMAS: CoreSchemas = {
-  reads: { project_id: localProject, model_id: MODEL_ID.describe("Model id.") },
+  reads: { project_id: localProject, model_id: MODEL_ID },
   scripts: { project_id: localProject },
 };
 
 export const area = {
-  level: z.string().min(1).max(40).optional().describe("Load only this level (name or id)."),
-  zone: z.string().min(1).max(40).optional().describe("Load only this zone of it."),
+  level: z.string().min(1).max(40).optional().describe("Load one level by name or ID."),
+  zone: z.string().min(1).max(40).optional().describe("Limit the level to this zone."),
 };
 
 export const BASE_REVISION = {

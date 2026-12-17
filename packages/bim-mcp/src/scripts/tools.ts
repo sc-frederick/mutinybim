@@ -161,10 +161,10 @@ const scriptArg = z
     z.object({ key: z.string().min(1).max(120), version: z.string().min(1).max(40) }),
     z.object({ id: z.string().min(1).max(80), replace: replaceArg.optional(), reads: readsArg.optional() }),
   ])
-  .describe("{source, reads?} once, saved {key, version}, or {id, replace?: [{old, new}]}");
-const valuesArg = z.record(z.string(), z.union([z.string().max(400), z.number(), z.boolean()])).optional().describe("SI values (m).");
+  .describe("Send source once. Reuse script_id as id, with replace for edits. For saved scripts, pass key and version.");
+const valuesArg = z.record(z.string(), z.union([z.string().max(400), z.number(), z.boolean()])).optional().describe("Use SI units (m for length).");
 const selectionArg = z.array(z.string().min(1).max(200)).max(5000).optional();
-const selectionContextArg = z.record(z.string(), z.unknown()).optional().describe("Editor's attached selection JSON, copied verbatim.");
+const selectionContextArg = z.record(z.string(), z.unknown()).optional().describe("Copy the editor's attached selection JSON unchanged.");
 const hashArg = z.string().regex(/^sha256:[a-f0-9]{64}$/);
 
 function parseSelectionContext(raw: Record<string, unknown> | undefined): { readonly ok: true; readonly context: AssistantSelectionContext | undefined } | { readonly ok: false; readonly message: string } {
@@ -2037,7 +2037,7 @@ function composeAfterSave(
 }
 
 /** Where a hosted product runs scripts, as bim_run_script says it. */
-export const SEALED_MACHINE_WORDS = "on this thread's sealed machine (no network, 1 GB, 30 s, 2 MB)";
+export const SEALED_MACHINE_WORDS = "on this thread's sealed machine (no network, 1 GB memory, 30 s, 2 MB output)";
 
 export interface ScriptToolOptions {
   readonly schemas?: CoreSchemas;
@@ -2129,9 +2129,14 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
     {
       title: "Script kit reference",
       annotations: READ_ONLY_TOOL,
-      description: programmable
-        ? "discover takes a synchronous JS arrow. kit => kit.list('routes.').names.slice(0,5).map(n => [n,kit.signature(n)]). kit.list(prefix,offset=0) returns {names,next}. Also kit.search(words), kit.topic(name), kit.example(name), kit.lines(term) for TypeScript string[] or kit.declarations(term) for text. Repeat with offset=next_offset for more rows. No args for help. grep searches kit declarations literally (context capped at 5)."
-        : "Read first. No args: index. stage: recipes. namespace/search/topic/example/command. grep kit declarations literally (±5). script_id/library: scripts.",
+      description:
+        (programmable
+          ? "Start with no arguments for the discovery guide. To batch lookups, set discover to a synchronous JavaScript arrow function such as kit => kit.list('routes.').names.slice(0,5).map(n => [n,kit.signature(n)]). " +
+            "kit.list(prefix,offset=0) returns {names,next}. Use kit.search(words), kit.topic(name) or kit.example(name). For TypeScript declarations, kit.lines(term) returns string[] and kit.declarations(term) returns text. For more rows, repeat the call with offset set to next_offset. "
+          : "Start with no arguments for the kit index. ") +
+        "Use search to find matches by keyword, topic to look up a name or example to get runnable source. Use stage for recipes, namespace for functions or command for edit fields. " +
+        "By itself, grep finds literal text in kit declarations. Set context for up to 5 lines on each side (default 0). " +
+        "To inspect a recent script, pass script_id. For saved scripts, set library to list or use read with key. The server rejects script_id and library together.",
       inputSchema: {
         ...(programmable ? {
           discover: z.string().trim().min(1).max(3000).optional(),
@@ -2217,7 +2222,9 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
     {
       title: "Check a script",
       annotations: READ_ONLY_TOOL,
-      description: "Lint and syntax of a script with line numbers, kit calls and commands that don't exist, and what its reads send (with model_id); or the kernel's checks on an output. Runs and saves nothing. The answer's script_id names the script in later calls.",
+      description:
+        "Before preview, check source without running it or saving changes. Get syntax and lint findings by line and warnings for unknown kit calls or commands. " +
+        "With project_id and model_id, see what reads would send or get kernel checks on output. Without a model, output is only parsed. If status is has_issues, fix the findings. Reuse the returned script_id.",
       inputSchema: { project_id: target.project_id.optional(), model_id: target.model_id.optional(), ...BRANCH_ARG, ...area, script: scriptArg.optional(), selection: selectionArg, output: z.record(z.string(), z.unknown()).optional() },
     },
     async (args, extra) => {
@@ -2360,14 +2367,16 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
   const clashesArg = z
     .union([z.boolean(), z.record(z.string(), z.unknown())])
     .optional()
-    .describe("Clash report: true or {scope?, types?, min_severity?, detail?, level?, include_linked?, tolerance_in?, max_findings?}.");
+    .describe("For a report, pass true or set options such as scope, types, min_severity, detail, level, include_linked, tolerance_in and max_findings.");
 
   server.registerTool(
     "bim_run_script",
     {
       title: "Run a script (preview)",
       annotations: READ_ONLY_TOOL,
-      description: `Preview a script ${options.runsWhere ?? SEALED_MACHINE_WORDS} without saving; returns changes, clashes, apply_with, script_id, and planned exports. Read-only scripts can export the saved revision.`,
+      description:
+        `Preview a script ${options.runsWhere ?? SEALED_MACHINE_WORDS} without saving edits. ` +
+        "Review changes, requested clashes and planned exports. Keep script_id and apply_with for later calls. Read-only scripts can export the saved revision. If a limit stops the run, change the script or values before retrying.",
       inputSchema: { project_id: target.project_id, model_id: target.model_id.optional(), ...BRANCH_ARG, ...area, script: scriptArg, values: valuesArg, selection: selectionArg, selection_context: selectionContextArg, clashes: clashesArg },
     },
     async (args, extra) => {
@@ -2881,7 +2890,9 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
     {
       title: "Apply a script result",
       annotations: CHANGING_TOOL,
-      description: "Land apply_with.args unchanged as one undo step after approval; re-runs to verify preview and exports from saved revision. On revision_requested, revise and re-preview. Outside clients pass output+provenance.",
+      description:
+        "After the person approves, pass apply_with.args unchanged. The server reruns the script to verify the preview, saves edits as one undo step and exports from the saved revision. Success returns the revision. " +
+        "On revision_requested, revise and preview again. Outside clients must pass output and provenance and set approval to ask_every_time.",
       inputSchema: {
         ...target,
         ...BRANCH_ARG,
@@ -3323,7 +3334,9 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
     {
       title: "Save a script's part types",
       annotations: CHANGING_TOOL,
-      description: "Save bim_run_script's part types (apply_with.args) and the script version to the firm library after the person approves; re-runs and saves only what was previewed.",
+      description:
+        "After the person approves, pass apply_with.args from bim_run_script. For inline scripts, fill in save_as. " +
+        "The server reruns the script and saves only the previewed part types and script version to the firm library. If status is partly_saved, check each part's result. On stale_preview, preview again.",
       inputSchema: {
         project_id: target.project_id,
         model_id: target.model_id.optional(),
