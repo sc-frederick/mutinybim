@@ -1,9 +1,12 @@
-// ESLint checks the working tree against its own counts. Also compare them
-// with the PR base so regenerating the file can't hide a new violation.
+// Lint checks the working tree against its own counts. Also compare them
+// with the PR base so regenerating a file can't hide a new violation.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 
-const file = "eslint-suppressions.json";
+const baselines = [
+  { file: "eslint-suppressions.json" },
+  { file: "typed-lint-suppressions.json", config: ".oxlintrc.json" },
+];
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" });
 
 function branchBase() {
@@ -16,13 +19,18 @@ function branchBase() {
 }
 
 const base = process.argv[2] ?? branchBase();
+const atBase = (file) => git("ls-tree", "--name-only", base, "--", file).trim() ? JSON.parse(git("show", `${base}:${file}`)) : undefined;
 
-// The PR introducing bulk suppressions has no earlier counts to compare.
-if (git("ls-tree", "--name-only", base, "--", file).trim() && existsSync(file)) {
-  const previous = JSON.parse(git("show", `${base}:${file}`));
+for (const { file, config } of baselines) {
+  const previous = atBase(file);
+  // The PR introducing bulk suppressions has no earlier counts to compare.
+  if (!previous || !existsSync(file)) continue;
+  const enforced = config && atBase(config)?.rules;
   const current = JSON.parse(readFileSync(file, "utf8"));
   for (const [path, rules] of Object.entries(current)) {
     for (const [rule, { count }] of Object.entries(rules)) {
+      // Nor does a rule that this PR turns on.
+      if (enforced && !(rule in enforced)) continue;
       const allowed = previous[path]?.[rule]?.count ?? 0;
       if (count > allowed) {
         console.error(`${path}: ${rule} suppressions grew from ${allowed} to ${count}. Fix the new violations.`);

@@ -94,6 +94,7 @@ npm test               # unit tests (Jest)
 npm run typecheck      # TypeScript for packages
 npm run typecheck:web  # Web server, client and tests
 npm run lint           # TypeScript, React Hooks, boundaries and licenses
+npm run lint:types     # Values that silently became `any` (about 15 seconds)
 ```
 
 Run `npm run check:quality` for the lint and TypeScript checks together.
@@ -113,6 +114,17 @@ share one count. New paths start at zero, including renamed files.
 When you remove a violation, run
 `npx eslint packages services apps --prune-suppressions` and commit the
 decrease. CI rejects increases even if you regenerate the file.
+
+`npm run lint:types` runs the type-aware rules in `.oxlintrc.json` with
+Oxlint. They reject code that uses a value TypeScript has turned into `any`,
+such as the result of `JSON.parse`, because a misspelled field on it compiles.
+Install the model server's packages once with
+`npm ci --prefix services/bim-authority`. Existing findings are counted in
+`typed-lint-suppressions.json` under the same rules as above. After you fix
+one, run `npm run lint:types -- --prune` and commit the lower count. To add a
+type-aware rule, put it in `.oxlintrc.json`, add a line it rejects to
+`eslint/typed-lint-canary/canary.ts`, then run
+`npm run lint:types -- --add <rule>`.
 
 Run one package's tests while you work, for example:
 
@@ -265,7 +277,7 @@ engineering reports, never to code, models or pull requests (see
    changes or verification output for script/calculation changes.
 5. Before marking a pull request **Ready for review**, make sure:
    - every commit is signed off (`git commit -s`);
-   - local checks pass (`npm run typecheck`, `npm run typecheck:web`, `npm test`, `npm run lint`);
+   - local checks pass (`npm run typecheck`, `npm run typecheck:web`, `npm test`, `npm run lint`, `npm run lint:types`);
    - you added or updated tests that fail without your change;
    - you named any performance budget your change touches;
    - feature pull requests wire the capability into the Showcase project (`npm run demo`; after adding or renaming a Showcase sheet or level, `npm run showcase:outline`), unify it with `@permitzip/bim-script` (`npm run docs`), and exercise the script API against a locally running `bim-devserver` and local `mutinybim-mcp` server to verify end-to-end behavior.

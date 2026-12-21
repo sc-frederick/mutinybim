@@ -16,7 +16,7 @@ updates:
     open-pull-requests-limit: 5
     groups:
       dev-tooling:
-        patterns: ["@types/*", "@typescript-eslint/*", "eslint", "jest", "jest-*", "typescript", "tsx", "esbuild"]
+        patterns: ["@types/*", "@typescript-eslint/*", "eslint", "oxlint", "oxlint-tsgolint", "jest", "jest-*", "typescript", "tsx", "esbuild"]
       # Packages released in lockstep: one bump alone leaves incompatible peers or duplicate cores.
       babel:
         patterns: ["@babel/*"]

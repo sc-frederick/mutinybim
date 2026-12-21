@@ -1,0 +1,4 @@
+{
+  "extends": "../bim-authority/tsconfig.json",
+  "include": ["src/**/*.ts"]
+}
