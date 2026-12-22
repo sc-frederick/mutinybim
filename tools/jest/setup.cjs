@@ -48,8 +48,9 @@ require("./shared-showcase.js");
   const suite = testPath && path.relative(path.resolve(__dirname, "../.."), testPath).split(path.sep).join("/");
   const examples = globalThis.ruleExamples[suite];
   if (examples) require("./watch-rule-examples.js").watchRuleExamples(examples);
-  if (testPath && !fs.readFileSync(testPath, "utf8").includes("@mutinybim-bare-kernel")) {
-    const { deferFirstPartyInstall } = require("../../packages/bim-kernel/src/packs/set");
+  const source = testPath && fs.readFileSync(testPath, "utf8");
+  if (source && !source.includes("@mutinybim-bare-kernel")) {
+    const { BUILTIN_PACK_SET, deferFirstPartyInstall, recordPackSetReads } = require("../../packages/bim-kernel/src/packs/set");
     // These modules read the built-in catalog while constructing the add-ons
     // themselves. As in an eager install they must see the unextended base:
     // installing mid-import would capture partially initialized exports.
@@ -71,8 +72,16 @@ require("./shared-showcase.js");
         deferFirstPartyInstall(install);
         return;
       }
-      require("../../packages/bim-first-party/src/index.ts").installFirstPartyAddOns();
+      // The first caller may be validating a model with its own packs. Build
+      // the host base outside that scope and keep its reads out of the check.
+      const { withPackSet } = require("../../packages/bim-kernel/src/packs/scope");
+      recordPackSetReads(null, () => withPackSet(BUILTIN_PACK_SET, () => {
+        require("../../packages/bim-first-party/src/index.ts").installFirstPartyAddOns();
+      }));
     }
-    deferFirstPartyInstall(install);
+    // Module mocks can replace dependencies of the add-ons or depend on the
+    // originals already being loaded. Keep setup ahead of those factories.
+    if (/\bjest\s*\.\s*(?:mock|doMock|setMock|unstable_mockModule|enableAutomock)\s*\(/.test(source)) install();
+    else deferFirstPartyInstall(install);
   }
 }
