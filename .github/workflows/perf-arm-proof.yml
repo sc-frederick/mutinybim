@@ -1,0 +1,38 @@
+name: Perf ARM measurements
+on:
+  push:
+    branches: [tmp/perf-arm-f3865]
+permissions:
+  contents: read
+env:
+  MUTINYBIM_PERF_BUDGETS: relative
+jobs:
+  measure:
+    runs-on: ubuntu-26.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        lanes: [2, 3, 4, jest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - if: matrix.lanes != 'jest'
+        run: |
+          if [[ ${{ matrix.lanes }} != 2 ]]; then
+            sed -i 's/atOnce: 2,/atOnce: ${{ matrix.lanes }},/' scripts/perf/mutinybim/lib.ts
+            sed -i '/^  eachRound("synthetic"/{N;s/\(.*\)\n\(.*\)/\2\n\1/;}' scripts/perf/mutinybim/run.ts
+          fi
+          time npm run perf:bim:ci -- --quick --out=.perf-results/arm
+          cat .perf-results/arm/report.md >> "$GITHUB_STEP_SUMMARY"
+      - if: matrix.lanes == 'jest'
+        run: |
+          for pass in cold warm compile; do
+            if [[ "$pass" == compile ]]; then export NODE_COMPILE_CACHE="$RUNNER_TEMP/compile"; fi
+            time npm run perf:suites -- --json="$RUNNER_TEMP/$pass/all.json"
+            node -e 'const results=require(process.argv[1]).testResults;console.log("test body seconds",results.map(r=>r.assertionResults.reduce((a,b)=>a+b.duration,0)/1000))' "$RUNNER_TEMP/$pass/all.json"
+          done
