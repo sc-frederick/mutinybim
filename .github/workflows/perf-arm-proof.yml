@@ -1,0 +1,26 @@
+name: Perf ARM measurements
+on:
+  push:
+    branches: [tmp/perf-jest-f3865]
+permissions:
+  contents: read
+env:
+  MUTINYBIM_PERF_BUDGETS: relative
+jobs:
+  measure:
+    runs-on: ubuntu-26.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        lanes: [1, 2]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: |
+          ids=$(node -e 'console.log([...require("fs").readFileSync("tools/perf/run-perf-suites.cjs","utf8").matchAll(/^  \["(\w+)"/gm)].map(m=>m[1]).filter(id=>["a9","j9","k9","c10","k10","o8","p10","r5g"].includes(id) === (${{ matrix.lanes }}===1)).join(","))')
+          time npm run perf:suites -- --only="$ids" --json="$RUNNER_TEMP/all.json"
