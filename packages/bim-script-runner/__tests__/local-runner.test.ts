@@ -45,6 +45,28 @@ describe("local-runner", () => {
     }
   }, 120_000);
 
+  it("claims a fresh process per overlapping run and kills the unused standby on dispose", async () => {
+    await runner.availability();
+    const spawn = jest.spyOn(childProcess, "spawn");
+    const request = { source: PART, scriptHash: "sha256:standby", values: {}, slice: EMPTY };
+    try {
+      expect(await runner.run(request)).toMatchObject({ ok: true });
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(spawn.mock.results[1]?.value.killed).toBe(false);
+      const results = await Promise.all([runner.run(request), runner.run(request)]);
+      expect(results).toMatchObject([{ ok: true }, { ok: true }]);
+      expect(new Set(spawn.mock.results.map(r => r.value.pid)).size).toBe(4);
+      expect(spawn.mock.results.map(r => r.value.killed)).toEqual([true, true, true, false]);
+      const pending = runner.run(request);
+      runner.dispose();
+      expect(await pending).toMatchObject({ ok: false, code: "runner_error" });
+      expect(spawn.mock.results.map(r => r.value.killed)).toEqual([true, true, true, true]);
+    } finally {
+      spawn.mockRestore();
+      runner.dispose();
+    }
+  }, 120_000);
+
   it("runs a part script and returns its checked output", async () => {
     expect(PART).toContain("defineScript");
     const result = await runner.run({ source: PART, scriptHash: "sha256:local-runner-test", values: {}, slice: EMPTY });

@@ -1,8 +1,9 @@
 import { join } from "node:path";
+import { clearTimeout, setTimeout } from "node:timers";
 import { modelStatePackSet } from "@permitzip/bim-kernel/packs";
 import { RUNNER_CONTRACT, sliceAsModel, type DiscoveryRequest, type RunnerLimits, type ScriptRunRequest, type ScriptRunResult, type ScriptRunner } from "@permitzip/bim-script";
 import { buildScriptRunner } from "./build";
-import { prepareRun, superviseRun } from "./supervisor";
+import { prepareRun } from "./supervisor";
 import { discoveryLimits, RUNNER_RESULT_SCHEMA, toDiscoveryResult, toScriptRunResult } from "./result";
 import { createRunnerTempDir, removeRunnerTempDir } from "./temp-dir";
 
@@ -43,7 +44,9 @@ export class LocalScriptRunner implements ScriptRunner {
   readonly id = "local-process";
   readonly limits: RunnerLimits;
   private built: Promise<{ readonly runner: string; readonly child: string }> | null = null;
-  private standby: ReturnType<typeof prepareRun> | undefined;
+  private runStandby: ReturnType<typeof prepareRun> | undefined;
+  private idleTimer: NodeJS.Timeout | undefined;
+  private discoveryStandby: ReturnType<typeof prepareRun> | undefined;
   private ownedTempDir: string | null = null;
 
   constructor(private readonly options: LocalScriptRunnerOptions) {
@@ -52,8 +55,11 @@ export class LocalScriptRunner implements ScriptRunner {
 
   /** Remove the runner's temporary bundle directory (no-op when `outDir` was supplied by the caller). */
   dispose(): void {
-    this.standby?.dispose();
-    this.standby = undefined;
+    clearTimeout(this.idleTimer);
+    this.runStandby?.dispose();
+    this.runStandby = undefined;
+    this.discoveryStandby?.dispose();
+    this.discoveryStandby = undefined;
     this.built = null;
     if (this.ownedTempDir) {
       const dir = this.ownedTempDir;
@@ -103,8 +109,8 @@ export class LocalScriptRunner implements ScriptRunner {
     const files = this.files();
     const { child } = await files;
     if (files !== this.built) return { ok: false, code: "runner_error", message: "The script runner was closed.", ms: 0 };
-    const ready = this.standby ?? this.prepareDiscovery(child);
-    this.standby = this.prepareDiscovery(child);
+    const ready = this.discoveryStandby ?? this.prepareDiscovery(child);
+    this.discoveryStandby = this.prepareDiscovery(child);
     const { discover, offset, addOns } = request;
     return toDiscoveryResult(RUNNER_RESULT_SCHEMA.parse(await ready.run({ discover, offset, addOns })));
   }
@@ -114,12 +120,25 @@ export class LocalScriptRunner implements ScriptRunner {
     const ms = () => Math.round(performance.now() - started);
     let childFile: string;
     try {
-      childFile = (await this.files()).child;
+      const files = this.files();
+      childFile = (await files).child;
+      if (files !== this.built) return { ok: false, code: "runner_error", message: "The script runner was closed.", ms: ms() };
     } catch (err) {
       console.error("[script-runner] the local runner couldn't be built", err);
       return { ok: false, code: "runner_error", message: `the local script runner couldn't be built (${err instanceof Error ? err.message : String(err)})`, ms: ms() };
     }
-    const supervised = await superviseRun({ source: request.source, scriptHash: request.scriptHash, values: request.values, slice: request.slice }, { nodePath: this.options.nodePath ?? process.execPath, childFile, limits: this.limits });
+    // Claim once, before yielding. The next process loads only the bundle,
+    // with no input or script deadline until a later run claims it.
+    const options = { nodePath: this.options.nodePath ?? process.execPath, childFile, limits: this.limits };
+    clearTimeout(this.idleTimer);
+    const ready = this.runStandby ?? prepareRun(options);
+    this.runStandby = prepareRun(options);
+    // A one-off script shouldn't keep a loaded kit in memory indefinitely.
+    this.idleTimer = setTimeout(() => {
+      this.runStandby?.dispose();
+      this.runStandby = undefined;
+    }, 30_000).unref();
+    const supervised = await ready.run({ source: request.source, scriptHash: request.scriptHash, values: request.values, slice: request.slice });
     const line = RUNNER_RESULT_SCHEMA.safeParse(supervised);
     if (!line.success) {
       console.error("[script-runner] the supervisor's answer isn't a run result", { issues: line.error.issues.slice(0, 3) });
