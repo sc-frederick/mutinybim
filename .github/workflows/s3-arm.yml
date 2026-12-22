@@ -1,0 +1,87 @@
+name: RustFS shard verification
+on: {push: {branches: ['tmp/s3-arm-d68b42d66']}}
+permissions: {contents: read}
+
+env:
+  NODE_VERSION: "22"
+  # Default Postgres password for a throwaway service container. Not a secret.
+  POSTGRES_PASSWORD: postgres
+  REPORT: node .github/scripts/ci-report.cjs run
+  INSTALL: "if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi"
+
+jobs:
+  test:
+    name: Unit tests (${{ matrix.shard }}/10)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: ${{ github.event_name == 'merge_group' }}
+      matrix:
+        # tools/jest/sequencer.cjs splits the suites by their CI time (tools/jest/durations.json;
+        # refresh it with `node tools/jest/durations.cjs --from-ci`).
+        # The "Unit tests" job below passes only when every shard passed, whatever their number.
+        # To change the number, edit this list and each "10" in this job. More than 10 won't finish
+        # sooner while the longest suite takes about 8 minutes by itself.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    env:
+      CI_JOB_KEY: test-${{ matrix.shard }}
+      CI_JOB_NAME: Unit tests (${{ matrix.shard }}/10)
+      MUTINYBIM_TEST_S3_ENDPOINT: http://127.0.0.1:19000
+      MUTINYBIM_TEST_S3_KEY: &s3key testkey
+      MUTINYBIM_TEST_S3_SECRET: &s3secret testsecret123
+    services:
+      rustfs:
+        image: ${{ matrix.shard == 1 && 'quay.io/rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c' || '' }}
+        ports: ["127.0.0.1:19000:9000"]
+        env:
+          RUSTFS_ACCESS_KEY: *s3key
+          RUSTFS_SECRET_KEY: *s3secret
+        options: --health-cmd "curl -fsS http://localhost:9000/health/ready" --health-interval 2s --health-retries 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # The merged-into commit too, so a failed source check can name the lines a pull request added.
+          fetch-depth: 2
+      - id: node
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+          # No npm cache: the install takes about 10 seconds with or without one.
+      - name: Install
+        run: $REPORT --kind lines --name "Install" -- bash -c "$INSTALL"
+      - name: Install the model server's own dependencies (its tests run in this suite)
+        working-directory: services/bim-authority
+        run: node "$GITHUB_WORKSPACE/.github/scripts/ci-report.cjs" run --kind lines --name "Install the model server" -- bash -c "$INSTALL"
+
+      - name: Verify service placement
+        run: |
+          docker ps --format '{{.Image}}'
+          running=$(docker ps --format '{{.Image}}' | grep -c rustfs || true)
+          echo "RustFS containers $running"
+          test "$running" = "${{ matrix.shard == 1 && '1' || '0' }}"
+      - name: Jest (includes the kernel trade-word ratchet, import-layer and cycle baselines)
+        # Recycle workers between suites before accumulated heap reaches Node's limit on long shards.
+        # Shared runners vary several-fold in speed: tests keep their machine-relative checks and
+        # skip absolute millisecond budgets, which the calibrated perf runs enforce.
+        env:
+          MUTINYBIM_PERF_BUDGETS: relative
+        # An x64 runner's 4 CPUs are 2 cores with two threads each, so a third worker only slows the other two.
+        run: |
+          WORKERS=$([ "$RUNNER_ARCH" = ARM64 ] && echo 3 || echo 2)
+          $REPORT --kind jest --name "Jest" --json "$RUNNER_TEMP/ci-artifacts/jest-results.json" -- \
+            npx jest --shard=${{ matrix.shard }}/10 --maxWorkers="$WORKERS" --workerIdleMemoryLimit=1GB \
+              --cacheDirectory="$RUNNER_TEMP/jest-cache" \
+              --json --testLocationInResults --outputFile="$RUNNER_TEMP/ci-artifacts/jest-results.json"
+
+      - name: Verify S3 coverage
+        run: |
+          node <<'JS'
+          const r = require(process.env.RUNNER_TEMP + '/ci-artifacts/jest-results.json');
+          const tests = r.testResults.filter(t => t.name.endsWith('/apps/mutinybim-web/__tests__/model-files.test.ts'));
+          const s3 = tests.flatMap(t => t.assertionResults.filter(a => a.fullName.includes('private S3 bucket')));
+          console.log('Totals',r.numTotalTestSuites,r.numTotalTests,r.numFailedTests,'S3',s3.length);
+          if (tests.length !== ${{ matrix.shard == 1 && '1' || '0' }} || (tests.length && !s3.length) || s3.some(a => a.status !== 'passed')) process.exit(1);
+          JS
