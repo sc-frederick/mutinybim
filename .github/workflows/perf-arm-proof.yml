@@ -29,13 +29,13 @@ name: Perf gate
 # the absolute budgets as before.
 on:
   push:
-    branches: [tmp/perf-final-f3865]
+    branches: [tmp/perf-skip-f3865]
 permissions:
   contents: read
 
 concurrency:
   group: perf-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ 'merge_group' == 'pull_request' }}
+  cancel-in-progress: ${{ 'pull_request' == 'pull_request' }}
 
 defaults:
   run:
@@ -49,23 +49,23 @@ env:
 jobs:
   measure:
     name: Performance (${{ matrix.part }})
-    if: ('merge_group') != 'pull_request' || !github.event.pull_request.draft
+    if: ('pull_request') != 'pull_request' || !github.event.pull_request.draft
     # Only relative PR and merge queue runs split. Keep both commands in order
     # on the calibrated runner, and for pushes to main and manual runs.
     strategy:
       fail-fast: false
       matrix:
         part: >-
-          ${{ fromJSON(('merge_group' == 'merge_group' ||
-              ('merge_group' == 'pull_request' &&
+          ${{ fromJSON(('pull_request' == 'merge_group' ||
+              ('pull_request' == 'pull_request' &&
                (github.event.pull_request.head.repo.full_name != github.repository || !vars.PERF_RUNNER)))
               && '["bim","suites"]' || '["full"]') }}
-    runs-on: ${{ 'merge_group' != 'merge_group' && ('merge_group' != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.PERF_RUNNER || ('merge_group' == 'pull_request' || 'merge_group' == 'merge_group') && 'ubuntu-26.04-arm' || 'ubuntu-latest' }}
+    runs-on: ${{ 'pull_request' != 'merge_group' && ('pull_request' != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.PERF_RUNNER || ('pull_request' == 'pull_request' || 'pull_request' == 'merge_group') && 'ubuntu-26.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 90
     env:
       CI_JOB_KEY: perf-gate-${{ matrix.part }}
       CI_JOB_NAME: Performance (${{ matrix.part }})
-      MUTINYBIM_PERF_BUDGETS: ${{ 'merge_group' != 'merge_group' && ('merge_group' != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.PERF_RUNNER && 'absolute' || 'relative' }}
+      MUTINYBIM_PERF_BUDGETS: ${{ 'pull_request' != 'merge_group' && ('pull_request' != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.PERF_RUNNER && 'absolute' || 'relative' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -75,8 +75,8 @@ jobs:
       - name: Decide scope
         id: scope
         env:
-          EVENT: ${{ 'merge_group' }}
-          BASE_SHA: ${{ '42feefa96bed6b9e8d177113ba55c62a29d77298' }}
+          EVENT: pull_request
+          BASE_SHA: ${{ '1872031f724686c70fb7a916f370b837fafbe5d1' }}
           HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -125,7 +125,7 @@ jobs:
         if: steps.scope.outputs.run == 'true' && matrix.part != 'suites'
         # Only the quick run overlaps measurements. All size rounds still block.
         env:
-          QUICK: ${{ env.MUTINYBIM_PERF_BUDGETS == 'relative' && ('merge_group' == 'pull_request' || 'merge_group' == 'merge_group') && '--quick' || '' }}
+          QUICK: ${{ env.MUTINYBIM_PERF_BUDGETS == 'relative' && ('pull_request' == 'pull_request' || 'pull_request' == 'merge_group') && '--quick' || '' }}
         run: $REPORT --kind lines --name "Perf gate" -- npm run perf:bim:ci -- $QUICK --out=.perf-results/mutinybim/ci
 
       - name: Perf suites (full-size models, one per process)
@@ -179,7 +179,7 @@ jobs:
   perf-gate:
     name: Perf gate
     needs: [measure]
-    if: always() && ('merge_group' != 'pull_request' || !github.event.pull_request.draft)
+    if: always() && ('pull_request' != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
