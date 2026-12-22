@@ -49,6 +49,30 @@ require("./shared-showcase.js");
   const examples = globalThis.ruleExamples[suite];
   if (examples) require("./watch-rule-examples.js").watchRuleExamples(examples);
   if (testPath && !fs.readFileSync(testPath, "utf8").includes("@mutinybim-bare-kernel")) {
-    require(path.resolve(__dirname, "../../packages/bim-first-party/src/index.ts")).installFirstPartyAddOns();
+    const { deferFirstPartyInstall } = require("../../packages/bim-kernel/src/packs/set");
+    // These modules read the built-in catalog while constructing the add-ons
+    // themselves. As in an eager install they must see the unextended base:
+    // installing mid-import would capture partially initialized exports.
+    const builtins = [
+      "bim-kernel/src/requirements/model-engine",
+      "bim-library/src/space-uses",
+      "bim-pack-electrical/src/connections/estimates",
+      "bim-pack-mechanical/src/pack",
+      "bim-pack-plumbing/src/library/plumbing",
+      "bim-pack-plumbing/src/library/commercial-heaters",
+      "bim-pack-plumbing/src/library/equipment-products",
+      "bim-pack-plumbing/src/library/fixture-products",
+    ].map(file => path.resolve(__dirname, "../../packages", file + ".ts"));
+    let loading;
+    function install() {
+      // A catalog can read the registry hundreds of times in one import.
+      if (!loading || loading.loaded) loading = builtins.map(file => require.cache[file]).find(mod => mod?.loaded === false);
+      if (loading) {
+        deferFirstPartyInstall(install);
+        return;
+      }
+      require("../../packages/bim-first-party/src/index.ts").installFirstPartyAddOns();
+    }
+    deferFirstPartyInstall(install);
   }
 }

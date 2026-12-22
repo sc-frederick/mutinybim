@@ -19,6 +19,12 @@ import { packTrustOf, type InstallReview } from "./trust";
 // when it does, so a set's cached tables are rebuilt.
 let firstPartyBase: readonly Pack[] = [];
 let baseRevision = 0;
+let pendingInstall: (() => void) | undefined;
+
+/** A host may defer loading its base until a set first needs it. */
+export function deferFirstPartyInstall(install: () => void): void {
+  pendingInstall = install;
+}
 
 /**
  * Bumped whenever the set in force, the first-party base or the read recorder
@@ -29,17 +35,30 @@ export const packScopeEpoch = { value: 0 };
 
 /** The installed first-party packs, in first-party order. */
 export function installedFirstPartyPacks(): readonly Pack[] {
+  if (pendingInstall) {
+    // Loading a pack may itself read the base. As during eager installation,
+    // these reads see the old base until installBase publishes the new one.
+    const install = pendingInstall;
+    pendingInstall = undefined;
+    try {
+      install();
+    } catch (error) {
+      pendingInstall = install;
+      throw error;
+    }
+  }
   return firstPartyBase;
 }
 
 /** Changes each time the first-party install changes; a cheap guard for tables cached outside a set. */
 export function firstPartyBaseRevision(): number {
+  if (pendingInstall) installedFirstPartyPacks();
   return baseRevision;
 }
 
 /** The installed first-party pack that contributes the row with this id at a point, for listing; null for any other row. */
 export function firstPartyOwnerOf<T>(point: ExtensionPoint<T>, id: string): FirstPartyPackId | null {
-  for (const pack of firstPartyBase) {
+  for (const pack of installedFirstPartyPacks()) {
     const owner = pack.manifest.id;
     if (!isFirstPartyPackId(owner)) continue;
     for (const c of pack.contributions) if (c.pointId === point.id && c.idOf && c.items.some((item) => c.idOf?.(item) === id)) return owner;
@@ -67,7 +86,7 @@ export function installFirstPartyPacks(packs: readonly Pack[]): void {
  */
 export function installProvisionalFirstPartyPacks(packs: readonly Pack[]): void {
   installBase(
-    packs.filter((p) => !firstPartyBase.some((had) => had.manifest.id === p.manifest.id)),
+    packs.filter((p) => !installedFirstPartyPacks().some((had) => had.manifest.id === p.manifest.id)),
     true,
   );
 }
@@ -77,7 +96,7 @@ const provisionalIds = new Set<string>();
 
 function installBase(packs: readonly Pack[], asProvisional: boolean): void {
   const problems: string[] = [];
-  const next = new Map(firstPartyBase.map((p) => [p.manifest.id, p] as const));
+  const next = new Map(installedFirstPartyPacks().map((p) => [p.manifest.id, p] as const));
   const nowProvisional = new Set(provisionalIds);
   let changed = false;
   for (const pack of packs) {
@@ -283,7 +302,7 @@ export class PackSet {
 
   /** The installed first-party packs this set doesn't list itself; caches drop when the install changes. */
   private baseUnder(): readonly Pack[] {
-    if (this.seenBase !== baseRevision) {
+    if (this.seenBase !== firstPartyBaseRevision()) {
       this.seenBase = baseRevision;
       this.base = firstPartyBase.filter((p) => !this.packs.some((own) => own.manifest.id === p.manifest.id));
       this.memos.clear();
@@ -330,7 +349,7 @@ export class PackSet {
     }
     for (const pack of packs) {
       for (const req of pack.manifest.requires ?? []) {
-        const dep = ids.get(req.id) ?? firstPartyBase.find((p) => p.manifest.id === req.id);
+        const dep = ids.get(req.id) ?? installedFirstPartyPacks().find((p) => p.manifest.id === req.id);
         if (!dep) problems.push(`pack ${pack.manifest.id} needs pack ${req.id} ${req.range}, which this model doesn't use`);
         else if (!satisfies(dep.manifest.version, req.range)) problems.push(`pack ${pack.manifest.id} needs ${req.id} ${req.range}; this model uses ${dep.manifest.version}`);
       }
@@ -568,7 +587,7 @@ export function resolvePackPins(available: readonly Pack[], pins: readonly PackP
   for (const pin of pins ?? []) {
     const exact = available.find((p) => p.manifest.id === pin.id && p.manifest.version === pin.version);
     if (exact) chosen.push(exact);
-    else if (!firstPartyBase.some((p) => p.manifest.id === pin.id)) missing.push(pin);
+    else if (!installedFirstPartyPacks().some((p) => p.manifest.id === pin.id)) missing.push(pin);
   }
   return { set: PackSet.create(chosen, options), missing };
 }
