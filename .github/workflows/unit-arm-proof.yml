@@ -1,0 +1,150 @@
+name: Unit ARM measurements
+on:
+  push:
+    branches: [tmp/unit-arm-51400956]
+permissions:
+  contents: read
+
+# A merge queue run keys on its own queue branch (github.ref) and is never
+# cancelled by another.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  NODE_VERSION: "22"
+  # Default Postgres password for a throwaway service container. Not a secret.
+  POSTGRES_PASSWORD: postgres
+  REPORT: node .github/scripts/ci-report.cjs run
+  INSTALL: "if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi"
+
+jobs:
+  test:
+    name: Unit tests (${{ matrix.shard }}/16)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # Pull requests test on ARM, where the suite finishes sooner. Pushes to main test on x64, which
+    # most people run, and the Main CI report opens an issue when that fails.
+    # To go back to x64 everywhere, make this line `runs-on: ubuntu-latest`. The workers follow.
+    runs-on: ${{ 'ubuntu-26.04-arm' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # tools/jest/sequencer.cjs splits the suites by their CI time (tools/jest/durations.json;
+        # refresh it with `node tools/jest/durations.cjs --from-ci`).
+        # The "Unit tests" job below passes only when every shard passed, whatever their number.
+        # Keep the count in the job names, cache key, Jest command and gate message in sync.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    env:
+      CI_JOB_KEY: test-${{ matrix.shard }}
+      CI_JOB_NAME: Unit tests (${{ matrix.shard }}/16)
+      MUTINYBIM_TEST_S3_ENDPOINT: http://127.0.0.1:19000
+      MUTINYBIM_TEST_S3_KEY: &s3key testkey
+      MUTINYBIM_TEST_S3_SECRET: &s3secret testsecret123
+    services:
+      rustfs:
+        image: quay.io/rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+        ports: ["127.0.0.1:19000:9000"]
+        env:
+          RUSTFS_ACCESS_KEY: *s3key
+          RUSTFS_SECRET_KEY: *s3secret
+        options: --health-cmd "curl -fsS http://localhost:9000/health/ready" --health-interval 2s --health-retries 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # The merged-into commit too, so a failed source check can name the lines a pull request added.
+          fetch-depth: 2
+      - id: node
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          # No npm cache: the install takes about 10 seconds with or without one.
+      - name: Install
+        run: $REPORT --kind lines --name "Install" -- bash -c "$INSTALL"
+      - name: Install the model server's own dependencies (its tests run in this suite)
+        working-directory: services/bim-authority
+        run: node "$GITHUB_WORKSPACE/.github/scripts/ci-report.cjs" run --kind lines --name "Install the model server" -- bash -c "$INSTALL"
+      # Jest's compiled test code (JavaScript and source maps), from the latest run on main that saved
+      # it. Pull requests only read it. The one step that saves is below, for pushes to main. Jest's
+      # list of test files and its past results stay out, so it can't change which tests run. With no
+      # match, or if the download stalls, Jest compiles everything again, which is about 9% slower.
+      # The key is the Node version and the installed packages that decide the compiled code. It leaves
+      # out package-lock.json, which changes several times a day: each new key saves about 570 MB.
+      - id: compiled
+        env:
+          COMPILER: >-
+            ${{ hashFiles(
+              'tools/jest/esbuild-transform.cjs',
+              'node_modules/esbuild/package.json',
+              'node_modules/@babel/*/package.json',
+              'node_modules/babel-plugin-jest-hoist/package.json',
+              'node_modules/@jest/transform/package.json',
+              'node_modules/@jridgewell/*/package.json',
+              'node_modules/convert-source-map/package.json',
+              'node_modules/jsesc/package.json'
+            ) }}
+          KEY: ${{ steps.node.outputs.node-version }}-${{ matrix.shard }}of16-
+        run: echo "key=jest-$COMPILER-$KEY" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6
+        if: github.event_name != 'push'
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: 2
+        with:
+          path: &compiled ${{ runner.temp }}/jest-cache/jest-transform-cache-*
+          key: ${{ steps.compiled.outputs.key }}
+          restore-keys: ${{ steps.compiled.outputs.key }}
+      - name: Jest (includes the kernel trade-word ratchet, import-layer and cycle baselines)
+        # Recycle workers between suites before accumulated heap reaches Node's limit on long shards.
+        # Shared runners vary several-fold in speed: tests keep their machine-relative checks and
+        # skip absolute millisecond budgets, which the calibrated perf runs enforce.
+        env:
+          MUTINYBIM_PERF_BUDGETS: relative
+        # An x64 runner's 4 CPUs are 2 cores with two threads each, so a third worker only slows the other two.
+        run: |
+          WORKERS=$([ "$RUNNER_ARCH" = ARM64 ] && echo 3 || echo 2)
+          $REPORT --kind jest --name "Jest" --json "$RUNNER_TEMP/ci-artifacts/jest-results.json" -- \
+            npx jest --shard=${{ matrix.shard }}/16 --maxWorkers="$WORKERS" --workerIdleMemoryLimit=1GB \
+              --cacheDirectory="$RUNNER_TEMP/jest-cache" \
+              --json --testLocationInResults --outputFile="$RUNNER_TEMP/ci-artifacts/jest-results.json"
+      # Once a day per shard, and again if the key above changes. Other runs find the key taken and save nothing.
+      - id: today
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && steps.today.outputs.date }}
+        with:
+          path: *compiled
+          key: ${{ steps.compiled.outputs.key }}${{ steps.today.outputs.date }}
+      - name: Upload the full log
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-logs-${{ env.CI_JOB_KEY }}
+          path: ${{ runner.temp }}/ci-artifacts
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # One check that stands for every unit-test shard, so the repository ruleset can require
+  # "Unit tests" and the shard count can change without editing the ruleset.
+  test-gate:
+    name: Unit tests
+    needs: [test]
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every unit-test shard passed
+        env:
+          RESULT: ${{ needs.test.result }}
+        run: |
+          if [ "$RESULT" != "success" ]; then
+            echo "::error title=Unit tests::A unit-test shard did not pass (result: $RESULT). Open the failing \"Unit tests (N/16)\" job above."
+            exit 1
+          fi
+          echo "Every unit-test shard passed."
+
