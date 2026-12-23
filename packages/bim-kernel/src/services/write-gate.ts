@@ -3,7 +3,7 @@ import { PARTS_SAVED_SLIDER_FEATURE, savedSliderProblem, sliderOwners, storedSli
 import { refuse, registerEditHook } from "../command-core";
 import { stepAllowed, type SchemaStep } from "../schema-version/registry";
 import { legacyLinkShape, type ServiceLink } from "../connections/types";
-import { LEGACY_PART_CONNECTOR_LIMIT, PARTS_EXTENDED_CONNECTORS_FEATURE, PARTS_DATUM_FRAMES_FEATURE, storedFormulas, type PartConnector } from "../parts";
+import { LEGACY_PART_CONNECTOR_LIMIT, LEGACY_PART_GEOMETRY_LIMIT, PARTS_EXTENDED_CONNECTORS_FEATURE, PARTS_EXTENDED_GEOMETRY_FEATURE, PARTS_DATUM_FRAMES_FEATURE, storedFormulas, type PartConnector } from "../parts";
 import type { BimElement, ElementId, PartTypeElement } from "../types";
 import { PARTS_FORMULA_INVERSE_TRIG_FEATURE, usesInverseTrig } from "../part-model/formula";
 import { activeServiceRegistry, connectorDomainIds, isBearingPort, isMemberPort, isKnownLoadService, isKnownSystemKind, loadServiceIds, serviceLabel, serviceWriteFeature, systemKindIds, type ServiceRegistry } from "./registry";
@@ -14,6 +14,7 @@ import { BUILTIN_LIBRARY_VERSION } from "../library/builtin";
 import { GEOMETRY_SOLID_PROGRAM_2_FEATURE } from "../part-model/schema-2";
 import { GEOMETRY_PART_MECHANISM_1_FEATURE, isPartModel3, isSolidProgramModel } from "../part-model/schema-3";
 import { PARTS_POSITION_VALUES_FEATURE } from "../part-model/clearance";
+import { PARTS_INTERACTIONS_FEATURE } from "../part-model/interactions";
 
 /**
  * Writers validate services at command time (MIGRATION-PLAN §3, §6
@@ -243,6 +244,12 @@ const PART_FEATURE_GATES: readonly PartFeatureGate[] = [
     cant: `stores at most ${LEGACY_PART_CONNECTOR_LIMIT} connectors per part`,
   },
   {
+    feature: PARTS_EXTENDED_GEOMETRY_FEATURE,
+    needed: (d) => d.geometry.length > LEGACY_PART_GEOMETRY_LIMIT,
+    unchanged: (n, p) => sameJson(n.geometry, p.geometry),
+    cant: `stores at most ${LEGACY_PART_GEOMETRY_LIMIT} simple solids per part`,
+  },
+  {
     feature: GEOMETRY_SOLID_PROGRAM_2_FEATURE,
     needed: (d) => (d.model !== undefined && isSolidProgramModel(d.model)) || d.source.kind === "script",
     unchanged: (n, p) => sameJson(p.model, n.model) && sameJson(p.source, n.source),
@@ -265,6 +272,12 @@ const PART_FEATURE_GATES: readonly PartFeatureGate[] = [
     needed: (d) => Boolean(d.positions?.some((p) => p.values !== undefined || p.sweep !== undefined)),
     unchanged: (n, p) => sameJson(p.positions, n.positions),
     cant: "doesn't store positions that set values or sweep a range",
+  },
+  {
+    feature: PARTS_INTERACTIONS_FEATURE,
+    needed: (d) => d.interactions !== undefined,
+    unchanged: (n, p) => sameJson(p.interactions, n.interactions),
+    cant: "doesn't store what people can do with a part while walking",
   },
 ];
 

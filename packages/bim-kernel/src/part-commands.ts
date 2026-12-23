@@ -27,7 +27,7 @@ import {
   type ParamDef,
 } from "./parts";
 import { GLOBAL_PARTITION, disciplineSchema } from "./partition";
-import { authoredFieldValue, directTouchedIdsOf, finish, recordDirectTouched, refuse, withReportingSettings, type AuthoredWrite, type ExecuteOk, type ExecuteResult, type IntentPredicate } from "./command-core";
+import { authoredFieldValue, finish, refuse, withReportingSettings, type AuthoredWrite, type ExecuteResult, type IntentPredicate } from "./command-core";
 import { elementKindTable, type ElementKindItem, type ElementKindValue } from "./registry/element-kind-point";
 import { kindRowOf, storedField, writeKindValue } from "./kinds";
 import { describedRecordList, descriptionIndex, descriptionsOf, recordsDescribing } from "./kinds/describes";
@@ -69,6 +69,7 @@ import { adoptPartStarterConnectionType } from "./load-points/adopt-starter";
 import { isKernelElementKind } from "./registry/element-kinds";
 import { MAX_CURB_MM, PARTS_WALL_FACE_HOST_FEATURE, partHostSchema, partsHostedOn, resolveMovedWallFacePart, linkedWallFrame, wallFaceFrame } from "./spatial";
 import { elementCoreWritable, peerReads } from "./elements/feature";
+import { sheetsWithoutViews } from "./commands/sheet-placements";
 import { documentIndex, documentRestoreRefusal } from "./commands/views";
 import { fieldText } from "./fields/resolver";
 import { DOCUMENT_FIELDS } from "./document-fields";
@@ -560,7 +561,11 @@ function moveElements(model: ModelState, command: Extract<PartCommand, { type: "
   }
   const workingModel: ModelState = { ...model, elements: p.working };
   const wallFaceAllowed = peerReads(PARTS_WALL_FACE_HOST_FEATURE);
-  for (const id of ids) {
+  // A part and opening can slide together. Test the destination against
+  // the moved hole regardless of the order in which they were selected.
+  const openings = ids.filter(id => model.elements[id]?.kind === "opening");
+  const order = openings.length ? [...openings, ...ids.filter(id => model.elements[id]?.kind !== "opening")] : ids;
+  for (const id of order) {
     const el = p.current(id);
     if (el.kind === "run_segment" || el.kind === "run_fitting" || el.kind === "wall") continue;
     if (dz !== 0 && el.kind !== "part") refuse("unsupported_geometry", `${label(el)} has no height of its own to change; only parts move up and down`, [id]);
@@ -571,12 +576,14 @@ function moveElements(model: ModelState, command: Extract<PartCommand, { type: "
         const offsetMm = round(el.offsetMm + dz);
         const movingWithHostWall = el.host?.kind === "wall_face" && movingWallIds.has(el.host.elementId);
         const snapped = movingWithHostWall
-          ? { position: rawPos, rotationDeg: el.rotationDeg, host: el.host, changed: false }
+          ? { position: rawPos, rotationDeg: el.rotationDeg, host: el.host, changed: false, refusal: undefined }
           : resolveMovedWallFacePart(workingModel, el, rawPos, {
               wallFaceAllowed,
+              heightMm: offsetMm,
               baseElements: model.elements,
               overlayWallIds: movingWallIds,
             });
+        if (snapped.refusal) refuse("outside_host", snapped.refusal, [el.id]);
         const position = snapped.position;
         const rotationDeg = snapped.rotationDeg;
         const { host: _prevHost, ...partBase } = el;
@@ -1051,16 +1058,22 @@ function deleteElements(model: ModelState, command: Extract<PartCommand, { type:
   }
   const working = draftElements(model.elements);
   for (const id of plan.removed) delete working[id];
-  // A sheet that stays no longer lists a deleted view.
-  const sheetsTouched: ElementId[] = [];
+  // A deleted viewport unplaces its view. A deleted view can still appear on a
+  // sheet even if its viewport was removed in an earlier revision.
+  const unplaced = new Set<ElementId>();
   for (const id of plan.removed) {
-    if (model.elements[id]?.kind !== "view") continue;
-    const vp = documentIndex(model).viewportByView.get(id);
-    const sheet = vp ? working[vp.sheetId] : undefined;
-    if (sheet?.kind !== "sheet" || !sheet.viewIds.includes(id)) continue;
-    reader.get(sheet.id);
-    working[sheet.id] = { ...sheet, viewIds: sheet.viewIds.filter((v) => !plan.removed.has(v as ElementId)) };
-    sheetsTouched.push(sheet.id);
+    const el = model.elements[id];
+    if (el?.kind === "view") unplaced.add(id);
+    if (el?.kind === "viewport" && !el.deleted) unplaced.add(el.viewId);
+  }
+  const sheetsTouched: ElementId[] = [];
+  if (unplaced.size > 0) {
+    for (const sheet of sheetsWithoutViews(documentIndex(model).sheets, unplaced)) {
+      if (plan.removed.has(sheet.id)) continue;
+      reader.get(sheet.id);
+      working[sheet.id] = sheet;
+      sheetsTouched.push(sheet.id);
+    }
   }
   // Runs: cut links to what stays; cascade caps the run ends it leaves open. Trunks stay whole when a branch goes.
   const runs = applyRunDelete(working, runPlan, command.policy === "cascade");
@@ -1096,9 +1109,7 @@ function deleteElements(model: ModelState, command: Extract<PartCommand, { type:
   ];
   const done = finish(reader, working, [...runs.touched, ...served, ...sheetsTouched, ...unservedZones], [], NO_INTENTS, { removedIds: [...plan.removed], removedConnections: plan.connections, ...(summary.length > 0 ? { summary } : {}) });
   if (!done.ok || runs.leftOpen.length === 0) return done;
-  const withOpen: ExecuteOk = { ...done, leftOpenEnds: runs.leftOpen };
-  const direct = directTouchedIdsOf(done);
-  return direct ? recordDirectTouched(withOpen, direct) : withOpen;
+  return { ...done, leftOpenEnds: runs.leftOpen };
 }
 
 function mergeValues(

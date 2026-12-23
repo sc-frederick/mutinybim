@@ -67,7 +67,7 @@ import { createLinkedHosts, LINK_STATE_PREFIX, linkedReturnFor, readLinkKeys, ty
 import { readReviewFeedback, requestedPlanReview, returnedPlanReview } from "./approval-feedback";
 import { earlyAccessPage, invitationStatus, readChoice, type EarlyAccessProvider } from "./early-access";
 import { approvalPlanMode } from "./approval-plan-view";
-import { approvalPlanEvidence, approvalStanding, standingAllowsApproval, type ApprovalStanding } from "./approval-plan";
+import { approvalPlanEvidence, approvalStanding, standingAllowsApproval, type ApprovalPlanEvidence, type ApprovalStanding } from "./approval-plan";
 import { hostedApprovalUnavailablePage, hostedApprovalPage, approvalPage, approvalsPage, assistantConsentPage, confirmEmailPage, connectPage, copyAccessPage, filesPage, forgotPage, forkPage, invitationPage, landingPage, linkedOfferPage, loginPage, messagePage, modelsPage, notePublicationPage, privacyPage, quotePage, resetPage, settingsPage, sharePage, signupPage, supabaseResetPage, termsPage, type LinkedModelsView, type LinkedSwitch } from "./pages";
 import { confirmMail, EMAIL_SHAPE, invitationMail, resetMail, smtpMailer, type Mailer } from "./mailer";
 import { INVITATION_DAYS, normalizeInviteEmail, type InvitationRole } from "./model-invitations";
@@ -226,15 +226,16 @@ export function scriptMachineFor(
 }
 
 /** The scripts setting as a runner: the sealed box (default; on the script machine when one is set), off, or this computer's own runner (loopback servers only). */
-function scriptsFor(config: WebConfig): HostedScripts {
+function scriptsFor(config: WebConfig): { readonly scripts: HostedScripts; readonly dispose?: () => void } {
   const chosen = config.scripts ?? { mode: "sealed" };
-  if (chosen.mode === "off") return scriptsOff("Scripts are off on this server. Turn on a tool family with bim_enable_pack and use its tools, or run the script with the open-source kit on your own computer and send its output to bim_apply_output.");
+  if (chosen.mode === "off") return { scripts: scriptsOff("Scripts are off on this server. Turn on a tool family with bim_enable_pack and use its tools, or run the script with the open-source kit on your own computer and send its output to bim_apply_output.") };
   if (chosen.mode === "local") {
     console.warn("[mutinybim-web] scripts run in plain local processes (MUTINYBIM_WEB_SCRIPTS=local): for one person's own computer only");
-    return localScripts(new LocalScriptRunner({ repoRoot: path.resolve(APP_DIR, "../..") }));
+    const runner = new LocalScriptRunner({ repoRoot: path.resolve(APP_DIR, "../..") });
+    return { scripts: localScripts(runner), dispose: () => runner.dispose() };
   }
   const box = () => new ScriptSandbox({ runnerDir: chosen.runnerDir ?? DEFAULT_RUNNER_DIR, workDir: path.join(os.tmpdir(), "mutinybim-script-requests"), ...(chosen.maxRunning ? { maxRunning: chosen.maxRunning } : {}) });
-  return scriptMachineFor(config, box) ?? sealedScripts(box());
+  return { scripts: scriptMachineFor(config, box) ?? sealedScripts(box()) };
 }
 
 export interface App<Models extends WebModels = ModelStore> {
@@ -467,7 +468,13 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     const found = await db.accessTo(personId, baseId);
     return Boolean(found && (await models.copyAdmission(baseId, modelId, personId, found.access !== "view"))?.canWrite);
   };
-  const approvals = new ApprovalBook(db, canReviewPlan);
+  // #1401: compare with the exact model or branch the plan changes; later work that touches none of its ids leaves it approvable.
+  const planStanding = async (review: ApprovalPlanEvidence, modelId: string): Promise<ApprovalStanding> => {
+    const baseModelId = baseModelOf(modelId);
+    return approvalStanding(review, modelId, await models.headFor(baseModelId, modelId),
+      async (revision) => await models.changesSinceOn?.(baseModelId, modelId, revision) ?? null);
+  };
+  const approvals = new ApprovalBook(db, canReviewPlan, planStanding);
   const notePublication = new NotePublication(db, models);
   setWaitingApprovals((userId) => approvals.cachedWaiting(userId));
   const linkedHosts = createLinkedHosts({ config, db, keys: options.linkKeys !== undefined ? options.linkKeys : readLinkKeys(), ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}) });
@@ -2249,13 +2256,8 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
         const returned = pending.kind === "retry" ? returnedPlanReview(pending.landing) : undefined;
         if ((review || returned) && !await canReviewPlan(user.id, pending.modelId)) return notFound();
         if (review) {
-          const baseModelId = baseModelOf(pending.modelId);
-          const head = await models.headFor(baseModelId, pending.modelId);
-          if (!head) return notFound();
-          // #1401: compare with the exact model or branch the plan changes; later work that touches none of its ids leaves it approvable.
-          const changesSinceOn = models.changesSinceOn?.bind(models);
-          standing = await approvalStanding(review, pending.modelId, head,
-            async (revision) => changesSinceOn ? changesSinceOn(baseModelId, pending.modelId, revision) : null);
+          if (!await models.headFor(baseModelOf(pending.modelId), pending.modelId)) return notFound();
+          standing = await planStanding(review, pending.modelId);
         }
         const stale = !standingAllowsApproval(standing);
         if (!form) return html(res, 200, approvalPage(config, user, pending, mode, stale, standing), headers);
@@ -3027,7 +3029,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
   const attach: AttachModel = (person, actorId, modelFromUrl, endpoint, savedSnapshotReceipts) =>
     attachConnection(person, actorId, modelFromUrl, endpoint, savedSnapshotReceipts, { kind: "assistant" });
 
-  const hostedScripts = options.scripts ?? scriptsFor(config);
+  const { scripts: hostedScripts, dispose: disposeScripts } = options.scripts ? { scripts: options.scripts, dispose: undefined } : scriptsFor(config);
   const renderer = renderMachineFor(config);
   const thermalAnalysisRunner = createDefaultThermalAnalysisRunner({
     resolveWorker: () => resolveThermalWorkerEnv(process.env),
@@ -3134,6 +3136,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     } finally {
       await closed;
       while (inFlight.size || afterReply.size) await Promise.allSettled([...inFlight, ...afterReply]);
+      disposeScripts?.();
       await closeStorage(db, storage);
     }
   }

@@ -1,8 +1,9 @@
-import { elementLevel, elementsOfKind, elementValues, faceExtent, faceHoldsUp, hostedIds, hostIdOf, hostVoidRow, linksOf, modelLevels, normalizeLevelName, recordsOfKinds, spaceLabel, surfaceFaceKinds, surfaceFaceRow, type BimElement, type Component, type ModelState, type RunPoint, type SurfaceFaceRole, type Vec2 } from "@permitzip/bim-kernel";
+import { elementLevel, elementsOfKind, elementValues, faceExtent, faceHoldsUp, hostedIds, hostIdOf, hostVoidRow, isCeiling, isOpenToStructure, linksOf, modelLevels, normalizeLevelName, recordsOfKinds, spaceLabel, surfaceFaceKinds, surfaceFaceRow, type BimElement, type Component, type ModelState, type RunPoint, type SurfaceFaceRole, type Vec2 } from "@permitzip/bim-kernel";
 import { clearanceReach } from "./clearance-reach";
 import { aabbOfPoints, boxConvex, p3, prismConvex, type Aabb, type Convex, type PairMeasure } from "./geometry/convex";
 import { convexHull2, elementName, elementShape, hasFlatSides, levelElevation, placedFloor, type BodyRole } from "./shapes";
 import { UniformGrid } from "./spatial/grid";
+import { finish, type Steps } from "./turns";
 import type { LinkedElement, LinkedKind, LinkedModelIndex, LinkedRef } from "./types";
 
 /**
@@ -242,6 +243,8 @@ export class IndexState {
   private readonly byTypeId = new Map<string, Set<string>>();
   private readonly typeOf = new Map<string, string>();
   private readonly ceilings = new Set<string>();
+  // Only track availability here. The kernel indexes the actual panels by level and plan cell.
+  private readonly ceilingPanels = new Set<string>();
   private readonly wallsByEndTarget = new Map<string, Set<string>>();
   private levelElevations = new Map<string, number>();
   // Clash measurements, by pair and the far distance they were measured to.
@@ -467,7 +470,7 @@ export class IndexState {
   }
 
   hasNativeCeilings(): boolean {
-    return this.ceilings.size > 0;
+    return this.ceilings.size > 0 || this.ceilingPanels.size > 0;
   }
 
   nativeCeilings(): string[] {
@@ -522,12 +525,11 @@ export class IndexState {
 
   /** Index every element of the model. */
   buildAll(): void {
-    const steps = this.buildSteps();
-    while (!steps.next().done);
+    finish(this.buildSteps());
   }
 
-  /** `buildAll` in small steps, for a caller that must let other work in between. Nothing may read the index before the last one. */
-  *buildSteps(): Generator<void, void> {
+  /** `buildAll`, then the linked models, in small steps. Nothing may read the index before the last one. */
+  *buildSteps(linked: readonly LinkedModelIndex[] = []): Steps<void> {
     this.beginBulk();
     try {
       this.levelElevations = this.elevationsIn(this.elements);
@@ -536,6 +538,10 @@ export class IndexState {
         if (++n % ELEMENTS_PER_STEP === 0) yield;
         this.indexEndAttachments(el, true);
         this.put(el);
+      }
+      if (linked.length > 0) {
+        yield;
+        this.setLinked(linked);
       }
     } finally {
       this.endBulk();
@@ -726,6 +732,8 @@ export class IndexState {
     this.putSurface(el);
     if (el.kind === "component" && el.category === "ceiling") this.ceilings.add(id);
     else this.ceilings.delete(id);
+    if (isCeiling(el) && !isOpenToStructure(el)) this.ceilingPanels.add(id);
+    else this.ceilingPanels.delete(id);
     const shape = elementShape(this.elements, el, (n) => this.elevationOfLevel(n));
     if (!shape) {
       this.dropBody(id);
@@ -752,6 +760,7 @@ export class IndexState {
     this.dropBody(id);
     this.dropSurface(id);
     this.ceilings.delete(id);
+    this.ceilingPanels.delete(id);
     const sys = this.systemOf.get(id);
     if (sys) this.systems.get(sys)?.delete(id);
     this.systemOf.delete(id);
