@@ -229,9 +229,9 @@ class Heap {
     let i = k.length;
     k.push(key); v.push(value);
     while (i > 0) {
-      const p = (i - 1) >> 1;
-      if (k[p]! <= key) break;
-      k[i] = k[p]!; v[i] = v[p]!; i = p;
+      const p = (i - 1) >> 1, above = k[p]!;
+      if (above <= key) break;
+      k[i] = above; v[i] = v[p]!; i = p;
     }
     k[i] = key; v[i] = value;
   }
@@ -322,13 +322,14 @@ export function findPathsOfTravel(input: PathOfTravelInput): PathsOfTravel {
   const throats = (input.throats ?? []).filter((t) => t.outline.length >= 3 && t.widthMm > 0);
   const throatEdges = throats.flatMap((t) => closedEdges(t.outline));
   const need = new Float32Array(N).fill(r);
-  for (const t of throats) {
+  // Widest first, so where throats overlap the narrowest is what stays.
+  for (const t of [...throats].sort((a, b) => b.widthMm - a.widthMm)) {
     const xs = t.outline.map((q) => q.x), ys = t.outline.map((q) => q.y);
     const i0 = Math.max(0, Math.floor((Math.min(...xs) - x0) / cell)), i1 = Math.min(nx - 1, Math.floor((Math.max(...xs) - x0) / cell));
     const j0 = Math.max(0, Math.floor((Math.min(...ys) - y0) / cell)), j1 = Math.min(ny - 1, Math.floor((Math.max(...ys) - y0) / cell));
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const c = j * nx + i;
-      if (inside(center(c), t.outline)) need[c] = Math.min(need[c]!, t.widthMm / 2);
+      if (inside(center(c), t.outline)) need[c] = Math.min(r, t.widthMm / 2);
     }
   }
   const needAt = (p: Vec2) => throats.reduce((m, t) => (inside(p, t.outline) ? Math.min(m, t.widthMm / 2) : m), r);
@@ -433,18 +434,18 @@ export function findPathsOfTravel(input: PathOfTravelInput): PathsOfTravel {
   const STEP = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]] as const;
   for (let top = heap.pop(); top; top = heap.pop()) {
     const [d, c] = top;
-    if (d > dist[c]!) continue;
+    if (d !== dist[c]) continue; // A shorter way here was found since.
     const i = c % nx, j = Math.floor(c / nx);
     for (const [di, dj] of STEP) {
       const ii = i + di, jj = j + dj;
       if (ii < 0 || jj < 0 || ii >= nx || jj >= ny) continue;
-      const n = jj * nx + ii;
+      const n = jj * nx + ii, known = dist[n]!;
       const step = di && dj ? Math.SQRT2 * cell : cell;
       // Edge costs are at least one grid step. Avoid exact geometry reads for settled neighbours.
-      if (d + step >= dist[n]! || !fits(n) || !stepFits(c, n, step)) continue;
+      if (d + step >= known || !fits(n) || !stepFits(c, n, step)) continue;
       const slack = clear[n]! - r, w = 1 + 0.25 * Math.max(0, (300 - slack) / 300);
       const nd = d + step * w;
-      if (nd < dist[n]!) { dist[n] = nd; next[n] = c; heap.push(nd, n); }
+      if (nd < known) { dist[n] = nd; next[n] = c; heap.push(nd, n); }
     }
   }
 
