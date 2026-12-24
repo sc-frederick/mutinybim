@@ -79,9 +79,8 @@ export function clearProceduralTextureCache(): void {
 }
 
 function hexToRgb(hex: string): [number, number, number] {
-  const m = /^#([0-9a-fA-F]{6})$/.exec(hex);
-  if (!m) return [210, 206, 198];
-  const n = parseInt(m[1]!, 16);
+  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return [210, 206, 198];
+  const n = parseInt(hex.slice(1), 16);
   return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
 }
 
@@ -608,6 +607,29 @@ export function cleanEdgesGeometry(geometry: THREE.BufferGeometry, thresholdDeg 
     addEdge(c.x, c.y, c.z, a.x, a.y, a.z, n.x, n.y, n.z);
   }
 
+  const normalDot = (f: CollinearSeg, g: CollinearSeg): number => f.nx * g.nx + f.ny * g.ny + f.nz * g.nz;
+  /** Shared, and passed the face as `this`, so checking a face creates no closure. */
+  function opposes(this: CollinearSeg, other: CollinearSeg): boolean {
+    return normalDot(other, this) < -0.98;
+  }
+  /** Add a face, unless it cancels an opposing one (abutting internal sub-prism caps like lintel/sill-to-pier seams). */
+  const expose = (exposed: CollinearSeg[], face: CollinearSeg): void => {
+    const opposing = exposed.findIndex(opposes, face);
+    if (opposing >= 0) exposed.splice(opposing, 1);
+    else exposed.push(face);
+  };
+  /** A lone face is an open boundary; two or more are an edge where any pair turns past the threshold. */
+  const isSharp = (faces: readonly CollinearSeg[]): boolean => {
+    if (faces.length === 1) return true;
+    for (const face of faces) {
+      for (const earlier of faces) {
+        if (earlier === face) break;
+        if (normalDot(earlier, face) <= cosThreshold) return true;
+      }
+    }
+    return false;
+  };
+
   const out: number[] = [];
   const EPS_T = 0.002; // 2 mm in meters
   lines.forEach((grp) => {
@@ -618,53 +640,20 @@ export function cleanEdgesGeometry(geometry: THREE.BufferGeometry, thresholdDeg 
     breaks.sort((u, v) => u - v);
     const uniq: number[] = [];
     for (const v of breaks) {
-      if (uniq.length === 0 || v - uniq[uniq.length - 1]! > EPS_T) uniq.push(v);
+      const prev = uniq.at(-1);
+      if (prev === undefined || v - prev > EPS_T) uniq.push(v);
     }
-    for (let bi = 0; bi + 1 < uniq.length; bi++) {
-      const s0 = uniq[bi]!;
-      const s1 = uniq[bi + 1]!;
+    let end: number | undefined;
+    for (const s1 of uniq) {
+      const s0 = end;
+      end = s1;
+      if (s0 === undefined) continue;
       const mid = (s0 + s1) * 0.5;
-      const normals: number[] = [];
-      for (const s of grp.segs) {
-        if (s.t0 <= mid && s.t1 >= mid) normals.push(s.nx, s.ny, s.nz);
+      const exposed: CollinearSeg[] = [];
+      for (const face of grp.segs) {
+        if (face.t0 <= mid && face.t1 >= mid) expose(exposed, face);
       }
-      const count = normals.length / 3;
-      if (count === 0) continue;
-      const cancelled = new Uint8Array(count);
-      // Cancel opposing face normals (abutting internal sub-prism caps like lintel/sill-to-pier seams).
-      for (let i = 0; i < count; i++) {
-        if (cancelled[i]) continue;
-        const ix = normals[i * 3]!, iy = normals[i * 3 + 1]!, iz = normals[i * 3 + 2]!;
-        for (let j = i + 1; j < count; j++) {
-          if (cancelled[j]) continue;
-          const dot = ix * normals[j * 3]! + iy * normals[j * 3 + 1]! + iz * normals[j * 3 + 2]!;
-          if (dot < -0.98) {
-            cancelled[i] = 1;
-            cancelled[j] = 1;
-            break;
-          }
-        }
-      }
-      const exposed: number[] = [];
-      for (let i = 0; i < count; i++) {
-        if (!cancelled[i]) exposed.push(normals[i * 3]!, normals[i * 3 + 1]!, normals[i * 3 + 2]!);
-      }
-      const expCount = exposed.length / 3;
-      if (expCount === 0) continue;
-      let sharp = expCount === 1;
-      if (!sharp) {
-        for (let i = 0; i < expCount && !sharp; i++) {
-          const ix = exposed[i * 3]!, iy = exposed[i * 3 + 1]!, iz = exposed[i * 3 + 2]!;
-          for (let j = i + 1; j < expCount; j++) {
-            const dot = ix * exposed[j * 3]! + iy * exposed[j * 3 + 1]! + iz * exposed[j * 3 + 2]!;
-            if (dot <= cosThreshold) {
-              sharp = true;
-              break;
-            }
-          }
-        }
-      }
-      if (sharp) {
+      if (isSharp(exposed)) {
         out.push(
           grp.ox + grp.dx * s0, grp.oy + grp.dy * s0, grp.oz + grp.dz * s0,
           grp.ox + grp.dx * s1, grp.oy + grp.dy * s1, grp.oz + grp.dz * s1,

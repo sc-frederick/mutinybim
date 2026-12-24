@@ -17,6 +17,7 @@ interface Draw {
 
 interface Body {
   readonly mesh: THREE.Mesh;
+  readonly indices: THREE.BufferAttribute;
   readonly solid: Solid;
   readonly instance: number;
   readonly first: number;
@@ -34,13 +35,13 @@ function indexDraws(draws: readonly Draw[]): Bin[] {
   for (const { object, solids } of draws) {
     if (!isMesh(object)) continue;
     object.updateWorldMatrix(true, false);
+    const indices = object.geometry.index;
     let offset = 0;
-    for (let i = 0; i < solids.length; i++) {
-      const solid = solids[i]!;
+    for (const [i, solid] of solids.entries()) {
       const first = offset;
       offset += solid.mesh?.indices.length ?? 0;
-      // Only the primitives and prism builder guarantee closed volumes.
-      if (solid.shape === "mesh" && !solid.mesh?.prismEnds) continue;
+      // Only the primitives and prism builder guarantee closed volumes, and both index their triangles.
+      if (!indices || (solid.shape === "mesh" && !solid.mesh?.prismEnds)) continue;
       const [x, y, z] = solid.center;
       const key = `${Math.floor(x / 4)},${Math.floor(y / 4)},${Math.floor(z / 4)}`;
       let bin = bins.get(key);
@@ -51,7 +52,7 @@ function indexDraws(draws: readonly Draw[]): Bin[] {
       const radius = Math.hypot(...solid.size) / 2;
       bin.bounds.expandByPoint(corner.set(x - radius, y - radius, z - radius));
       bin.bounds.expandByPoint(corner.set(x + radius, y + radius, z + radius));
-      bin.bodies.push({ mesh: object, solid, instance: i, first });
+      bin.bodies.push({ mesh: object, indices, solid, instance: i, first });
     }
   }
   return [...bins.values()];
@@ -69,7 +70,8 @@ function xAt({ low, high }: Edge, y: number): number {
 /** Clip a convex strip to one side of a vertical line in the cut plane. */
 function clipX(ring: THREE.Vector2[], x: number, keepRight: boolean): THREE.Vector2[] {
   const out: THREE.Vector2[] = [];
-  let a = ring[ring.length - 1]!;
+  let a = ring.at(-1);
+  if (!a) return out;
   for (const b of ring) {
     if ((a.x < x) !== (b.x < x)) out.push(a.clone().lerp(b, (x - a.x) / (b.x - a.x)));
     if (keepRight ? b.x >= x : b.x <= x) out.push(b);
@@ -77,6 +79,16 @@ function clipX(ring: THREE.Vector2[], x: number, keepRight: boolean): THREE.Vect
   }
   return out;
 }
+
+/** The six clipping planes, in `CROP_FACES` order: each axis's high side, then its low side. */
+export type CropPlanes = [THREE.Plane, THREE.Plane, THREE.Plane, THREE.Plane, THREE.Plane, THREE.Plane];
+
+export function hasCropPlanes(planes: THREE.Plane[] | undefined): planes is CropPlanes {
+  return planes?.length === 6;
+}
+
+/** The planes of two opposite faces of the box. */
+type PlanePair = readonly [THREE.Plane, THREE.Plane];
 
 class CutFace {
   private readonly origin: THREE.Vector3;
@@ -88,28 +100,26 @@ class CutFace {
   private readonly maxY: number;
   readonly plane: THREE.Plane;
 
-  constructor(planes: readonly THREE.Plane[], index: number) {
+  /** The box's plane `cut`, and the two pairs of planes beside it. */
+  constructor(cut: THREE.Plane, [left, right]: PlanePair, [one, other]: PlanePair) {
     // Keep the fill just inside the padded GPU plane to avoid clipping it
     // through float round-off. The other four sides bound its rectangle.
-    this.plane = planes[index]!.clone();
+    this.plane = cut.clone();
     this.plane.constant -= 0.25 * MM;
     this.origin = this.plane.coplanarPoint(new THREE.Vector3());
-    // Opposite pairs in CROP_FACES order. u × v points out of the box.
-    const x = (index + 2) % 6;
-    let y = (index + 4) % 6;
-    this.u = planes[x]!.normal;
+    // u × v points out of the box.
+    this.u = left.normal;
     this.v = new THREE.Vector3().crossVectors(this.u, this.plane.normal);
-    if (this.v.dot(planes[y]!.normal) < 0) y ^= 1;
-    this.minX = -planes[x]!.constant;
-    this.maxX = planes[x ^ 1]!.constant;
-    this.minY = -planes[y]!.constant;
-    this.maxY = planes[y ^ 1]!.constant;
+    const [bottom, top] = this.v.dot(one.normal) < 0 ? [other, one] : [one, other];
+    this.minX = -left.constant;
+    this.maxX = right.constant;
+    this.minY = -bottom.constant;
+    this.maxY = top.constant;
   }
 
   /** Intersect the surface triangles of one closed volume with this plane. */
-  append(geometry: THREE.BufferGeometry, matrix: THREE.Matrix4, start: number, end: number, out: number[]) {
-    const indices = geometry.index!;
-    const positions = geometry.getAttribute("position");
+  append({ mesh, indices }: Body, matrix: THREE.Matrix4, start: number, end: number, out: number[]) {
+    const positions = mesh.geometry.getAttribute("position");
     const edges: Edge[] = [];
     let hasInterior = false;
     const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
@@ -140,24 +150,39 @@ class CutFace {
     const levels = [...new Set(edges.flatMap(e => [e.low.y, e.high.y]))].sort((a, b) => a - b);
     let active: Edge[] = [];
     let next = 0;
-    for (let i = 1; i < levels.length; i++) {
-      const bottom = Math.max(this.minY, levels[i - 1]!);
-      const top = Math.min(this.maxY, levels[i]!);
+    let level: number | undefined;
+    for (const high of levels) {
+      const low = level;
+      level = high;
+      if (low === undefined) continue;
+      const bottom = Math.max(this.minY, low);
+      const top = Math.min(this.maxY, high);
       if (top - bottom < 1e-8) continue;
       const mid = (bottom + top) / 2;
-      while (next < edges.length && edges[next]!.low.y < mid) active.push(edges[next++]!);
+      for (let edge = edges[next]; edge && edge.low.y < mid; edge = edges[++next]) active.push(edge);
       active = active.filter(e => e.high.y > mid).sort((a, b) => xAt(a, mid) - xAt(b, mid));
       if (active.length % 2 !== 0) continue;
-      for (let j = 0; j < active.length; j += 2) {
-        const left = active[j]!, right = active[j + 1]!;
+      let open: Edge | undefined;
+      for (const right of active) {
+        const left = open;
+        open = left ? undefined : right;
+        if (!left) continue;
         const ring = [
           new THREE.Vector2(xAt(left, bottom), bottom), new THREE.Vector2(xAt(right, bottom), bottom),
           new THREE.Vector2(xAt(right, top), top), new THREE.Vector2(xAt(left, top), top),
         ];
         const clipped = clipX(clipX(ring, this.minX, true), this.maxX, false);
-        for (let k = 2; k < clipped.length; k++) {
+        let a: THREE.Vector2 | undefined;
+        let previous: THREE.Vector2 | undefined;
+        for (const c of clipped) {
+          if (!a) {
+            a = c;
+            continue;
+          }
+          const b = previous;
+          previous = c;
+          if (!b) continue;
           // A strip ending at a corner can have zero width at one end.
-          const a = clipped[0]!, b = clipped[k - 1]!, c = clipped[k]!;
           if ((b.x - a.x) * (c.y - a.y) <= (b.y - a.y) * (c.x - a.x)) continue;
           for (const p of [a, b, c]) {
             point.copy(this.origin).addScaledVector(this.u, p.x).addScaledVector(this.v, p.y);
@@ -179,17 +204,26 @@ export class CropCaps {
     this.bins = indexDraws(draws);
   }
 
-  update(planes: readonly THREE.Plane[]) {
+  update(planes: CropPlanes) {
     this.clear();
     const buffers = new Map<THREE.Material, number[]>();
-    const faces = planes.map((_, i) => new CutFace(planes, i));
+    const [xHigh, xLow, yHigh, yLow, zHigh, zLow] = planes;
+    const faces = [
+      new CutFace(xHigh, [yHigh, yLow], [zHigh, zLow]),
+      new CutFace(xLow, [yLow, yHigh], [zLow, zHigh]),
+      new CutFace(yHigh, [zHigh, zLow], [xHigh, xLow]),
+      new CutFace(yLow, [zLow, zHigh], [xLow, xHigh]),
+      new CutFace(zHigh, [xHigh, xLow], [yHigh, yLow]),
+      new CutFace(zLow, [xLow, xHigh], [yLow, yHigh]),
+    ];
     const box = new THREE.Frustum(...planes);
     const bounds = new THREE.Box3();
     const center = new THREE.Vector3(), size = new THREE.Vector3();
     const matrix = new THREE.Matrix4();
     for (const bin of this.bins) {
       if (!box.intersectsBox(bin.bounds) || !faces.some(face => bin.bounds.intersectsPlane(face.plane))) continue;
-      for (const { mesh, solid, instance, first } of bin.bodies) {
+      for (const body of bin.bodies) {
+        const { mesh, indices, solid, instance, first } = body;
         const material = mesh.material;
         if (!mesh.visible || Array.isArray(material) || !material.visible || material.transparent || material.opacity < 1) continue;
         if (isInstancedMesh(mesh)) {
@@ -212,8 +246,8 @@ export class CropCaps {
             buffers.set(material, out);
           }
           let start = first;
-          for (const end of solid.mesh?.prismEnds ?? [mesh.geometry.index!.count]) {
-            face.append(mesh.geometry, matrix, start, first + end, out);
+          for (const end of solid.mesh?.prismEnds ?? [indices.count]) {
+            face.append(body, matrix, start, first + end, out);
             start = first + end;
           }
         }

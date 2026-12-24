@@ -4,27 +4,6 @@
       "count": 1
     }
   },
-  "packages/bim-cad/src/export-cad.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 8
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-cad/src/read-cad.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 10
-    }
-  },
-  "packages/bim-cad/src/read-pdf.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    },
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
   "packages/bim-cli/src/audience-preflight.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 1
@@ -407,12 +386,7 @@
   },
   "packages/bim-geometry/src/manifold-engine.ts": {
     "no-restricted-syntax": {
-      "count": 4
-    }
-  },
-  "packages/bim-geometry/src/program.ts": {
-    "no-restricted-syntax": {
-      "count": 1
+      "count": 3
     }
   },
   "packages/bim-ifc/src/export.ts": {
@@ -1568,110 +1542,19 @@
       "count": 1
     }
   },
-  "packages/bim-viewer-3d/src/atmosphere-controller.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 4
-    }
-  },
-  "packages/bim-viewer-3d/src/camera-path.ts": {
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
-  "packages/bim-viewer-3d/src/coords.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 17
-    }
-  },
   "packages/bim-viewer-3d/src/crop-caps.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 21
-    }
-  },
-  "packages/bim-viewer-3d/src/csm-shadows.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-viewer-3d/src/device-profile.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-viewer-3d/src/enclosed-interior.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 22
-    }
-  },
-  "packages/bim-viewer-3d/src/flythrough-storyboard.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-viewer-3d/src/hdri-environment.ts": {
-    "no-restricted-syntax": {
       "count": 1
     }
   },
   "packages/bim-viewer-3d/src/native-geometry.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 23
-    }
-  },
-  "packages/bim-viewer-3d/src/pathtracer-backend.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 6
-    },
-    "no-restricted-syntax": {
       "count": 3
-    }
-  },
-  "packages/bim-viewer-3d/src/prism-mesh.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-viewer-3d/src/procedural-textures.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 19
-    }
-  },
-  "packages/bim-viewer-3d/src/realistic-pipeline.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
-    },
-    "no-restricted-syntax": {
-      "count": 2
     }
   },
   "packages/bim-viewer-3d/src/scalar-heatmap.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 2
-    }
-  },
-  "packages/bim-viewer-3d/src/scene-lighting.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 19
-    }
-  },
-  "packages/bim-viewer-3d/src/site-context.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 8
-    }
-  },
-  "packages/bim-viewer-3d/src/still-capture.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
-  "packages/bim-viewer-3d/src/vector-underlays.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-viewer-3d/src/viewer.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 6
     }
   }
 }

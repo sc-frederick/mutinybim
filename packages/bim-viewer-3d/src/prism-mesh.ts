@@ -5,6 +5,7 @@
  * concave (an L-shaped floor); caps are ear-clipped. Pure, no three.js.
  */
 import { areaConvexPieces, signedPolygonArea, tiltedZ, type ElementId, type Tilt, type Vec2 } from "@permitzip/bim-kernel";
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
 import { MM, type Vec3Tuple } from "./coords";
 import type { RenderGroup, Solid } from "./native-geometry";
 
@@ -84,9 +85,7 @@ export function triangulatePolygon(points: readonly Vec2[]): number[] {
 /** Clip a 2D polygon to the half-plane `distance(p) >= 0` (Sutherland-Hodgman). */
 export function clipHalfPlane2d(poly: readonly Vec2[], distance: (p: Vec2) => number): Vec2[] {
   const out: Vec2[] = [];
-  for (let i = 0; i < poly.length; i++) {
-    const a = poly[i]!;
-    const b = poly[(i + 1) % poly.length]!;
+  for (const [a, b] of closedEdges(poly)) {
     const da = distance(a);
     const db = distance(b);
     if (da >= -1e-6) out.push(a);

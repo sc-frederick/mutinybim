@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js";
-import * as ExrLoaderModule from "three/examples/jsm/loaders/EXRLoader.js";
+import { EXRLoader } from "three/examples/jsm/loaders/EXRLoader.js";
 
 /**
  * Calibrated equirectangular HDRI environment loader and zero-network
@@ -31,13 +31,6 @@ const SAFE_DATA_OCTET_URI_RE = /^data:application\/octet-stream;base64,[A-Za-z0-
 const EXR_EXTENSION_RE = /\.exr(?:$|[?#])/i;
 // OpenEXR magic header bytes (0x76 0x2f 0x31 0x01) encoded in base64 start with "di8xAQ".
 const EXR_DATA_URI_MAGIC_PREFIX = "data:application/octet-stream;base64,di8xAQ";
-
-interface HdrDataTextureLoader {
-  setDataType(type: THREE.TextureDataType): this;
-  loadAsync(url: string): Promise<THREE.DataTexture>;
-}
-
-type HdrDataTextureLoaderCtor = new (manager?: THREE.LoadingManager) => HdrDataTextureLoader;
 
 export interface PmremGeneratorLike {
   fromEquirectangular(equirectangular: THREE.Texture): THREE.WebGLRenderTarget;
@@ -304,11 +297,6 @@ function isExrUri(uri: string): boolean {
   return EXR_EXTENSION_RE.test(uri);
 }
 
-function resolveExrLoaderCtor(): HdrDataTextureLoaderCtor | null {
-  const mod = ExrLoaderModule as unknown as { readonly EXRLoader?: HdrDataTextureLoaderCtor };
-  return typeof mod.EXRLoader === "function" ? mod.EXRLoader : null;
-}
-
 function disposeCacheEntry(entry: CachedHdriEntry): void {
   try {
     if (entry.target) {
@@ -339,7 +327,7 @@ export class HdriEnvironmentLoader {
   private pmrem: PmremGeneratorLike | null = null;
   private pmremRenderer: THREE.WebGLRenderer | null = null;
   private rgbeLoader: RGBELoader | null = null;
-  private exrLoader: HdrDataTextureLoader | null = null;
+  private exrLoader: EXRLoader | null = null;
   private disposed = false;
 
   constructor(options?: HdriEnvironmentLoaderOptions) {
@@ -434,11 +422,7 @@ export class HdriEnvironmentLoader {
         return this.exrLoaderOverride(uri);
       }
       if (!this.exrLoader) {
-        const ExrCtor = resolveExrLoaderCtor();
-        if (!ExrCtor) {
-          throw new Error("EXRLoader is unavailable in this runtime");
-        }
-        this.exrLoader = new ExrCtor().setDataType(THREE.HalfFloatType);
+        this.exrLoader = new EXRLoader().setDataType(THREE.HalfFloatType);
       }
       return this.exrLoader.loadAsync(uri);
     }

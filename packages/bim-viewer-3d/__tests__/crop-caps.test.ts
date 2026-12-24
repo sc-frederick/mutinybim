@@ -77,6 +77,24 @@ it("closes the cut of #980 with the beam's own material and releases only the tr
   expect(s.mesh!.positions).toEqual(original);
 });
 
+it("fills all six faces of a turned box inside a larger solid, each facing out", () => {
+  const { view, draw, scene, material } = fixture();
+  draw.drawSolid({ ...beam, center: [0, 0, 0], size: [4, 4, 4] }, material, false);
+  view.setCropBox({ center: { x: 100, y: 50, z: 80 }, halfSize: { x: 300, y: 200, z: 100 }, rotationDeg: 30 });
+  const caps = scene.children.find(child => child.userData.nonPickable)!;
+  const positions = (caps.children[0] as THREE.Mesh).geometry.getAttribute("position");
+  const middle = new THREE.Vector3(0.1, 0.08, -0.05), triangle = new THREE.Triangle();
+  let area = 0;
+  for (let i = 0; i < positions.count; i += 3) {
+    triangle.setFromAttributeAndIndices(positions, i, i + 1, i + 2);
+    area += triangle.getArea();
+    const outward = triangle.getMidpoint(new THREE.Vector3()).sub(middle);
+    expect(triangle.getNormal(new THREE.Vector3()).dot(outward)).toBeGreaterThan(0);
+  }
+  // Each side sits 3 mm outside the box, so model faces flush with it still draw.
+  expect(area).toBeCloseTo(2 * (0.606 * 0.406 + 0.606 * 0.206 + 0.406 * 0.206), 4);
+});
+
 it("refreshes all replaced fallback cuts just once before rendering the next frame", async () => {
   const { view, draw, renderer, material, scene } = fixture();
   const camera = new THREE.PerspectiveCamera();

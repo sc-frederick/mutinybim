@@ -5,6 +5,7 @@ import {
   type RenderBackendFrame,
   type RenderBackendProgress,
 } from "./render-backend";
+import { isViewOffsetCamera } from "./view-offset-camera";
 
 /**
  * Progressive studio path-tracing backend for `ModelViewer3D`.
@@ -94,32 +95,12 @@ function isWebGL2Renderer(renderer: THREE.WebGLRenderer): boolean {
   }
 }
 
-interface ViewOffsetCamera {
-  setViewOffset(
-    fullWidth: number,
-    fullHeight: number,
-    x: number,
-    y: number,
-    width: number,
-    height: number,
-  ): void;
-  clearViewOffset(): void;
-}
-
-function isViewOffsetCamera(camera: THREE.Camera): camera is THREE.Camera & ViewOffsetCamera {
-  const candidate = camera as unknown as Partial<ViewOffsetCamera>;
-  return (
-    typeof candidate.setViewOffset === "function" &&
-    typeof candidate.clearViewOffset === "function"
-  );
-}
-
 interface TargetSamplesConfigurable {
   setTargetSamples(samples: number): void;
 }
 
 function hasSetTargetSamples(backend: RenderBackend): backend is RenderBackend & TargetSamplesConfigurable {
-  return typeof (backend as unknown as Partial<TargetSamplesConfigurable>).setTargetSamples === "function";
+  return "setTargetSamples" in backend && typeof backend.setTargetSamples === "function";
 }
 
 function findPrimaryDirectionalLight(scene: THREE.Scene): THREE.DirectionalLight | null {
@@ -139,8 +120,7 @@ function findPrimaryDirectionalLight(scene: THREE.Scene): THREE.DirectionalLight
 }
 
 function hasEnvironmentRotation(scene: THREE.Scene): boolean {
-  const rot = (scene as unknown as { environmentRotation?: unknown }).environmentRotation;
-  return rot instanceof THREE.Euler;
+  return scene.environmentRotation instanceof THREE.Euler;
 }
 
 const QUAD_VERTEX_SHADER = /* glsl */ `
@@ -181,6 +161,21 @@ const BLIT_LINEAR_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
+/** The buffers and full-screen passes the built-in accumulator draws with. */
+interface PathTracerTargets {
+  readonly sampleTarget: THREE.WebGLRenderTarget;
+  /** The newest accumulated result; `accumB` takes the next one, then they swap. */
+  accumA: THREE.WebGLRenderTarget;
+  accumB: THREE.WebGLRenderTarget;
+  readonly quadCamera: THREE.OrthographicCamera;
+  readonly accumMaterial: THREE.ShaderMaterial;
+  readonly accumScene: THREE.Scene;
+  readonly blitDisplayMaterial: THREE.ShaderMaterial;
+  readonly blitLinearMaterial: THREE.ShaderMaterial;
+  readonly blitMesh: THREE.Mesh;
+  readonly blitScene: THREE.Scene;
+}
+
 /**
  * Progressive Monte-Carlo studio path-tracer backend (`id = "viewer.pathtracer"`).
  * Delegates transparently to any factory registered via
@@ -197,17 +192,9 @@ export class StudioPathTracerBackend implements RenderBackend {
   private readonly envRotationJitterRad: number;
   private readonly subpixelJitterScale: number;
 
-  private sampleTarget: THREE.WebGLRenderTarget | null = null;
-  private accumA: THREE.WebGLRenderTarget | null = null;
-  private accumB: THREE.WebGLRenderTarget | null = null;
-  private quadGeometry: THREE.PlaneGeometry | null = null;
-  private quadCamera: THREE.OrthographicCamera | null = null;
-  private accumMaterial: THREE.ShaderMaterial | null = null;
-  private accumScene: THREE.Scene | null = null;
-  private blitDisplayMaterial: THREE.ShaderMaterial | null = null;
-  private blitLinearMaterial: THREE.ShaderMaterial | null = null;
-  private blitMesh: THREE.Mesh | null = null;
-  private blitScene: THREE.Scene | null = null;
+  private targets: PathTracerTargets | null = null;
+  /** Everything in `targets` that holds GPU memory, listed as it is made so a failed setup is released too. */
+  private readonly owned: { dispose(): void }[] = [];
 
   private width = 1;
   private height = 1;
@@ -284,9 +271,9 @@ export class StudioPathTracerBackend implements RenderBackend {
     this.pixelRatio = pr;
     const pw = Math.max(1, Math.floor(w * pr));
     const ph = Math.max(1, Math.floor(h * pr));
-    this.sampleTarget?.setSize(pw, ph);
-    this.accumA?.setSize(pw, ph);
-    this.accumB?.setSize(pw, ph);
+    this.targets?.sampleTarget.setSize(pw, ph);
+    this.targets?.accumA.setSize(pw, ph);
+    this.targets?.accumB.setSize(pw, ph);
     this.resetAccumulation();
   }
 
@@ -316,8 +303,8 @@ export class StudioPathTracerBackend implements RenderBackend {
     width: number,
     height: number,
     pixelRatio: number,
-  ): boolean {
-    if (this.fallbackMode || this.disposed) return false;
+  ): PathTracerTargets | null {
+    if (this.fallbackMode || this.disposed) return null;
 
     const w = Math.max(1, Math.floor(width));
     const h = Math.max(1, Math.floor(height));
@@ -325,115 +312,113 @@ export class StudioPathTracerBackend implements RenderBackend {
     const pw = Math.max(1, Math.floor(w * pr));
     const ph = Math.max(1, Math.floor(h * pr));
 
-    if (
-      !this.sampleTarget ||
-      !this.accumA ||
-      !this.accumB ||
-      !this.accumMaterial ||
-      !this.accumScene ||
-      !this.blitDisplayMaterial ||
-      !this.blitLinearMaterial ||
-      !this.blitMesh ||
-      !this.blitScene ||
-      !this.quadCamera
-    ) {
+    if (!this.targets) {
       try {
-        const bufferType: THREE.TextureDataType = isWebGL2Renderer(renderer)
-          ? THREE.HalfFloatType
-          : THREE.UnsignedByteType;
-
-        const sampleOpts: THREE.RenderTargetOptions = {
-          type: bufferType,
-          minFilter: THREE.LinearFilter,
-          magFilter: THREE.LinearFilter,
-          depthBuffer: true,
-          stencilBuffer: false,
-        };
-        const accumOpts: THREE.RenderTargetOptions = {
-          type: bufferType,
-          minFilter: THREE.LinearFilter,
-          magFilter: THREE.LinearFilter,
-          depthBuffer: false,
-          stencilBuffer: false,
-        };
-
-        this.sampleTarget = new THREE.WebGLRenderTarget(pw, ph, sampleOpts);
-        this.accumA = new THREE.WebGLRenderTarget(pw, ph, accumOpts);
-        this.accumB = new THREE.WebGLRenderTarget(pw, ph, accumOpts);
-
-        this.quadGeometry = new THREE.PlaneGeometry(2, 2);
-        this.quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-
-        this.accumMaterial = new THREE.ShaderMaterial({
-          uniforms: {
-            tPrev: { value: null },
-            tCurrent: { value: null },
-            uWeight: { value: 1.0 },
-          },
-          vertexShader: QUAD_VERTEX_SHADER,
-          fragmentShader: ACCUM_FRAGMENT_SHADER,
-          depthTest: false,
-          depthWrite: false,
-          toneMapped: false,
-        });
-        const accumMesh = new THREE.Mesh(this.quadGeometry, this.accumMaterial);
-        accumMesh.frustumCulled = false;
-        this.accumScene = new THREE.Scene();
-        this.accumScene.add(accumMesh);
-
-        this.blitDisplayMaterial = new THREE.ShaderMaterial({
-          uniforms: {
-            tDiffuse: { value: null },
-          },
-          vertexShader: QUAD_VERTEX_SHADER,
-          fragmentShader: BLIT_DISPLAY_FRAGMENT_SHADER,
-          depthTest: false,
-          depthWrite: false,
-          toneMapped: true,
-        });
-        this.blitLinearMaterial = new THREE.ShaderMaterial({
-          uniforms: {
-            tDiffuse: { value: null },
-          },
-          vertexShader: QUAD_VERTEX_SHADER,
-          fragmentShader: BLIT_LINEAR_FRAGMENT_SHADER,
-          depthTest: false,
-          depthWrite: false,
-          toneMapped: false,
-        });
-        this.blitMesh = new THREE.Mesh(this.quadGeometry, this.blitDisplayMaterial);
-        this.blitMesh.frustumCulled = false;
-        this.blitScene = new THREE.Scene();
-        this.blitScene.add(this.blitMesh);
-
+        this.targets = this.createTargets(renderer, pw, ph);
         this.width = w;
         this.height = h;
         this.pixelRatio = pr;
       } catch {
         this.disposeInternalResources();
         this.fallbackMode = true;
-        return false;
+        return null;
       }
     } else if (w !== this.width || h !== this.height || pr !== this.pixelRatio) {
       this.resize(w, h, pr);
     }
 
-    return true;
+    return this.targets;
+  }
+
+  private own<T extends { dispose(): void }>(resource: T): T {
+    this.owned.push(resource);
+    return resource;
+  }
+
+  private createTargets(renderer: THREE.WebGLRenderer, pw: number, ph: number): PathTracerTargets {
+    const bufferType: THREE.TextureDataType = isWebGL2Renderer(renderer)
+      ? THREE.HalfFloatType
+      : THREE.UnsignedByteType;
+
+    const sampleOpts: THREE.RenderTargetOptions = {
+      type: bufferType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: true,
+      stencilBuffer: false,
+    };
+    const accumOpts: THREE.RenderTargetOptions = {
+      type: bufferType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+    };
+
+    const sampleTarget = this.own(new THREE.WebGLRenderTarget(pw, ph, sampleOpts));
+    const accumA = this.own(new THREE.WebGLRenderTarget(pw, ph, accumOpts));
+    const accumB = this.own(new THREE.WebGLRenderTarget(pw, ph, accumOpts));
+
+    const quadGeometry = this.own(new THREE.PlaneGeometry(2, 2));
+    const quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+    const accumMaterial = this.own(new THREE.ShaderMaterial({
+      uniforms: {
+        tPrev: { value: null },
+        tCurrent: { value: null },
+        uWeight: { value: 1.0 },
+      },
+      vertexShader: QUAD_VERTEX_SHADER,
+      fragmentShader: ACCUM_FRAGMENT_SHADER,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    }));
+    const accumMesh = new THREE.Mesh(quadGeometry, accumMaterial);
+    accumMesh.frustumCulled = false;
+    const accumScene = new THREE.Scene();
+    accumScene.add(accumMesh);
+
+    const blitDisplayMaterial = this.own(new THREE.ShaderMaterial({
+      uniforms: {
+        tDiffuse: { value: null },
+      },
+      vertexShader: QUAD_VERTEX_SHADER,
+      fragmentShader: BLIT_DISPLAY_FRAGMENT_SHADER,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: true,
+    }));
+    const blitLinearMaterial = this.own(new THREE.ShaderMaterial({
+      uniforms: {
+        tDiffuse: { value: null },
+      },
+      vertexShader: QUAD_VERTEX_SHADER,
+      fragmentShader: BLIT_LINEAR_FRAGMENT_SHADER,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    }));
+    const blitMesh = new THREE.Mesh(quadGeometry, blitDisplayMaterial);
+    blitMesh.frustumCulled = false;
+    const blitScene = new THREE.Scene();
+    blitScene.add(blitMesh);
+
+    return { sampleTarget, accumA, accumB, quadCamera, accumMaterial, accumScene, blitDisplayMaterial, blitLinearMaterial, blitMesh, blitScene };
   }
 
   private blitAccumulated(
+    targets: PathTracerTargets,
     renderer: THREE.WebGLRenderer,
     target: THREE.WebGLRenderTarget | null,
     texture: THREE.Texture,
   ): void {
-    if (!this.blitMesh || !this.blitScene || !this.quadCamera) return;
-    const mat = target === null ? this.blitDisplayMaterial : this.blitLinearMaterial;
-    if (!mat) return;
+    const mat = target === null ? targets.blitDisplayMaterial : targets.blitLinearMaterial;
     const uDiffuse = mat.uniforms["tDiffuse"];
     if (uDiffuse) uDiffuse.value = texture;
-    this.blitMesh.material = mat;
+    targets.blitMesh.material = mat;
     renderer.setRenderTarget(target);
-    renderer.render(this.blitScene, this.quadCamera);
+    renderer.render(targets.blitScene, targets.quadCamera);
   }
 
   private applySunDiskJitter(sun: THREE.DirectionalLight, sampleIndex: number): boolean {
@@ -497,23 +482,19 @@ export class StudioPathTracerBackend implements RenderBackend {
       this.resetAccumulation();
     }
 
-    if (!this.ensureTargets(frame.renderer, frame.width, frame.height, frame.pixelRatio)) {
+    const targets = this.ensureTargets(frame.renderer, frame.width, frame.height, frame.pixelRatio);
+    if (!targets) {
       frame.renderer.render(frame.scene, frame.camera);
       this.samples = this.targetSamples;
       return true;
     }
 
-    const sampleTarget = this.sampleTarget!;
-    const accumA = this.accumA!;
-    const accumB = this.accumB!;
-    const accumMat = this.accumMaterial!;
-    const accumScene = this.accumScene!;
-    const quadCamera = this.quadCamera!;
+    const { sampleTarget, accumA, accumB, accumMaterial: accumMat, accumScene, quadCamera } = targets;
     const prevTarget = frame.renderer.getRenderTarget();
 
     // Already converged: re-blit accumulated buffer directly without re-rendering scene.
     if (this.samples >= this.targetSamples) {
-      this.blitAccumulated(frame.renderer, prevTarget, accumA.texture);
+      this.blitAccumulated(targets, frame.renderer, prevTarget, accumA.texture);
       return true;
     }
 
@@ -569,12 +550,12 @@ export class StudioPathTracerBackend implements RenderBackend {
       frame.renderer.setRenderTarget(accumB);
       frame.renderer.render(accumScene, quadCamera);
 
-      // Swap ping-pong buffers so `this.accumA` always holds the newest accumulated result.
-      this.accumA = accumB;
-      this.accumB = accumA;
+      // Swap ping-pong buffers so `targets.accumA` always holds the newest accumulated result.
+      targets.accumA = accumB;
+      targets.accumB = accumA;
       this.samples = sampleIndex;
 
-      this.blitAccumulated(frame.renderer, prevTarget, this.accumA.texture);
+      this.blitAccumulated(targets, frame.renderer, prevTarget, targets.accumA.texture);
       return true;
     } catch {
       frame.renderer.setRenderTarget(prevTarget);
@@ -587,24 +568,9 @@ export class StudioPathTracerBackend implements RenderBackend {
   }
 
   private disposeInternalResources(): void {
-    this.sampleTarget?.dispose();
-    this.accumA?.dispose();
-    this.accumB?.dispose();
-    this.quadGeometry?.dispose();
-    this.accumMaterial?.dispose();
-    this.blitDisplayMaterial?.dispose();
-    this.blitLinearMaterial?.dispose();
-    this.sampleTarget = null;
-    this.accumA = null;
-    this.accumB = null;
-    this.quadGeometry = null;
-    this.quadCamera = null;
-    this.accumMaterial = null;
-    this.accumScene = null;
-    this.blitDisplayMaterial = null;
-    this.blitLinearMaterial = null;
-    this.blitMesh = null;
-    this.blitScene = null;
+    for (const resource of this.owned) resource.dispose();
+    this.owned.length = 0;
+    this.targets = null;
   }
 
   /** Release all GPU render targets, geometries, materials, or delegated resources. */

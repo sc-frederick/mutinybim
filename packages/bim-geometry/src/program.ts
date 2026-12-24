@@ -92,9 +92,9 @@ export interface SolidStep {
 
 /** The product a · b of two column-major affine matrices (apply b, then a). */
 export function mulMat4(a: Mat4Tuple, b: Mat4Tuple): Mat4Tuple {
-  const out: number[] = new Array<number>(16).fill(0);
+  const out: [...Mat4Tuple] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
   for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) out[c * 4 + r] = (out[c * 4 + r] ?? 0) + (a[k * 4 + r] ?? 0) * (b[c * 4 + k] ?? 0);
-  return out as unknown as Mat4Tuple;
+  return out;
 }
 
 /** A point moved by a column-major affine matrix. */

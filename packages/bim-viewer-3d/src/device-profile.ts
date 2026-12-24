@@ -125,13 +125,13 @@ export function classifyDeviceTier(signals: DeviceCapabilitySignals): DeviceTier
 }
 
 interface PerformanceMemoryLike {
-  readonly jsHeapSizeLimit?: number;
-  readonly usedJSHeapSize?: number;
+  readonly jsHeapSizeLimit?: unknown;
+  readonly usedJSHeapSize?: unknown;
 }
 
 function readPerformanceMemory(): PerformanceMemoryLike | null {
-  if (typeof performance === "undefined") return null;
-  const mem = (performance as unknown as { memory?: PerformanceMemoryLike }).memory;
+  if (typeof performance === "undefined" || !("memory" in performance)) return null;
+  const mem = performance.memory;
   if (!mem || typeof mem !== "object") return null;
   return mem;
 }

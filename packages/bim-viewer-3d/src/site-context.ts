@@ -184,12 +184,10 @@ function sanitizeOutline(outline: readonly Vec2[]): Vec2[] {
     if (prev && Math.hypot(p.x - prev.x, p.y - prev.y) < 1e-3) continue;
     pts.push(p);
   }
-  if (pts.length >= 2) {
-    const first = pts[0]!;
-    const last = pts[pts.length - 1]!;
-    if (Math.hypot(first.x - last.x, first.y - last.y) < 1e-3) {
-      pts.pop();
-    }
+  const first = pts[0];
+  const last = pts.at(-1);
+  if (first && last && pts.length >= 2 && Math.hypot(first.x - last.x, first.y - last.y) < 1e-3) {
+    pts.pop();
   }
   return pts;
 }
@@ -231,8 +229,7 @@ function buildInstancedMeshesFromPrototype(
   const out: THREE.InstancedMesh[] = [];
   const combined = new THREE.Matrix4();
 
-  for (let mIdx = 0; mIdx < protoMeshes.length; mIdx++) {
-    const src = protoMeshes[mIdx]!;
+  for (const [mIdx, src] of protoMeshes.entries()) {
     const clonedGeo = src.geometry.clone();
     const clonedMat = cloneMaterialPreservingTextures(src.material);
     const instanced = new THREE.InstancedMesh(clonedGeo, clonedMat, matrices.length);
@@ -246,8 +243,8 @@ function buildInstancedMeshesFromPrototype(
       isFallback: false,
     };
 
-    for (let i = 0; i < matrices.length; i++) {
-      combined.copy(matrices[i]!).multiply(src.matrixWorld);
+    for (const [i, matrix] of matrices.entries()) {
+      combined.copy(matrix).multiply(src.matrixWorld);
       instanced.setMatrixAt(i, combined);
     }
     instanced.instanceMatrix.needsUpdate = true;
@@ -316,10 +313,9 @@ function buildFallbackScatterMeshes(
       isFallback: true,
     };
 
-    for (let i = 0; i < count; i++) {
-      const m = matrices[i]!;
-      trunkMesh.setMatrixAt(i, m);
-      canopyMesh.setMatrixAt(i, m);
+    for (const [i, matrix] of matrices.entries()) {
+      trunkMesh.setMatrixAt(i, matrix);
+      canopyMesh.setMatrixAt(i, matrix);
     }
     trunkMesh.instanceMatrix.needsUpdate = true;
     canopyMesh.instanceMatrix.needsUpdate = true;
@@ -345,8 +341,8 @@ function buildFallbackScatterMeshes(
     assetId: group.assetId,
     isFallback: true,
   };
-  for (let i = 0; i < count; i++) {
-    mesh.setMatrixAt(i, matrices[i]!);
+  for (const [i, matrix] of matrices.entries()) {
+    mesh.setMatrixAt(i, matrix);
   }
   mesh.instanceMatrix.needsUpdate = true;
   mesh.computeBoundingSphere();
@@ -680,13 +676,7 @@ export class SiteContextRenderer {
         baseElevMm = sample ? sample.elevationMm : 0;
       }
 
-      const shape = new THREE.Shape();
-      const first = outline[0]!;
-      shape.moveTo(first.x * MM, first.y * MM);
-      for (let i = 1; i < outline.length; i++) {
-        const p = outline[i]!;
-        shape.lineTo(p.x * MM, p.y * MM);
-      }
+      const shape = new THREE.Shape(outline.map((p) => new THREE.Vector2(p.x * MM, p.y * MM)));
       shape.closePath();
 
       const extrudeGeo = new THREE.ExtrudeGeometry(shape, {

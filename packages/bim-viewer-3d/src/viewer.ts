@@ -93,7 +93,7 @@ import { NORMAL_REFERENCE_TONE, baseMaterials, overlayMaterial, referenceMayWinP
 import { NO_REPLACED, replacedGlobalIds, replacedItems, sameReplaced, type ReplacedBySource } from "./reference-replaced";
 import { NO_INSETS, planFit, type FrameInsets } from "./plan-fit";
 import { CropBoxOutline, cropBoxScenePlanes, faceDragOffsetMm, gripsOnScreen, keptByPlanes, type GripOnScreen } from "./crop-box";
-import { CropCaps } from "./crop-caps";
+import { CropCaps, hasCropPlanes } from "./crop-caps";
 import { facingRay, SurfacePicker, toSurfaceHit, type SceneSurfaceHit, type SurfaceHit, type SurfaceQuery } from "./surface-pick";
 import { solidRotation } from "./solid-pose";
 import { nativeHiddenByLinked } from "./hover-occlusion";
@@ -1798,15 +1798,14 @@ export class ModelViewer3D {
       Boolean(this.authoredLevels && !this.authoredLevels.has(part.partition?.level ?? "L1")) ||
       partSolids.length === 0 || partSolids.every((solid) => this.hiddenGroups.has(solid.group));
     if (hidden) return keepHidden ? null : "This part is hidden in the current view.";
-    const travels = type.definition.positions?.filter((position) => position.role === "travel" && position.sweep) ?? [];
+    const travels = (type.definition.positions ?? []).flatMap(({ id, name, role, sweep }) => (role === "travel" && sweep ? [{ id, name, sweep }] : []));
     if (travels.length === 0) return "This part type has no named travel to show.";
 
     const envelopes = partClearances(model, part);
     const staged: THREE.Mesh[] = [];
     try {
       for (const travel of travels) {
-        const sweep = travel.sweep!;
-        const result = partSweep(type.definition, part.values, sweep);
+        const result = partSweep(type.definition, part.values, travel.sweep);
         if ("refusedAt" in result) {
           const why = result.unloaded ? "the part geometry is not loaded" : result.why;
           throw new Error(`${travel.name} cannot be shown across its full travel because ${why}.`);
@@ -1814,9 +1813,10 @@ export class ModelViewer3D {
         if (result.uncertified && !result.reach) throw new Error(`${travel.name} has no guaranteed full-travel envelope because ${result.uncertified}.`);
         const envelope = envelopes.find((candidate) => candidate.id === `${travel.id}.swept`);
         if (!envelope) throw new Error(`${travel.name} has no full-travel envelope in the current model.`);
-        const placed = envelope.uncertified
+        // Only an uncertified envelope has a reach, and one without it was refused above.
+        const placed = envelope.reach
           ? placeClearance(
-              { ...envelope, min: envelope.reach!.min, max: envelope.reach!.max },
+              { ...envelope, min: envelope.reach.min, max: envelope.reach.max },
               part,
               partBaseMm(model, part),
               partFloorMm(model, part),
@@ -2978,16 +2978,16 @@ export class ModelViewer3D {
   }
 
   private drawInstanced(solids: Solid[], toneOf: (s: Solid) => string, materialFor: (s: Solid) => THREE.Material) {
-    const byKey = new Map<string, Solid[]>();
+    const byKey = new Map<string, [Solid, ...Solid[]]>();
     for (const s of solids) {
       const key = `${s.group}:${s.shape}:${toneOf(s)}:${s.tint ?? ""}:${s.materialId ?? ""}:${this.waterDepthM(s) ?? ""}`;
-      const list = byKey.get(key) ?? [];
-      list.push(s);
-      byKey.set(key, list);
+      const list = byKey.get(key);
+      if (list) list.push(s);
+      else byKey.set(key, [s]);
     }
     const dummy = new THREE.Object3D();
     for (const list of byKey.values()) {
-      const first = list[0]!;
+      const [first] = list;
       const shape = first.shape;
       const unit = shape === "box" ? new THREE.BoxGeometry(1, 1, 1) : new THREE.CylinderGeometry(0.5, 0.5, 1, 12);
       const mesh = new THREE.InstancedMesh(unit, materialFor(first), list.length);
@@ -3003,7 +3003,7 @@ export class ModelViewer3D {
       const owners = list.map((s) => s.elementId);
       this.instanceLookup.set(mesh, owners);
       this.nativeRoot.add(holdStill(mesh));
-      const entry = { object: mesh, elementId: list[0]!.elementId, solids: list };
+      const entry = { object: mesh, elementId: first.elementId, solids: list };
       this.nativeEntries.push(entry);
       list.forEach((solid, index) => {
         const slots = this.instanceSlotsByElement.get(solid.elementId);
@@ -4317,7 +4317,7 @@ export class ModelViewer3D {
   /** Draw the cut in the same lit scene, outside the authored and pickable roots. */
   private syncCropCaps() {
     this.assetCapsDirty = false;
-    if (this.disposed || this.mode !== "3d" || !this.cropBoxPlanes?.length || this.visualStyle === "wireframe" || !this.nativeEntries.length) {
+    if (this.disposed || this.mode !== "3d" || !hasCropPlanes(this.cropBoxPlanes) || this.visualStyle === "wireframe" || !this.nativeEntries.length) {
       this.cropCaps?.dispose();
       this.cropCaps = null;
       return;
@@ -4341,7 +4341,7 @@ export class ModelViewer3D {
     this.cropBox = box;
     // 3 mm outward render epsilon prevents GPU clipping-plane z-shredding on model faces lying flush on the crop box boundary.
     const planes = box && opts.crop ? cropBoxScenePlanes(box, 3) : [];
-    const changed = planes.length !== this.cropBoxPlanes.length || planes.some((plane, i) => !plane.equals(this.cropBoxPlanes[i]!));
+    const changed = planes.length !== this.cropBoxPlanes.length || planes.some((plane, i) => !this.cropBoxPlanes[i]?.equals(plane));
     this.cropBoxPlanes = planes;
     this.cropOutline.set(box && opts.show ? box : null);
     this.applyClipping();
