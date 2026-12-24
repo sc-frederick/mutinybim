@@ -16,7 +16,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { dirname, join, resolve } from "node:path";
-import { OPT_IN_INVENTORY_FILE, checkOptInProbe, optInAddOnNames, optInPacksModule, optInProbeModule, type OptInAddOn, type OptInProbe } from "./opt-in";
+import { OPT_IN_INVENTORY_FILE, checkOptInProbe, optInAddOnNames, optInPacksModule, optInProbeModule, readOptInProbe, type OptInAddOn } from "./opt-in";
 import { childEnv, childNodeArgs, SCRIPT_RUNNER_CAPS, SCRIPT_CHILD_FILE, SCRIPT_RUNNER_FILE } from "./protocol";
 
 const HERE = "packages/bim-script-runner/src";
@@ -112,7 +112,7 @@ async function probeOptInAddOns(specifiers: readonly string[], common: Common, r
       const stderr = (err as { stderr?: unknown }).stderr;
       throw new Error(`The script machine's opt-in add-on list couldn't be checked: loading the listed modules stopped (${typeof stderr === "string" && stderr.trim() ? stderr.trim() : String(err)}).`);
     }
-    return checkOptInProbe(JSON.parse(readFileSync(result, "utf8")) as OptInProbe);
+    return checkOptInProbe(readOptInProbe(readFileSync(result, "utf8")));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

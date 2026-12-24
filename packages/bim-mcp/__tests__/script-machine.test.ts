@@ -123,6 +123,18 @@ describe("a script on the script machine", () => {
     expect(seen).toHaveLength(1);
   });
 
+  it("refuses a run with no script, values or slice in words, and leaves an odd slice to the child's own check", async () => {
+    const seen: ScriptMachineRequest[] = [];
+    const started = await machine({ box: { run: async (request) => (seen.push(request), { ok: true, output: NOTHING, bytes: 2, ms: 1 }) } });
+    const run = { source: PART, scriptHash: "sha256:odd", values: {}, slice: { format: "later", extra: [1] } };
+    for (const bad of [null, { ...run, source: 1 }, { ...run, values: [] }, { ...run, slice: undefined }, { ...run, slice: "s" }]) {
+      expect(await signedPut(started.url, "d".repeat(32), { protocol: 1, run: bad })).toMatchObject({ status: 400, body: { message: "The script request carries no script, values and model slice. Nothing was run." } });
+    }
+    expect((await signedPut(started.url, "d".repeat(32), { protocol: 1, run })).status).toBe(202);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(seen).toEqual([run]);
+  });
+
   it("re-reads the machine's answer with the kit's own checks: output that isn't a script's is refused", async () => {
     const started = await machine({ box: { run: async () => ({ ok: true, output: { kind: "edits", batches: "everything" }, bytes: 9, ms: 1 }) as unknown as ScriptRunResult } });
     const result = await scriptMachineRunner({ url: started.url, secret: SECRET }).run({ source: PART, scriptHash: "sha256:junk", values: {}, slice: EMPTY });

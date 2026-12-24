@@ -28,11 +28,11 @@ export function sameMac(expected: Buffer, given: string | undefined | null): boo
   return got.length === expected.length && timingSafeEqual(got, expected);
 }
 
-/** Why a shared secret can't be used (unset or too short), or null. Never repeats the secret. */
-export function secretIssue(secret: string | undefined, name: string): string | null {
-  if (!secret) return `${name} is not set.`;
-  if (secret.length < MIN_MACHINE_SECRET_CHARS) return `${name} is ${secret.length} characters; use at least ${MIN_MACHINE_SECRET_CHARS} random ones (openssl rand -hex 32).`;
-  return null;
+/** The shared secret, or an error saying why it can't be used (unset or too short). Never repeats the secret. */
+export function usableSecret(secret: string | undefined, name: string): string {
+  if (!secret) throw new Error(`${name} is not set.`);
+  if (secret.length < MIN_MACHINE_SECRET_CHARS) throw new Error(`${name} is ${secret.length} characters; use at least ${MIN_MACHINE_SECRET_CHARS} random ones (openssl rand -hex 32).`);
+  return secret;
 }
 
 /** The secret a request was signed with (the current one, else the previous one during a rotation), or null. */

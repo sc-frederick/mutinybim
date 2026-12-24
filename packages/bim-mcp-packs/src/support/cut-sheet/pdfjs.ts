@@ -11,6 +11,18 @@ export interface PdfTextItemLike {
   readonly width: number
 }
 
+/** A text item whose place on the page is known: x and y are the fifth and sixth numbers of its transform. */
+export interface PlacedPdfText {
+  readonly str: string
+  readonly transform: readonly [unknown, unknown, unknown, unknown, x: number, y: number, ...unknown[]]
+}
+
+export function isPlacedPdfText(item: unknown): item is PlacedPdfText {
+  if (typeof item !== "object" || item === null) return false
+  const transform: unknown = Reflect.get(item, "transform")
+  return typeof Reflect.get(item, "str") === "string" && Array.isArray(transform) && Number.isFinite(transform[4]) && Number.isFinite(transform[5])
+}
+
 export interface PdfPageLike {
   readonly userUnit: number
   readonly rotate: number

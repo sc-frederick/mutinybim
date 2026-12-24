@@ -14,7 +14,7 @@ import { DEFAULT_SETTINGS, executeCommand, type ModelState } from "@permitzip/bi
 import { sliceModel, type ModelSlice, type ScriptRunResult } from "@permitzip/bim-script";
 import { LocalScriptRunner } from "@permitzip/bim-script-runner/local";
 import { buildScriptRunner } from "../src/build";
-import { OPT_IN_ADDONS_ENV, OPT_IN_INVENTORY_FILE, checkOptInProbe, optInAddOnNames } from "../src/opt-in";
+import { OPT_IN_ADDONS_ENV, OPT_IN_INVENTORY_FILE, checkOptInProbe, optInAddOnNames, readOptInProbe } from "../src/opt-in";
 import { OPT_IN_ANSWER, OPT_IN_READ_ID, addOnPack } from "./fixtures/opt-in-addon";
 
 const REPO_ROOT = resolve(__dirname, "../../..");
@@ -57,6 +57,14 @@ describe("checkOptInProbe", () => {
     expect(() => checkOptInProbe({ firstPartyIds, entries })).toThrow(
       `The script machine's opt-in add-on list is wrong: a threw while loading (boom); b has no add-on (its package needs an addOnPack export); c's add-on c1 is first-party, and every host already carries it; d's add-on uses the id ${first}, which a first-party add-on has; e's add-on uses the id garden, as @acme/bim-pack-garden does.`,
     );
+  });
+});
+
+describe("the probe's file", () => {
+  it("reads every entry the probe writes, and refuses a file that isn't one", () => {
+    const probe = { firstPartyIds: ["plumbing"], entries: [{ package: "a", loadError: "no" }, { package: "b", hasPack: false }, { package: "c", hasPack: true, id: 7, firstParty: false }] };
+    expect(readOptInProbe(JSON.stringify(probe))).toEqual(probe);
+    for (const bad of ["null", "{}", '{"firstPartyIds":[],"entries":[{}]}']) expect(() => readOptInProbe(bad)).toThrow("The script machine's opt-in add-on list couldn't be checked");
   });
 });
 

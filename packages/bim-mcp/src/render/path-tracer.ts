@@ -118,6 +118,29 @@ export interface TraceLights {
 
 const LEAF_SIZE = 4;
 const BINS = 12;
+const AXES = [0, 1, 2] as const;
+
+interface Box { x0: number; y0: number; z0: number; x1: number; y1: number; z1: number }
+
+/** The box around triangles `start` to `end` of `order`, whose own low and high corners are packed in `lo` and `hi`. */
+function boundsOf(order: Uint32Array, start: number, end: number, lo: Float32Array, hi: Float32Array): Box {
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (let i = start; i < end; i += 1) {
+    const t = order[i]! * 3;
+    x0 = Math.min(x0, lo[t]!); y0 = Math.min(y0, lo[t + 1]!); z0 = Math.min(z0, lo[t + 2]!);
+    x1 = Math.max(x1, hi[t]!); y1 = Math.max(y1, hi[t + 1]!); z1 = Math.max(z1, hi[t + 2]!);
+  }
+  return { x0, y0, z0, x1, y1, z1 };
+}
+
+/** The triangles whose centroids fall in one slice of a node, and what lies in the slices to its right. */
+interface Bin extends Box {
+  readonly index: number;
+  count: number;
+  rightCount: number;
+  rightArea: number;
+}
+const emptyBin = (index: number): Bin => ({ index, count: 0, x0: Infinity, y0: Infinity, z0: Infinity, x1: -Infinity, y1: -Infinity, z1: -Infinity, rightCount: 0, rightArea: 0 });
 
 /** Typed arrays on shared memory, so a job's helper threads trace one copy of the scene. */
 function sharedFloat32(n: number): Float32Array {
@@ -141,18 +164,20 @@ export function buildTraceScene(mesh: TraceMesh, options: { readonly shared?: bo
   const cMin = new Float32Array(triCount * 3);
   const cMax = new Float32Array(triCount * 3);
   const cen = new Float32Array(triCount * 3);
-  let sMinX = Infinity, sMinY = Infinity, sMinZ = Infinity, sMaxX = -Infinity, sMaxY = -Infinity, sMaxZ = -Infinity;
+  const sceneMin: [number, number, number] = [Infinity, Infinity, Infinity];
+  const sceneMax: [number, number, number] = [-Infinity, -Infinity, -Infinity];
   for (let t = 0; t < triCount; t += 1) {
     const a = idx[t * 3]! * 3, b = idx[t * 3 + 1]! * 3, c = idx[t * 3 + 2]! * 3;
-    for (let k = 0; k < 3; k += 1) {
-      const lo = Math.min(pos[a + k]!, pos[b + k]!, pos[c + k]!);
-      const hi = Math.max(pos[a + k]!, pos[b + k]!, pos[c + k]!);
+    for (const k of AXES) {
+      const pa = pos[a + k]!, pb = pos[b + k]!, pc = pos[c + k]!;
+      const lo = Math.min(pa, pb, pc);
+      const hi = Math.max(pa, pb, pc);
       cMin[t * 3 + k] = lo;
       cMax[t * 3 + k] = hi;
       cen[t * 3 + k] = (lo + hi) * 0.5;
+      sceneMin[k] = Math.min(sceneMin[k], lo);
+      sceneMax[k] = Math.max(sceneMax[k], hi);
     }
-    sMinX = Math.min(sMinX, cMin[t * 3]!); sMinY = Math.min(sMinY, cMin[t * 3 + 1]!); sMinZ = Math.min(sMinZ, cMin[t * 3 + 2]!);
-    sMaxX = Math.max(sMaxX, cMax[t * 3]!); sMaxY = Math.max(sMaxY, cMax[t * 3 + 1]!); sMaxZ = Math.max(sMaxZ, cMax[t * 3 + 2]!);
   }
   const order = u32(triCount);
   for (let i = 0; i < triCount; i += 1) order[i] = i;
@@ -160,27 +185,16 @@ export function buildTraceScene(mesh: TraceMesh, options: { readonly shared?: bo
   const nodeBounds = f32(maxNodes * 6);
   const nodeData = u32(maxNodes * 2);
   let nodeCount = 1;
-  const binCount = new Uint32Array(BINS);
-  const binBounds = new Float32Array(BINS * 6);
-  const rightArea = new Float32Array(BINS);
-  const rightCount = new Uint32Array(BINS);
-  const stack: number[] = [0, 0, triCount];
-  while (stack.length > 0) {
-    const end = stack.pop()!;
-    const start = stack.pop()!;
-    const node = stack.pop()!;
-    let bx0 = Infinity, by0 = Infinity, bz0 = Infinity, bx1 = -Infinity, by1 = -Infinity, bz1 = -Infinity;
-    let cx0 = Infinity, cy0 = Infinity, cz0 = Infinity, cx1 = -Infinity, cy1 = -Infinity, cz1 = -Infinity;
-    for (let i = start; i < end; i += 1) {
-      const t = order[i]! * 3;
-      bx0 = Math.min(bx0, cMin[t]!); by0 = Math.min(by0, cMin[t + 1]!); bz0 = Math.min(bz0, cMin[t + 2]!);
-      bx1 = Math.max(bx1, cMax[t]!); by1 = Math.max(by1, cMax[t + 1]!); bz1 = Math.max(bz1, cMax[t + 2]!);
-      cx0 = Math.min(cx0, cen[t]!); cy0 = Math.min(cy0, cen[t + 1]!); cz0 = Math.min(cz0, cen[t + 2]!);
-      cx1 = Math.max(cx1, cen[t]!); cy1 = Math.max(cy1, cen[t + 1]!); cz1 = Math.max(cz1, cen[t + 2]!);
-    }
+  const lastBin = emptyBin(BINS - 1);
+  const bins = [...Array.from({ length: BINS - 1 }, (_, i) => emptyBin(i)), lastBin];
+  const binsFromRight = [...bins].reverse();
+  const stack = [{ node: 0, start: 0, end: triCount }];
+  for (let range = stack.pop(); range; range = stack.pop()) {
+    const { node, start, end } = range;
+    const bounds = boundsOf(order, start, end, cMin, cMax);
     const nb = node * 6;
-    nodeBounds[nb] = bx0; nodeBounds[nb + 1] = by0; nodeBounds[nb + 2] = bz0;
-    nodeBounds[nb + 3] = bx1; nodeBounds[nb + 4] = by1; nodeBounds[nb + 5] = bz1;
+    nodeBounds[nb] = bounds.x0; nodeBounds[nb + 1] = bounds.y0; nodeBounds[nb + 2] = bounds.z0;
+    nodeBounds[nb + 3] = bounds.x1; nodeBounds[nb + 4] = bounds.y1; nodeBounds[nb + 5] = bounds.z1;
     const count = end - start;
     const makeLeaf = () => {
       nodeData[node * 2] = start;
@@ -190,9 +204,10 @@ export function buildTraceScene(mesh: TraceMesh, options: { readonly shared?: bo
       makeLeaf();
       continue;
     }
-    const ext = [cx1 - cx0, cy1 - cy0, cz1 - cz0] as const;
+    const centroids = boundsOf(order, start, end, cen, cen);
+    const ext = [centroids.x1 - centroids.x0, centroids.y1 - centroids.y0, centroids.z1 - centroids.z0] as const;
     const axis = ext[0] >= ext[1] && ext[0] >= ext[2] ? 0 : ext[1] >= ext[2] ? 1 : 2;
-    const lo = axis === 0 ? cx0 : axis === 1 ? cy0 : cz0;
+    const lo = axis === 0 ? centroids.x0 : axis === 1 ? centroids.y0 : centroids.z0;
     const span = ext[axis];
     if (!(span > 1e-6)) {
       // Every centroid at one point: split down the middle of the list.
@@ -201,58 +216,55 @@ export function buildTraceScene(mesh: TraceMesh, options: { readonly shared?: bo
       nodeData[node * 2 + 1] = 0;
       const left = nodeCount;
       nodeCount += 2;
-      stack.push(left, start, mid, left + 1, mid, end);
+      stack.push({ node: left, start, end: mid }, { node: left + 1, start: mid, end });
       continue;
     }
-    binCount.fill(0);
-    for (let b = 0; b < BINS; b += 1) {
-      binBounds[b * 6] = Infinity; binBounds[b * 6 + 1] = Infinity; binBounds[b * 6 + 2] = Infinity;
-      binBounds[b * 6 + 3] = -Infinity; binBounds[b * 6 + 4] = -Infinity; binBounds[b * 6 + 5] = -Infinity;
+    for (const bin of bins) {
+      bin.count = 0;
+      bin.x0 = Infinity; bin.y0 = Infinity; bin.z0 = Infinity;
+      bin.x1 = -Infinity; bin.y1 = -Infinity; bin.z1 = -Infinity;
     }
     const scale = BINS / span;
     for (let i = start; i < end; i += 1) {
       const t = order[i]! * 3;
-      const b = Math.min(BINS - 1, Math.floor((cen[t + axis]! - lo) * scale));
-      binCount[b]! += 1;
-      const o = b * 6;
-      binBounds[o] = Math.min(binBounds[o]!, cMin[t]!); binBounds[o + 1] = Math.min(binBounds[o + 1]!, cMin[t + 1]!); binBounds[o + 2] = Math.min(binBounds[o + 2]!, cMin[t + 2]!);
-      binBounds[o + 3] = Math.max(binBounds[o + 3]!, cMax[t]!); binBounds[o + 4] = Math.max(binBounds[o + 4]!, cMax[t + 1]!); binBounds[o + 5] = Math.max(binBounds[o + 5]!, cMax[t + 2]!);
+      const bin = bins[Math.floor((cen[t + axis]! - lo) * scale)] ?? lastBin;
+      bin.count += 1;
+      bin.x0 = Math.min(bin.x0, cMin[t]!); bin.y0 = Math.min(bin.y0, cMin[t + 1]!); bin.z0 = Math.min(bin.z0, cMin[t + 2]!);
+      bin.x1 = Math.max(bin.x1, cMax[t]!); bin.y1 = Math.max(bin.y1, cMax[t + 1]!); bin.z1 = Math.max(bin.z1, cMax[t + 2]!);
     }
     // Sweep from the right for areas and counts, then from the left for the best split.
     {
       let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity, n = 0;
-      for (let b = BINS - 1; b > 0; b -= 1) {
-        const o = b * 6;
-        if (binCount[b]! > 0) {
-          x0 = Math.min(x0, binBounds[o]!); y0 = Math.min(y0, binBounds[o + 1]!); z0 = Math.min(z0, binBounds[o + 2]!);
-          x1 = Math.max(x1, binBounds[o + 3]!); y1 = Math.max(y1, binBounds[o + 4]!); z1 = Math.max(z1, binBounds[o + 5]!);
+      for (const bin of binsFromRight) {
+        bin.rightCount = n;
+        bin.rightArea = n > 0 ? Math.fround(area(x0, y0, z0, x1, y1, z1)) : 0;
+        if (bin.count > 0) {
+          x0 = Math.min(x0, bin.x0); y0 = Math.min(y0, bin.y0); z0 = Math.min(z0, bin.z0);
+          x1 = Math.max(x1, bin.x1); y1 = Math.max(y1, bin.y1); z1 = Math.max(z1, bin.z1);
         }
-        n += binCount[b]!;
-        rightCount[b] = n;
-        rightArea[b] = n > 0 ? area(x0, y0, z0, x1, y1, z1) : 0;
+        n += bin.count;
       }
     }
     let bestCost = Infinity;
     let bestSplit = -1;
     {
       let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity, n = 0;
-      for (let b = 0; b < BINS - 1; b += 1) {
-        const o = b * 6;
-        if (binCount[b]! > 0) {
-          x0 = Math.min(x0, binBounds[o]!); y0 = Math.min(y0, binBounds[o + 1]!); z0 = Math.min(z0, binBounds[o + 2]!);
-          x1 = Math.max(x1, binBounds[o + 3]!); y1 = Math.max(y1, binBounds[o + 4]!); z1 = Math.max(z1, binBounds[o + 5]!);
+      for (const bin of bins) {
+        if (bin.rightCount === 0) break;
+        if (bin.count > 0) {
+          x0 = Math.min(x0, bin.x0); y0 = Math.min(y0, bin.y0); z0 = Math.min(z0, bin.z0);
+          x1 = Math.max(x1, bin.x1); y1 = Math.max(y1, bin.y1); z1 = Math.max(z1, bin.z1);
         }
-        n += binCount[b]!;
-        const rn = rightCount[b + 1]!;
-        if (n === 0 || rn === 0) continue;
-        const cost = n * area(x0, y0, z0, x1, y1, z1) + rn * rightArea[b + 1]!;
+        n += bin.count;
+        if (n === 0) continue;
+        const cost = n * area(x0, y0, z0, x1, y1, z1) + bin.rightCount * bin.rightArea;
         if (cost < bestCost) {
           bestCost = cost;
-          bestSplit = b;
+          bestSplit = bin.index;
         }
       }
     }
-    const leafCost = count * area(bx0, by0, bz0, bx1, by1, bz1);
+    const leafCost = count * area(bounds.x0, bounds.y0, bounds.z0, bounds.x1, bounds.y1, bounds.z1);
     if (bestSplit >= 0 && count <= 16 && bestCost >= leafCost) {
       makeLeaf();
       continue;
@@ -265,14 +277,13 @@ export function buildTraceScene(mesh: TraceMesh, options: { readonly shared?: bo
       let i = start;
       let j = end - 1;
       while (i <= j) {
-        const t = order[i]! * 3;
-        const b = Math.min(BINS - 1, Math.floor((cen[t + axis]! - lo) * scale));
+        const tri = order[i]!;
+        const b = Math.min(BINS - 1, Math.floor((cen[tri * 3 + axis]! - lo) * scale));
         if (b <= bestSplit) {
           i += 1;
         } else {
-          const tmp = order[i]!;
           order[i] = order[j]!;
-          order[j] = tmp;
+          order[j] = tri;
           j -= 1;
         }
       }
@@ -283,18 +294,19 @@ export function buildTraceScene(mesh: TraceMesh, options: { readonly shared?: bo
     nodeCount += 2;
     nodeData[node * 2] = left;
     nodeData[node * 2 + 1] = 0;
-    stack.push(left, start, mid, left + 1, mid, end);
+    stack.push({ node: left, start, end: mid }, { node: left + 1, start: mid, end });
   }
   const triGeom = f32(triCount * 9);
-  for (let i = 0; i < triCount; i += 1) {
-    const t = order[i]!;
+  let o = 0;
+  for (const t of order) {
     const a = idx[t * 3]! * 3, b = idx[t * 3 + 1]! * 3, c = idx[t * 3 + 2]! * 3;
-    const o = i * 9;
-    triGeom[o] = pos[a]!; triGeom[o + 1] = pos[a + 1]!; triGeom[o + 2] = pos[a + 2]!;
-    triGeom[o + 3] = pos[b]! - pos[a]!; triGeom[o + 4] = pos[b + 1]! - pos[a + 1]!; triGeom[o + 5] = pos[b + 2]! - pos[a + 2]!;
-    triGeom[o + 6] = pos[c]! - pos[a]!; triGeom[o + 7] = pos[c + 1]! - pos[a + 1]!; triGeom[o + 8] = pos[c + 2]! - pos[a + 2]!;
+    const ax = pos[a]!, ay = pos[a + 1]!, az = pos[a + 2]!;
+    triGeom[o] = ax; triGeom[o + 1] = ay; triGeom[o + 2] = az;
+    triGeom[o + 3] = pos[b]! - ax; triGeom[o + 4] = pos[b + 1]! - ay; triGeom[o + 5] = pos[b + 2]! - az;
+    triGeom[o + 6] = pos[c]! - ax; triGeom[o + 7] = pos[c + 1]! - ay; triGeom[o + 8] = pos[c + 2]! - az;
+    o += 9;
   }
-  const diagonalMm = triCount > 0 ? Math.hypot(sMaxX - sMinX, sMaxY - sMinY, sMaxZ - sMinZ) : 1;
+  const diagonalMm = triCount > 0 ? Math.hypot(sceneMax[0] - sceneMin[0], sceneMax[1] - sceneMin[1], sceneMax[2] - sceneMin[2]) : 1;
   return { mesh, nodeBounds, nodeData, nodeCount: triCount > 0 ? nodeCount : 0, triGeom, triOrder: order, diagonalMm, lights: buildLights(mesh, triGeom, order, options.shared === true) };
 }
 
@@ -303,36 +315,48 @@ function luminance(r: number, g: number, b: number): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
+/** A leaf-order triangle's normal, as long as twice its area, into `out`. */
+function triangleNormal(triGeom: Float32Array, leaf: number, out: [number, number, number]): void {
+  const q = leaf * 9;
+  const e1x = triGeom[q + 3]!, e1y = triGeom[q + 4]!, e1z = triGeom[q + 5]!;
+  const e2x = triGeom[q + 6]!, e2y = triGeom[q + 7]!, e2z = triGeom[q + 8]!;
+  out[0] = e1y * e2z - e1z * e2y;
+  out[1] = e1z * e2x - e1x * e2z;
+  out[2] = e1x * e2y - e1y * e2x;
+}
+
 /** The glowing triangles in leaf order and their power distribution, or null when nothing glows. */
 function buildLights(mesh: TraceMesh, triGeom: Float32Array, order: Uint32Array, shared: boolean): TraceLights | null {
   const emission = mesh.emission;
   if (!emission) return null;
+  const normal: [number, number, number] = [0, 0, 0];
   const tris: number[] = [];
   const power: number[] = [];
-  for (let i = 0; i < order.length; i += 1) {
-    const m = mesh.triMaterials[order[i]!]! * 3;
+  let leaf = -1;
+  for (const tri of order) {
+    leaf += 1;
+    const m = mesh.triMaterials[tri]! * 3;
     const lum = luminance(emission[m] ?? 0, emission[m + 1] ?? 0, emission[m + 2] ?? 0);
     if (!(lum > 0)) continue;
-    const q = i * 9;
-    const cx = triGeom[q + 4]! * triGeom[q + 8]! - triGeom[q + 5]! * triGeom[q + 7]!;
-    const cy = triGeom[q + 5]! * triGeom[q + 6]! - triGeom[q + 3]! * triGeom[q + 8]!;
-    const cz = triGeom[q + 3]! * triGeom[q + 7]! - triGeom[q + 4]! * triGeom[q + 6]!;
-    const area = Math.hypot(cx, cy, cz) / 2;
+    triangleNormal(triGeom, leaf, normal);
+    const area = Math.hypot(...normal) / 2;
     if (!(area > 0)) continue;
-    tris.push(i);
+    tris.push(leaf);
     power.push(area * lum);
   }
   if (tris.length === 0) return null;
   const n = tris.length;
   const t = shared ? new Uint32Array(new SharedArrayBuffer(n * 4)) : new Uint32Array(n);
   const cdf = shared ? new Float64Array(new SharedArrayBuffer(n * 8)) : new Float64Array(n);
+  t.set(tris);
   let total = 0;
-  for (let i = 0; i < n; i += 1) {
-    t[i] = tris[i]!;
-    total += power[i]!;
-    cdf[i] = total;
+  let i = 0;
+  for (const p of power) {
+    total += p;
+    cdf[i++] = total;
   }
-  for (let i = 0; i < n; i += 1) cdf[i] = cdf[i]! / total;
+  i = 0;
+  for (const sum of cdf) cdf[i++] = sum / total;
   cdf[n - 1] = 1;
   return { tris: t, cdf, power: total };
 }
@@ -500,7 +524,7 @@ function rand(): number {
   return (x >>> 0) / 4294967296;
 }
 
-function skyRadiance(l: TraceLighting, dz: number, out: Float64Array): void {
+function skyRadiance(l: TraceLighting, dz: number, out: [number, number, number]): void {
   if (dz < 0) {
     out[0] = l.ground[0]; out[1] = l.ground[1]; out[2] = l.ground[2];
     return;
@@ -562,7 +586,8 @@ export function traceFrame(scene: TraceScene, camera: TraceCamera, lighting: Tra
   const idx = scene.mesh.indices;
   const order = scene.triOrder;
   const g = scene.triGeom;
-  const sky = new Float64Array(3);
+  const sky: [number, number, number] = [0, 0, 0];
+  const normal: [number, number, number] = [0, 0, 0];
   const invPi = 1 / Math.PI;
   const emission = scene.mesh.emission;
   const lights = scene.lights;
@@ -601,12 +626,13 @@ export function traceFrame(scene: TraceScene, camera: TraceCamera, lighting: Tra
           }
           if (!hit) {
             skyRadiance(lighting, dz, sky);
-            lr += tr * sky[0]!; lg += tg * sky[1]!; lb += tb * sky[2]!;
+            lr += tr * sky[0]; lg += tg * sky[1]; lb += tb * sky[2];
             break;
           }
           const leaf = hitTri;
           const tri = order[leaf]!;
-          const m = triMat[tri]! * 6;
+          const material = triMat[tri]!;
+          const m = material * 6;
           const ar = mats[m]!, ag = mats[m + 1]!, ab = mats[m + 2]!, alpha = mats[m + 3]!, metal = mats[m + 4]!, rough = mats[m + 5]!;
           const hx = ox + dx * hitT, hy = oy + dy * hitT, hz = oz + dz * hitT;
           // See-through: continue straight on, tinted, with probability 1 - alpha.
@@ -620,10 +646,8 @@ export function traceFrame(scene: TraceScene, camera: TraceCamera, lighting: Tra
             continue;
           }
           // Geometric normal facing the ray; smooth shading normal on the same side.
-          const q = leaf * 9;
-          let gx = g[q + 4]! * g[q + 8]! - g[q + 5]! * g[q + 7]!;
-          let gy = g[q + 5]! * g[q + 6]! - g[q + 3]! * g[q + 8]!;
-          let gz = g[q + 3]! * g[q + 7]! - g[q + 4]! * g[q + 6]!;
+          triangleNormal(g, leaf, normal);
+          let gx = normal[0], gy = normal[1], gz = normal[2];
           const gl = Math.hypot(gx, gy, gz) || 1;
           gx /= gl; gy /= gl; gz /= gl;
           if (gx * dx + gy * dy + gz * dz > 0) { gx = -gx; gy = -gy; gz = -gz; }
@@ -639,7 +663,7 @@ export function traceFrame(scene: TraceScene, camera: TraceCamera, lighting: Tra
           if (nx * gx + ny * gy + nz * gz < 0.2) { nx = gx; ny = gy; nz = gz; }
           // A glowing surface: its light, from either face, weighed against the light sample that could also have found it.
           if (emission) {
-            const e = triMat[tri]! * 3;
+            const e = material * 3;
             const er = emission[e]!, eg = emission[e + 1]!, eb = emission[e + 2]!;
             if (er + eg + eb > 0) {
               let mis = 1;
@@ -683,18 +707,19 @@ export function traceFrame(scene: TraceScene, camera: TraceCamera, lighting: Tra
             const su = Math.sqrt(r1);
             const bu = su * (1 - r2), bv = su * r2;
             const lq = lt * 9;
-            const qx = g[lq]! + g[lq + 3]! * bu + g[lq + 6]! * bv;
-            const qy = g[lq + 1]! + g[lq + 4]! * bu + g[lq + 7]! * bv;
-            const qz = g[lq + 2]! + g[lq + 5]! * bu + g[lq + 8]! * bv;
+            const e1x = g[lq + 3]!, e1y = g[lq + 4]!, e1z = g[lq + 5]!;
+            const e2x = g[lq + 6]!, e2y = g[lq + 7]!, e2z = g[lq + 8]!;
+            const qx = g[lq]! + e1x * bu + e2x * bv;
+            const qy = g[lq + 1]! + e1y * bu + e2y * bv;
+            const qz = g[lq + 2]! + e1z * bu + e2z * bv;
             let lx = qx - px0, ly = qy - py0, lz = qz - pz0;
             const d2 = lx * lx + ly * ly + lz * lz;
             const d = Math.sqrt(d2);
             if (lt !== leaf && d > eps * 4 && (!box || insideBox(box, qx, qy, qz))) {
               lx /= d; ly /= d; lz /= d;
               const cos = nx * lx + ny * ly + nz * lz;
-              let lnx = g[lq + 4]! * g[lq + 8]! - g[lq + 5]! * g[lq + 7]!;
-              let lny = g[lq + 5]! * g[lq + 6]! - g[lq + 3]! * g[lq + 8]!;
-              let lnz = g[lq + 3]! * g[lq + 7]! - g[lq + 4]! * g[lq + 6]!;
+              triangleNormal(g, lt, normal);
+              let lnx = normal[0], lny = normal[1], lnz = normal[2];
               const lnl = Math.hypot(lnx, lny, lnz) || 1;
               lnx /= lnl; lny /= lnl; lnz /= lnl;
               const cosL = Math.abs(lnx * lx + lny * ly + lnz * lz);
@@ -784,6 +809,8 @@ function linearToSrgb8(c: number): number {
 /** Expose, tone map (ACES filmic) and encode linear radiance as 8-bit sRGB, 3 bytes per pixel. */
 export function toneMap(radiance: Float32Array, exposure: number): Uint8Array {
   const out = new Uint8Array(radiance.length);
-  for (let i = 0; i < radiance.length; i += 1) out[i] = linearToSrgb8(aces(radiance[i]! * exposure));
+  for (let i = 0, value = radiance[0]; value !== undefined; value = radiance[++i]) {
+    out[i] = linearToSrgb8(aces(value * exposure));
+  }
   return out;
 }

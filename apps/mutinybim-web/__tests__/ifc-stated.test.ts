@@ -121,3 +121,18 @@ describe("what is read, and what is never opened", () => {
     expect(JSON.stringify([...facts])).not.toMatch(/Example Glass Co|private note|Manufacturer/);
   });
 });
+
+describe("what the reader answers for each id asked", () => {
+  it("states nothing for an occurrence it gives no answer for", () => {
+    expect(readStated(() => [], [{ id: 7, ifcClass: "IFCWALL" }])).toEqual(new Map());
+    const { read } = store({ 1: row(1, "IFCWALL", "W1"), 2: row(2, "IFCWALL", "W2") });
+    const facts = readStated((ids, config) => read(ids, config).slice(0, 1), [1, 2].map((id) => ({ id, ifcClass: "IFCWALL" })));
+    expect(facts).toEqual(new Map([[1, { name: "W1" }]]));
+  });
+
+  it("keeps the property sets of every answer when an occurrence is listed twice", () => {
+    const { read } = store({ 10: row(10, "IFCPROPERTYSET", "Pset_WallCommon", { HasProperties: [value(11, "IsExternal", true, "IFCBOOLEAN")] }) });
+    const twice: ReadItems = (ids, config) => ids.includes(1) ? [{ IsDefinedBy: [row(10, "IFCPROPERTYSET", "Pset_WallCommon")] }, {}] : read(ids, config);
+    expect(readStated(twice, [1, 1].map((id) => ({ id, ifcClass: "IFCWALL" })))).toEqual(new Map([[1, { isExternal: true }]]));
+  });
+});

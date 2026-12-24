@@ -8,6 +8,7 @@
  * loads only the add-ons its model pins, so an add-on nobody pinned never
  * runs its code.
  */
+import { z } from "zod";
 import { checkOptInList, optInAddOnNames as readOptInAddOnNames, type OptInAddOn, type OptInProbe } from "@permitzip/bim-kernel/packs";
 
 // The list's reader and check are shared with the model server (`@permitzip/bim-kernel/packs`, `opt-in-list.ts`).
@@ -47,6 +48,26 @@ export function optInProbeModule(specifiers: readonly string[]): string {
     "void probe();",
     "",
   ].join("\n");
+}
+
+/** The file the probe writes. A manifest's id and version are checked with the list. */
+const optInProbeSchema: z.ZodType<OptInProbe> = z.looseObject({
+  firstPartyIds: z.array(z.string()),
+  entries: z.array(z.looseObject({
+    package: z.string(),
+    loadError: z.string().optional(),
+    hasPack: z.boolean().optional(),
+    id: z.unknown().optional(),
+    version: z.unknown().optional(),
+    firstParty: z.boolean().optional(),
+  })),
+});
+
+/** The probe's file as it was written; throws when it isn't one. */
+export function readOptInProbe(text: string): OptInProbe {
+  const probe = optInProbeSchema.safeParse(JSON.parse(text));
+  if (!probe.success) throw new Error("The script machine's opt-in add-on list couldn't be checked: loading the listed modules left no readable result.");
+  return probe.data;
 }
 
 /** The carried add-ons, in list order; throws, naming every problem, when a module won't load, has no add-on, is first-party, or repeats an id. */

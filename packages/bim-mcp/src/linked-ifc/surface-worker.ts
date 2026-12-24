@@ -8,14 +8,14 @@ import { Box3, Vector3 } from "three";
 import type { LinkedSurfaceElement } from "@permitzip/bim-kernel";
 import { MESH_OUTLINE_MAX_TRIANGLES, meshPlanOutline } from "@permitzip/bim-kernel/mesh-outline";
 import { OccurrenceFaces } from "./faces";
-import { Elevations, type Probe } from "./elevations";
+import { Elevations, probesSchema } from "./elevations";
 import { readStated, type StatedFacts } from "./stated";
 
 type Indexed = Pick<LinkedSurfaceElement, "globalId" | "ifcClass" | "box" | "trianglesMm" | "footprint" | "footprintHoles" | "footprintSource"> & StatedFacts;
 
 const [input, dx, dy, dz, degrees, probes] = process.argv.slice(2);
 if (!input) throw new Error("Expected a hosted reference.");
-const samples = probes ? new Elevations(JSON.parse(await readFile(probes, "utf8")) as Probe[]) : undefined;
+const samples = probes ? new Elevations(probesSchema.parse(JSON.parse(await readFile(probes, "utf8")))) : undefined;
 const angle = Number(degrees) * Math.PI / 180;
 const c = Math.cos(angle), s = Math.sin(angle);
 const model = new SingleThreadedFragmentsModel("reference", await readFile(input));
@@ -33,7 +33,7 @@ try {
   if (ids.length > 50000) throw new Error("Reference exceeds the geometry budget.");
   const guids = model.getGuidsByLocalIds(ids);
   const elements: Indexed[] = [];
-  const kept: { id: number; ifcClass: string }[] = [];
+  const kept: { id: number; ifcClass: string; element: Indexed }[] = [];
   let remaining = 2048 * 9; // Per-file ceiling for the bounded script slice.
   // Rooms whose plan outline is read from their faces. Past this many triangles in one file the rest keep their box.
   let outlineBudget = 400_000 * 9;
@@ -75,11 +75,12 @@ try {
       outlineBudget -= body?.length ?? 0;
       const plan = body ? meshPlanOutline(body) : null;
       const flat = (ring: readonly { x: number; y: number }[]) => ring.flatMap(p => [p.x, p.y]);
-      kept.push({ id, ifcClass });
-      elements.push({
+      const element: Indexed = {
         globalId, ifcClass, box, ...(trianglesMm ? { trianglesMm } : {}),
         ...(plan ? { footprint: flat(plan.outline), footprintSource: "mesh", ...(plan.holes.length ? { footprintHoles: plan.holes.map(flat) } : {}) } : {}),
-      });
+      };
+      elements.push(element);
+      kept.push({ id, ifcClass, element });
     }
   }
   // Names and the few stated facts, read after the geometry so a file whose
@@ -87,7 +88,7 @@ try {
   try {
     const assignments = Object.entries(model.getItemsOfCategories([/^IFCUNITASSIGNMENT$/])).flatMap(([, list]) => list);
     const stated = readStated((list, config) => model.getItemsData(list, config), kept, assignments);
-    kept.forEach(({ id }, i) => Object.assign(elements[i]!, stated.get(id)));
+    for (const { id, element } of kept) Object.assign(element, stated.get(id));
   } catch {
     for (const element of elements) for (const key of ["name", "number", "typeName", "storey", "isExternal", "uValueWPerM2K", "shgc", "hostGlobalId", "occupancyType", "occupants"] as const) delete element[key];
   }

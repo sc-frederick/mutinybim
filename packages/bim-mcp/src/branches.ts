@@ -332,13 +332,14 @@ export function resolveBranchTarget(
 
   const lower = target.toLowerCase();
   const byName = branches.filter((b) => b.name.toLowerCase() === lower);
-  if (byName.length === 1) {
-    return { ok: true, branchId: byName[0]!.branchId, branch: byName[0]! };
+  const [named, ...namesakes] = byName;
+  if (named && namesakes.length === 0) {
+    return { ok: true, branchId: named.branchId, branch: named };
   }
-  if (byName.length > 1) {
-    const openMatches = byName.filter((b) => branchAcceptsEdits(b.state));
-    if (openMatches.length === 1) {
-      return { ok: true, branchId: openMatches[0]!.branchId, branch: openMatches[0]! };
+  if (named) {
+    const [openMatch, ...otherOpenMatches] = byName.filter((b) => branchAcceptsEdits(b.state));
+    if (openMatch && otherOpenMatches.length === 0) {
+      return { ok: true, branchId: openMatch.branchId, branch: openMatch };
     }
     const ids = byName.map((b) => `${b.name} (${b.branchId}, ${b.state})`).join(", ");
     return {
@@ -998,29 +999,32 @@ export function withBranchRouting<H extends BranchRoutableHost>(
   if (Reflect.get(host, BRANCH_ROUTED) === true) return host;
   const openProbe = makeProbeOpener(host);
   const { activeBranches } = options;
+  const withModel = host.withModel?.bind(host);
+  const withArea = host.withArea?.bind(host);
+  const edit = host.edit?.bind(host);
   const routed: H = {
     ...host,
-    ...(host.withModel
+    ...(withModel
       ? {
           withModel: async (extra, args, work) => {
             const targetArgs = await resolveRoutedModelArgs(openProbe, extra, args, activeBranches);
-            return host.withModel!(extra, targetArgs, work);
+            return withModel(extra, targetArgs, work);
           },
         }
       : {}),
-    ...(host.withArea
+    ...(withArea
       ? {
           withArea: async (extra, args, work) => {
             const targetArgs = await resolveRoutedModelArgs(openProbe, extra, args, activeBranches);
-            return host.withArea!(extra, targetArgs, work);
+            return withArea(extra, targetArgs, work);
           },
         }
       : {}),
-    ...(host.edit
+    ...(edit
       ? {
           edit: async (tool, extra, args, editArgs, build, afterSave) => {
             const targetArgs = await resolveRoutedModelArgs(openProbe, extra, args, activeBranches);
-            return host.edit!(tool, extra, targetArgs, editArgs, build, afterSave);
+            return edit(tool, extra, targetArgs, editArgs, build, afterSave);
           },
         }
       : {}),

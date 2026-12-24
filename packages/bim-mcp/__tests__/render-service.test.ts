@@ -18,6 +18,7 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { gzipSync } from "node:zlib";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { partGeometryReady, setPartMeshProvider, type CameraPath, type ModelState } from "@permitzip/bim-kernel";
@@ -26,6 +27,7 @@ import { LOCAL_SCHEMAS, createBimToolServer, type BimToolHost } from "../src";
 import { parseArgs, type CliOptions } from "../src/cli";
 import { runExample } from "../src/examples";
 import { createLocalHost, startInMemoryModelServer } from "../src/local";
+import { mac, sha384 } from "../src/machine/signing";
 import { RenderJobError, renderPresentation, type PresentationRenderOptions, type PresentationRenderer } from "../src/render/job";
 import { RENDER_SERVICE_LIMITS, renderServiceOptionsFromEnv, renderServiceRenderer, startRenderService, type StartedRenderService } from "../src/render/service";
 import { exportScriptRequests } from "../src/scripts/export-files";
@@ -245,6 +247,27 @@ describe("who may ask the render machine", () => {
     } finally {
       spy.mockRestore();
     }
+    expect(renders).toBe(0);
+  });
+
+  it("says what a request lacks, the first thing first", async () => {
+    const saved = { modelId: "m", revision: 1, elements: {}, connections: [], settings: {} };
+    const whole = { protocol: 1, model: saved, request: { render: {}, scope: { kind: "model" } }, timeout_ms: 1000 };
+    const refusal = async (payload: unknown) => {
+      const body = gzipSync(JSON.stringify(payload)), hash = sha384(body), time = String(Date.now());
+      const path = `/v1/jobs/${"c".repeat(32)}`;
+      const signature = mac(SECRET, `mutinybim-render/1 request\nPUT\n${path}\n${time}\n1000\n${hash}`).toString("base64url");
+      const res = await fetch(started.url + path, { method: "PUT", body, headers: { "x-mutinybim-render-time": time, "x-mutinybim-render-left": "1000", "x-mutinybim-render-body": hash, "x-mutinybim-render-signature": signature } });
+      expect(res.status).toBe(400);
+      return ((await res.json()) as { message: string }).message;
+    };
+    for (const body of [null, 7, []]) expect(await refusal(body)).toBe("The render request isn't a JSON object. Nothing was rendered.");
+    expect(await refusal({})).toBe("This render machine speaks protocol 1, and the request is protocol undefined. Deploy the app and its render machine from the same commit. Nothing was rendered.");
+    expect(await refusal({ ...whole, protocol: "1" })).toContain("the request is protocol \"1\".");
+    for (const model of [undefined, [], { ...saved, revision: 1.5 }, { ...saved, connections: {} }]) expect(await refusal({ ...whole, model })).toBe("The render request carries no saved model. Nothing was rendered.");
+    for (const request of [undefined, { scope: { kind: "model" } }, { render: {}, scope: { kind: "level" } }]) expect(await refusal({ ...whole, request })).toBe("The render request names no render of the whole model or a saved view. Nothing was rendered.");
+    for (const timeout_ms of [undefined, "9", 0]) expect(await refusal({ ...whole, timeout_ms })).toBe("The render request gives no time limit. Nothing was rendered.");
+    for (const max_triangles of [null, "9", 0]) expect(await refusal({ ...whole, max_triangles })).toBe("The render request's triangle limit isn't a positive number. Nothing was rendered.");
     expect(renders).toBe(0);
   });
 
