@@ -534,7 +534,7 @@ function factsOf(el: BimElement, model: ModelState): Record<string, string | num
         : { what: el.entry.type.replace(/_/g, " "), name: catalogEntryName(el.entry) };
     default: {
       // Submittal and divergence records sit outside the core BimElement union.
-      const rec = el as unknown as Record<string, unknown>;
+      const rec: { readonly kind: string; readonly submittal?: unknown; readonly divergence?: unknown } = el;
       if (rec.kind === "submittal" && typeof rec.submittal === "object" && rec.submittal !== null) {
         const sub = rec.submittal as {
           readonly title?: string;

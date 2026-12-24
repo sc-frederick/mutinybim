@@ -67,7 +67,7 @@ export class InMemorySavedOptionBatchCatalogStore implements SavedOptionBatchCat
 
   async *entries(baseModelId: string): AsyncIterable<StoredOptionBatch> {
     const rows = this.ordered.get(baseModelId) ?? [];
-    for (let i = rows.length - 1; i >= 0; i--) yield rows[i]!;
+    for (let i = rows.length - 1, row = rows[i]; row !== undefined; row = rows[--i]) yield row;
   }
 
   /** For the host's storage only, never a public model snapshot or API response. */

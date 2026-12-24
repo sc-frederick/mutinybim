@@ -249,15 +249,15 @@ function dimensionsOf(file: StepFile, u: ReadEntity | undefined, depth = 0): Dim
     return measure ? dimensionsOf(file, file.entities.get(refs(measure.args[1])[0] ?? -1), depth + 1) : null;
   }
   if (u.type === "IFCDERIVEDUNIT") {
-    const out = [0, 0, 0, 0, 0, 0, 0];
+    const out: { -readonly [K in keyof Dimensions]: Dimensions[K] } = [0, 0, 0, 0, 0, 0, 0];
     for (const id of refs(u.args[0])) {
       const element = file.entities.get(id);
       const base = dimensionsOf(file, file.entities.get(refs(element?.args[0])[0] ?? -1), depth + 1);
       const exponent = value(element?.args[1]);
       if (base === null || typeof exponent !== "number") return null;
-      base.forEach((power, i) => { out[i]! += power * exponent; });
+      for (const i of [0, 1, 2, 3, 4, 5, 6] as const) out[i] += base[i] * exponent;
     }
-    return out as unknown as Dimensions;
+    return out;
   }
   return null;
 }
@@ -564,15 +564,17 @@ export function readIfcSource(text: string, opts: IfcReadOptions): ImportSource 
   const curtainWallOf = (id: number): string | null => {
     if (!curtainWalls.size || uncertainParent.has(id) || !parent.has(id)) return null;
     const path: number[] = [];
-    let at = parent.get(id);
-    while (at !== undefined && !curtainByAncestor.has(at)) {
+    let owner: string | null | false = null;
+    for (let at = parent.get(id); at !== undefined; at = parent.get(at)) {
+      const known = curtainByAncestor.get(at);
+      if (known !== undefined) {
+        owner = known;
+        break;
+      }
       curtainByAncestor.set(at, false);
       path.push(at);
-      at = parent.get(at);
     }
-    let owner: string | null | false = at === undefined ? null : curtainByAncestor.get(at)!;
-    while (path.length) {
-      const stepId = path.pop()!;
+    for (const stepId of path.reverse()) {
       const row = file.entities.get(stepId);
       if (!row || uncertainParent.has(stepId)) owner = false;
       else if (row.type === "IFCCURTAINWALL") {
@@ -687,10 +689,12 @@ export function readIfcSource(text: string, opts: IfcReadOptions): ImportSource 
     if (!e || geo.placementUnread(e.args[5]) !== null) return undefined;
     const shape = geo.readShape(e.args[6], world(e.args[5]));
     // A box: one prism of four corners. An arched or shaped hole isn't one the model can cut, so it isn't passed on.
-    const [solid] = shape.extrusions;
-    const corners = solid ? solid.base.length - (solid.base.length > 1 && samePoint(solid.base[0]!, solid.base[solid.base.length - 1]!) ? 1 : 0) : 0;
-    const box = shape.unread === null && shape.extrusions.length === 1 && corners === 4 && !solid!.outerBound;
-    return box ? { points: shape.points } : undefined;
+    const [solid, ...others] = shape.extrusions;
+    if (!solid || others.length > 0 || shape.unread !== null || solid.outerBound) return undefined;
+    const start = solid.base[0], end = solid.base.at(-1);
+    const closed = solid.base.length > 1 && start && end && samePoint(start, end);
+    const corners = solid.base.length - (closed ? 1 : 0);
+    return corners === 4 ? { points: shape.points } : undefined;
   };
   for (const [opening, host] of voidHost) {
     const e = file.entities.get(opening);

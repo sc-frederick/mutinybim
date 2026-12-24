@@ -1506,8 +1506,9 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
               const bodies = partBodyMeshes(type.definition, el.values, "fine");
               // A mesh file's triangles are written with its own numbers, unrounded (`mesh-file.ts`).
               const file = meshFileBodyOf(type.definition);
-              body = file ? geo.meshes([meshFileExact(file) ?? bodies[0]!.mesh].map((m) => ({ positions: mountedPositions(m.positions, el.mount), indices: m.indices })), true, true)
-                : geo.meshes(bodies.map((b) => ({ positions: mountedPositions(b.mesh.positions, el.mount), indices: b.mesh.indices })), true);
+              const exact = file && meshFileExact(file);
+              const meshes = exact ? [exact] : bodies.map((b) => b.mesh);
+              body = geo.meshes(meshes.map((m) => ({ positions: mountedPositions(m.positions, el.mount), indices: m.indices })), true, file !== null);
             } else {
               if (type.definition.model) warn(`${el.id}: the geometry engine isn't loaded, so its modeled body is written as its box`);
               const solids = resolveGeometry(type.definition, el.values);

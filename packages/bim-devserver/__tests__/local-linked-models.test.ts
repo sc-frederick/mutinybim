@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -308,6 +308,26 @@ describe('local linked models', () => {
       expect(await s.store.available()).toBe(false);
       expect(await files(dir)).toEqual(['unrelated.part']);
       expect((await s.demo.linkedModels.list({ projectId }, {})).status).toBe(503);
+    } finally { await s.close(); }
+  });
+
+  it('refuses a stored list it cannot walk, and leaves the file as it was', async () => {
+    const damaged = JSON.stringify({ version: 2, references: [{ id: 'r1', projectId, label: 'House' }] });
+    await writeFile(path.join(dir, 'linked-models.json'), damaged);
+    const s = await serve(dir, fakeConverter());
+    try {
+      expect(await s.store.available()).toBe(false);
+      expect(await readFile(path.join(dir, 'linked-models.json'), 'utf8')).toBe(damaged);
+    } finally { await s.close(); }
+  });
+
+  it('keeps every link when one stored link is missing a field', async () => {
+    const link = { projectId, disciplines: ['architecture'], contributor: null, currentVersionId: null, versions: [], adjustment: { x: 0, y: 0, z: 0, rotationDeg: 0 } };
+    const references = [{ ...link, id: 'r1', adjustedAt: null }, { ...link, id: 'r2', label: 'House', adjustedAt: null }];
+    await writeFile(path.join(dir, 'linked-models.json'), JSON.stringify({ version: 2, references }));
+    const s = await serve(dir, fakeConverter());
+    try {
+      expect((await s.store.list(projectId)).references.map((r) => r.id)).toEqual(['r1', 'r2']);
     } finally { await s.close(); }
   });
 

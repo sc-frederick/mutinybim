@@ -360,9 +360,13 @@ export async function computeBranchRebase(input: ComputeBranchRebaseInput): Prom
     const ids = decision.error.elementIds;
     carried ??= carriedWrites(merged.writes, onMain, atBranch);
     const own = carried;
-    if (ids.length === 0 || ids.some((id) => !own.has(id) || kept.includes(id))) break;
+    const stale = ids.flatMap((id) => {
+      const record = own.get(id);
+      return record && !kept.includes(id) ? [{ id, record }] : [];
+    });
+    if (ids.length === 0 || stale.length !== ids.length) break;
     const words = decision.error.message;
-    if (!ids.every((id) => storedProblem(branchHeadModel, id, own.get(id)!, policy, words))) break;
+    if (!stale.every(({ id, record }) => storedProblem(branchHeadModel, id, record, policy, words))) break;
     warnings.push({ elementIds: ids, words });
     kept.push(...ids);
     decision = land(kept);

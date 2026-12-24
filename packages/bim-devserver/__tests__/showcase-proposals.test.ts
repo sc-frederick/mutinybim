@@ -1,6 +1,24 @@
 import { createShowcaseDemoModel } from "@permitzip/bim-first-party/seed";
 import { InMemoryBranchHost } from "@permitzip/bim-sync";
-import { DevProposalQueue, seedShowcaseProposals } from "../src/showcase-proposals";
+import { decisionBodySchema, DevProposalQueue, proposalBodySchema, seedShowcaseProposals } from "../src/showcase-proposals";
+
+describe("posted proposals and decisions", () => {
+  const proposal = { title: "Add level", agent: "Sizing agent", commands: [{ type: "create_level", levelId: "L9" }] };
+
+  test("a proposal needs words for its title and agent, and commands with a type", () => {
+    expect(proposalBodySchema.safeParse(proposal).success).toBe(true);
+    // Agents send numbers and nulls too, and fields this server does not know.
+    expect(proposalBodySchema.parse({ ...proposal, title: 101, summary: null, tool: "x" })).toMatchObject({ title: 101, tool: "x" });
+    for (const bad of [null, { ...proposal, title: {} }, { ...proposal, commands: [] }, { ...proposal, commands: ["create_level"] }, { ...proposal, commands: [{}] }]) {
+      expect(proposalBodySchema.safeParse(bad).success).toBe(false);
+    }
+  });
+
+  test("a decision needs only the version it was made on", () => {
+    expect(decisionBodySchema.parse({ reviewVersion: "v1", note: 7 })).toMatchObject({ reviewVersion: "v1", note: 7 });
+    for (const bad of [undefined, null, [], "v1", {}, { reviewVersion: "" }, { reviewVersion: 1 }]) expect(decisionBodySchema.safeParse(bad).success).toBe(false);
+  });
+});
 
 describe("Showcase DevProposalQueue", () => {
   test("a decision targets one reviewed version, even if a proposal is replaced on the same tick", async () => {
@@ -28,6 +46,21 @@ describe("Showcase DevProposalQueue", () => {
     expect((await queue.decide(id, latest!.reviewVersion, { action: "decline" })).ok).toBe(false);
     expect((await pending).ok).toBe(true);
     expect((await host.main.sequencer.head()).elements["dc-crah-1b-proposed"]).toBeDefined();
+  });
+
+  test("a proposal stays pending when its model is gone, and can be decided once the model is back", async () => {
+    const modelId = "missing-model-test";
+    const host = await InMemoryBranchHost.start(createShowcaseDemoModel(modelId));
+    const queue = new DevProposalQueue(host, () => "2026-12-05T00:00:00.000Z");
+    const [proposal] = await seedShowcaseProposals(queue, modelId);
+    if (!proposal) throw new Error("Nothing was seeded");
+    const open = jest.spyOn(host, "open");
+    for (const decision of [{ action: "return", note: "Fix the hanger" }, { action: "decline" }] as const) {
+      open.mockResolvedValueOnce(null);
+      expect(await queue.decide(proposal.id, proposal.reviewVersion, decision)).toEqual({ ok: false, message: `Model "${modelId}" is no longer available.` });
+      expect(await queue.describeById(proposal.id)).toMatchObject({ status: "pending", reviewVersion: proposal.reviewVersion });
+    }
+    expect(await queue.decide(proposal.id, proposal.reviewVersion, { action: "decline" })).toMatchObject({ ok: true, proposal: { status: "declined" } });
   });
 
   test("seeds pending agent proposals with real diffs, supports return-with-pin, and approves atomically onto the live model", async () => {

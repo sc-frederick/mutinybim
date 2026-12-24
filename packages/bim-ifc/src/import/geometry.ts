@@ -171,7 +171,10 @@ export interface ShapeReading {
   facesWhy?: string;
 }
 
-export function numberList(token: StepToken | undefined, dimensions: 2 | 3): token is { readonly kind: "list"; readonly items: readonly Extract<StepToken, { kind: "number" }>[] } {
+type NumberToken = Extract<StepToken, { kind: "number" }>;
+type NumberItems = { readonly 2: readonly [NumberToken, NumberToken]; readonly 3: readonly [NumberToken, NumberToken, NumberToken] };
+
+export function numberList<D extends 2 | 3>(token: StepToken | undefined, dimensions: D): token is { readonly kind: "list"; readonly items: NumberItems[D] } {
   return token?.kind === "list" && token.items.length === dimensions && token.items.every((v) => v.kind === "number" && Number.isFinite(v.value));
 }
 
@@ -286,8 +289,7 @@ export class GeometryReader {
       at = e.args[0];
       if (at?.kind === "null") break;
     }
-    for (let i = chain.length - 1; i >= 0; i--) {
-      const placement = chain[i]!;
+    for (const placement of chain.reverse()) {
       frame = compose(frame, this.axis2(placement.args[1]));
       this.placements.set(placement.id, { frame, depth: ++depth });
     }
@@ -418,12 +420,13 @@ export class GeometryReader {
         const local = compose(frame, this.axis2(e.args[1]));
         const along = rotate(local, mul(this.direction(e.args[2], { x: 0, y: 0, z: 1 }), (this.num(e.args[3]) ?? 0) * this.scale));
         // A circle exactly; any other section by its outline. Through the frame, so a scaled map scales it.
-        const loop = profile.circle
-          ? Array.from({ length: 64 }, (_, i) => ({ x: profile.circle!.cx + profile.circle!.r * Math.cos((i * Math.PI) / 32), y: profile.circle!.cy + profile.circle!.r * Math.sin((i * Math.PI) / 32) }))
+        const { circle } = profile;
+        const loop = circle
+          ? Array.from({ length: 64 }, (_, i) => ({ x: circle.cx + circle.r * Math.cos((i * Math.PI) / 32), y: circle.cy + circle.r * Math.sin((i * Math.PI) / 32) }))
           : profile.points;
         const area = areaVector(loop.map((p) => apply(local, { x: p.x, y: p.y, z: 0 })));
         // A 64-gon has 1 - sin(2π/64)·32/π of the circle's area less: put it back.
-        const exact = profile.circle ? Math.PI / (32 * Math.sin(Math.PI / 32)) : 1;
+        const exact = circle ? Math.PI / (32 * Math.sin(Math.PI / 32)) : 1;
         return Math.abs(dot(area, along)) * exact;
       }
       case "IFCFACETEDBREP": {
@@ -622,10 +625,8 @@ export class GeometryReader {
       // Box evidence checks corners in the kernel. A direct export needs its own closed, non-empty outline.
       if (shape === "box") return true;
       const points = this.curvePoints(curve);
-      if (!points) return false;
-      const first = points[0]!;
-      const last = points[points.length - 1]!;
-      if (first.x !== last.x || first.y !== last.y) return false;
+      const first = points?.[0], last = points?.at(-1);
+      if (!points || !first || !last || first.x !== last.x || first.y !== last.y) return false;
       const { areaMm2 } = polygonAreaAndCentroid(points);
       return Number.isFinite(areaMm2) && areaMm2 > 0;
     }

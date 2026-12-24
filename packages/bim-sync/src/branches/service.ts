@@ -452,8 +452,13 @@ export class BranchService {
     }
     const rows = await registry.rows(this.baseModelId);
     const byId = new Map(rows.map(row => [row.lineage.id, row]));
-    const links = lineageChain(id => byId.get(id)?.lineage, branch.branchId);
-    const rights = principal?.rightsOf(links.map(({ lineage }) => byId.get(lineage.id)!));
+    const chain: LineageRow[] = [];
+    const links = lineageChain(id => {
+      const row = byId.get(id);
+      if (row) chain.push(row);
+      return row?.lineage;
+    }, branch.branchId);
+    const rights = principal?.rightsOf(chain);
     if (rights && !rightsOn(rights, branch.branchId).has("edit")) throw new BranchRefusal(LINEAGE_RIGHTS_WORDS.noEdit);
     const merged = new Set<string>();
     if (this.opts.rebaseReparents) {

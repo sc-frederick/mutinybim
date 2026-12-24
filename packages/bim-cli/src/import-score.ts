@@ -18,19 +18,32 @@ import type { MutinyIo, Parsed } from "./cli";
 
 type Mutable3 = [number, number, number];
 type Mutable2 = [number, number];
+type Point3 = Readonly<Mutable3>;
+
+/** A column-major 4x4 transform. */
+type Mat4 = readonly [
+  number, number, number, number, number, number, number, number,
+  number, number, number, number, number, number, number, number,
+];
+const isMat4 = (t: readonly number[]): t is Mat4 => t.length === 16;
 
 /** Whether a triangle list is closed, with every face turned the same way: each edge used once in each direction. */
 export function closedAndOriented(keys: readonly string[], indices: ArrayLike<number>): boolean {
   const edges = new Map<string, number>();
+  function add(x: string | undefined, y: string | undefined) {
+    const e = `${x}|${y}`;
+    edges.set(e, (edges.get(e) ?? 0) + 1);
+  }
   let tris = 0;
   for (let i = 0; i + 2 < indices.length; i += 3) {
-    const t = [keys[indices[i]!]!, keys[indices[i + 1]!]!, keys[indices[i + 2]!]!];
-    if (t[0] === t[1] || t[1] === t[2] || t[0] === t[2]) continue;
+    const ia = indices[i], ib = indices[i + 1], ic = indices[i + 2];
+    if (ia === undefined || ib === undefined || ic === undefined) throw new Error("Incomplete triangle");
+    const a = keys[ia], b = keys[ib], c = keys[ic];
+    if (a === b || b === c || a === c) continue;
     tris++;
-    for (let k = 0; k < 3; k++) {
-      const e = `${t[k]}|${t[(k + 1) % 3]}`;
-      edges.set(e, (edges.get(e) ?? 0) + 1);
-    }
+    add(a, b);
+    add(b, c);
+    add(c, a);
   }
   if (tris === 0) return false;
   for (const [e, n] of edges) {
@@ -83,14 +96,16 @@ class Grower {
     }
   }
 
-  point(p: readonly number[]): void {
-    for (let d = 0; d < 3; d++) {
-      if (p[d]! < this.min[d]!) this.min[d] = p[d]!;
-      if (p[d]! > this.max[d]!) this.max[d] = p[d]!;
-    }
+  point(p: Point3): void {
+    if (p[0] < this.min[0]) this.min[0] = p[0];
+    if (p[0] > this.max[0]) this.max[0] = p[0];
+    if (p[1] < this.min[1]) this.min[1] = p[1];
+    if (p[1] > this.max[1]) this.max[1] = p[1];
+    if (p[2] < this.min[2]) this.min[2] = p[2];
+    if (p[2] > this.max[2]) this.max[2] = p[2];
     if (typeof this.yaw === "number") {
       const ux = Math.cos(this.yaw), uy = Math.sin(this.yaw);
-      const on = p[0]! * ux + p[1]! * uy, off = -p[0]! * uy + p[1]! * ux;
+      const on = p[0] * ux + p[1] * uy, off = -p[0] * uy + p[1] * ux;
       if (on < this.along[0]) this.along[0] = on;
       if (on > this.along[1]) this.along[1] = on;
       if (off < this.across[0]) this.across[0] = off;
@@ -105,25 +120,30 @@ class Grower {
   }
 
   /** One piece: points in mm (model frame), its triangles, whether it is closed. Adds |signed volume| when closed. */
-  piece(points: readonly (readonly number[])[], indices: ArrayLike<number>, closed: boolean): void {
+  piece(points: readonly Point3[], indices: ArrayLike<number>, closed: boolean): void {
     let v = 0;
     const o = points[0];
     for (let i = 0; i + 2 < indices.length; i += 3) {
-      const a = points[indices[i]!]!, b = points[indices[i + 1]!]!, c = points[indices[i + 2]!]!;
+      const ia = indices[i], ib = indices[i + 1], ic = indices[i + 2];
+      if (ia === undefined || ib === undefined || ic === undefined) throw new Error("Incomplete triangle");
+      const a = points[ia], b = points[ib], c = points[ic];
+      if (!a || !b || !c) throw new Error("A triangle uses a point the mesh doesn't have.");
       this.point(a);
       this.point(b);
       this.point(c);
       this.triangles++;
       if (!o) continue;
-      const A = [a[0]! - o[0]!, a[1]! - o[1]!, a[2]! - o[2]!], B = [b[0]! - o[0]!, b[1]! - o[1]!, b[2]! - o[2]!], C = [c[0]! - o[0]!, c[1]! - o[1]!, c[2]! - o[2]!];
-      v += (A[0]! * (B[1]! * C[2]! - B[2]! * C[1]!) - A[1]! * (B[0]! * C[2]! - B[2]! * C[0]!) + A[2]! * (B[0]! * C[1]! - B[1]! * C[0]!)) / 6;
+      const A: Point3 = [a[0] - o[0], a[1] - o[1], a[2] - o[2]];
+      const B: Point3 = [b[0] - o[0], b[1] - o[1], b[2] - o[2]];
+      const C: Point3 = [c[0] - o[0], c[1] - o[1], c[2] - o[2]];
+      v += (A[0] * (B[1] * C[2] - B[2] * C[1]) - A[1] * (B[0] * C[2] - B[2] * C[0]) + A[2] * (B[0] * C[1] - B[1] * C[0])) / 6;
     }
     this.volumeM3 += Math.abs(v) / 1e9;
     this.closed &&= closed;
   }
 
   /** A closed solid of known volume (a box, a cylinder), given its corner points. */
-  solid(points: readonly (readonly number[])[], volumeM3: number): void {
+  solid(points: readonly Point3[], volumeM3: number): void {
     for (const p of points) this.point(p);
     this.volumeM3 += volumeM3;
     this.triangles += 12;
@@ -141,9 +161,8 @@ const SAME_WAY = (0.5 * Math.PI) / 180;
 const weldKey = (x: number, y: number, z: number) => `${Math.round(x * 1e5)},${Math.round(y * 1e5)},${Math.round(z * 1e5)}`;
 
 /** The model plan direction, radians, of the first horizontal axis of a piece's own frame (web-ifc: column-major, Y up); null when none is level. */
-function ownPlanYaw(T: ArrayLike<number>): number | null {
-  for (const k of [0, 4, 8]) {
-    const x = T[k]!, up = T[k + 1]!, z = T[k + 2]!;
+function ownPlanYaw(T: Mat4): number | null {
+  for (const [x, up, z] of [[T[0], T[1], T[2]], [T[4], T[5], T[6]], [T[8], T[9], T[10]]] as const) {
     const flat = Math.hypot(x, z);
     if (flat > 1e-9 && Math.abs(up) <= flat * 1e-6) return Math.atan2(-z, x);
   }
@@ -186,20 +205,21 @@ export async function measureIfcWithWebIfc(bytes: Uint8Array): Promise<{ readonl
       for (let k = 0; k < mesh.geometries.size(); k++) {
         const placed = mesh.geometries.get(k);
         const T = placed.flatTransformation;
+        if (!isMat4(T)) throw new Error(`web-ifc placed ${g} with ${T.length} numbers, not a 4x4 transform.`);
         if (project) grower.facing(ownPlanYaw(T));
         const geometry = api.GetGeometry(id, placed.geometryExpressID);
         try {
           const v = api.GetVertexArray(geometry.GetVertexData(), geometry.GetVertexDataSize());
           const ix = api.GetIndexArray(geometry.GetIndexData(), geometry.GetIndexDataSize());
           const n = Math.floor(v.length / 6);
-          const points: number[][] = new Array(n);
+          const points: Point3[] = new Array(n);
           const keys: string[] = new Array(n);
           for (let i = 0; i < n; i++) {
             const x = v[i * 6]!, y = v[i * 6 + 1]!, z = v[i * 6 + 2]!;
             keys[i] = weldKey(x, y, z);
-            const X = T[0]! * x + T[4]! * y + T[8]! * z + T[12]!;
-            const Y = T[1]! * x + T[5]! * y + T[9]! * z + T[13]!;
-            const Z = T[2]! * x + T[6]! * y + T[10]! * z + T[14]!;
+            const X = T[0] * x + T[4] * y + T[8] * z + T[12];
+            const Y = T[1] * x + T[5] * y + T[9] * z + T[13];
+            const Z = T[2] * x + T[6] * y + T[10] * z + T[14];
             // web-ifc draws metres, Y up; the model frame is millimetres, Z up.
             points[i] = [X * 1000, -Z * 1000, Y * 1000];
           }
@@ -259,7 +279,7 @@ export function measureNativeSolids(model: ModelState, solids: readonly Solid[] 
     }
     const cy = Math.cos(s.yaw ?? 0), sy = Math.sin(s.yaw ?? 0), cp = Math.cos(s.pitch ?? 0), sp = Math.sin(s.pitch ?? 0);
     // Local scene metres (x along, y up, z across) -> pitch about z, yaw about up -> scene -> model mm.
-    const place = (x: number, y: number, z: number): number[] => {
+    const place = (x: number, y: number, z: number): Point3 => {
       const x1 = x * cp - y * sp, y1 = x * sp + y * cp;
       const X = x1 * cy + z * sy + s.center[0], Z = -x1 * sy + z * cy + s.center[2], Y = y1 + s.center[1];
       return [X * 1000, -Z * 1000, Y * 1000];
@@ -269,12 +289,12 @@ export function measureNativeSolids(model: ModelState, solids: readonly Solid[] 
     grower.facing(s.yaw ?? 0);
     const [a, b, c] = s.size;
     if (s.shape === "box") {
-      const corners: number[][] = [];
+      const corners: Point3[] = [];
       for (const i of [-0.5, 0.5]) for (const j of [-0.5, 0.5]) for (const k of [-0.5, 0.5]) corners.push(place(i * a, j * b, k * c));
       grower.solid(corners, a * b * c);
     } else if (s.shape === "cylinder") {
       const r = b / 2;
-      const ring: number[][] = [];
+      const ring: Point3[] = [];
       for (let t = 0; t < 360; t += 5) {
         const u = r * Math.cos((t * Math.PI) / 180), w = r * Math.sin((t * Math.PI) / 180);
         for (const e of [-0.5, 0.5]) ring.push(s.vertical ? place(u, e * a, w) : place(e * a, u, w));
@@ -283,11 +303,12 @@ export function measureNativeSolids(model: ModelState, solids: readonly Solid[] 
     } else if (s.mesh) {
       const p = s.mesh.positions;
       const n = Math.floor(p.length / 3);
-      const points: number[][] = new Array(n);
+      const points: Point3[] = new Array(n);
       const keys: string[] = new Array(n);
       for (let i = 0; i < n; i++) {
-        points[i] = place(p[i * 3]!, p[i * 3 + 1]!, p[i * 3 + 2]!);
-        keys[i] = weldKey(p[i * 3]!, p[i * 3 + 1]!, p[i * 3 + 2]!);
+        const x = p[i * 3]!, y = p[i * 3 + 1]!, z = p[i * 3 + 2]!;
+        points[i] = place(x, y, z);
+        keys[i] = weldKey(x, y, z);
       }
       grower.piece(points, s.mesh.indices, closedAndOriented(keys, s.mesh.indices));
     }
@@ -434,8 +455,8 @@ async function runScore(io: MutinyIo, p: Parsed, out: (body: unknown, text?: str
     const after = await readScore(io, b);
     return compareAgainst(before, after, `${a} -> ${b}`, {});
   }
-  if (what !== "import" || files.length !== 1) throw new UsageError(`Use ${SCORE_USAGE}`);
-  const file = files[0]!;
+  const [file, ...extra] = files;
+  if (what !== "import" || file === undefined || extra.length > 0) throw new UsageError(`Use ${SCORE_USAGE}`);
   const bytes = await io.readFileIfExists(file);
   if (!bytes) throw new BadInput(`There is no file ${file}.`);
   const against = p.named.get("against");

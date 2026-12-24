@@ -7,6 +7,7 @@ import { drawnPartItemId, sizeHashes, type LibraryPartTypeEntry } from '@permitz
 
 type ListedPart = Omit<LibraryPartTypeEntry, 'definition'> & { readonly definition: StoredPartTypeDefinition }
 const sizesSchema = z.record(z.string(), z.string())
+const catalogSchema = z.looseObject({ id: z.string() })
 
 function readColumn<T>(text: unknown, schema: z.ZodType<T>, label: string): T {
   if (typeof text !== 'string') throw new Error(`Cannot read ${label}.`)
@@ -60,7 +61,9 @@ export class LocalFirmParts {
         );
       `)
       db.prepare('INSERT OR IGNORE INTO firm_parts_catalog VALUES (1, ?)').run(randomUUID())
-      this.id = String(db.prepare('SELECT id FROM firm_parts_catalog WHERE singleton = 1').get()!.id)
+      const catalog = catalogSchema.safeParse(db.prepare('SELECT id FROM firm_parts_catalog WHERE singleton = 1').get())
+      if (!catalog.success) throw new Error(`Cannot read the firm parts catalog id in ${file}.`)
+      this.id = catalog.data.id
     } catch (err) {
       db.close()
       throw err

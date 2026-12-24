@@ -1,4 +1,5 @@
 import { asRevision, readModelSettings, type ModelState } from "@permitzip/bim-kernel";
+import { z } from "zod";
 
 /**
  * A model file: one model as JSON, the head a model server holds (what
@@ -15,6 +16,15 @@ export class ModelFileError extends Error {
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+// The envelope only: each record stays as the file has it.
+const modelEnvelope = z.looseObject({
+  modelId: z.string().min(1),
+  revision: z.custom<number>((v) => typeof v === "number" && Number.isInteger(v) && v >= 0),
+  elements: z.custom<ModelState["elements"]>(isRecord),
+  connections: z.custom<ModelState["connections"]>(Array.isArray),
+  settings: z.custom<Record<string, unknown>>(isRecord),
+});
+
 /** Reads a model from a file's text; throws a ModelFileError that says what is wrong and what to do. */
 export function parseModelFile(text: string, path: string): ModelState {
   let raw: unknown;
@@ -27,21 +37,16 @@ export function parseModelFile(text: string, path: string): ModelState {
   if (isRecord(raw.main) && isRecord(raw.main.head)) {
     throw new ModelFileError(`${path} is a saved model server (with its history and branches), not one model. Save the head as its own file first.`);
   }
-  const missing = [
-    typeof raw.modelId === "string" && raw.modelId.length > 0 ? null : "modelId",
-    typeof raw.revision === "number" && Number.isInteger(raw.revision) && raw.revision >= 0 ? null : "revision",
-    isRecord(raw.elements) ? null : "elements",
-    Array.isArray(raw.connections) ? null : "connections",
-    isRecord(raw.settings) ? null : "settings",
-  ].filter((k): k is string => k !== null);
-  if (missing.length > 0) throw new ModelFileError(`${path} isn't a model: it has no ${missing.join(", ")}. Make one with \`mutiny new ${path}\`.`);
+  const read = modelEnvelope.safeParse(raw);
+  if (!read.success) throw new ModelFileError(`${path} isn't a model: it has no ${read.error.issues.map((issue) => issue.path[0]).join(", ")}. Make one with \`mutiny new ${path}\`.`);
   let settings: ModelState["settings"];
   try {
-    settings = readModelSettings(raw.settings);
+    settings = readModelSettings(read.data.settings);
   } catch (err) {
     throw new ModelFileError(`${path}: ${err instanceof Error ? err.message : String(err)}.`);
   }
-  return { ...(raw as unknown as ModelState), revision: asRevision(raw.revision as number), settings };
+  // The file's own fields come first, so writing the model back keeps their order.
+  return { ...raw, ...read.data, revision: asRevision(read.data.revision), settings };
 }
 
 /** A model as its file holds it: indented JSON and a final newline, as `npm run example` writes it. */

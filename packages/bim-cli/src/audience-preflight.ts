@@ -20,6 +20,7 @@ export async function runAudiencePreflight(path: string, out?: string, reviewed?
   catch { throw new Error("The audience request must name an audience, exact files and literal phrase rules."); }
   const base = dirname(resolve(path));
   const files: drawings.AudienceIssueFile[] = [];
+  const staged: { readonly name: string; readonly bytes: Uint8Array }[] = [];
   let total = 0;
   for (const { file, ...pin } of request.files) {
     let bytes: Uint8Array | null = null;
@@ -29,6 +30,7 @@ export async function runAudiencePreflight(path: string, out?: string, reviewed?
       if (entry.isFile() && entry.size <= drawings.MAX_AUDIENCE_FILE_BYTES && total + entry.size <= 60 * 1024 * 1024) {
         bytes = await readFile(source);
         total += bytes.byteLength;
+        staged.push({ name: `${pin.id}.${pin.kind}`, bytes });
       }
     } catch { /* Missing evidence becomes a blocking finding at the artifact id. */ }
     files.push({ ...pin, bytes });
@@ -38,7 +40,7 @@ export async function runAudiencePreflight(path: string, out?: string, reviewed?
   if (reviewed !== preflight.digest) throw new Error("The staged input or audience no longer matches the reviewed receipt.");
   // No destination is created until every actual byte passes the recheck.
   await mkdir(out, { mode: 0o700 });
-  for (const file of files) await writeFile(join(out, `${file.id}.${file.kind}`), file.bytes!, { flag: "wx", mode: 0o600 });
+  for (const { name, bytes } of staged) await writeFile(join(out, name), bytes, { flag: "wx", mode: 0o600 });
   await writeFile(join(out, "preflight.json"), canonicalBytes(preflight), { flag: "wx", mode: 0o600 });
   return preflight;
 }

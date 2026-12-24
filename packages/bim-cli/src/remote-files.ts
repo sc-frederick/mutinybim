@@ -55,23 +55,30 @@ export async function remoteFiles(origin: string, target: string, token: string,
       return 0;
     }
     const item = await files.metadata(value);
-    const download = action === "get";
-    if (download && (!get("out") || !io.writeNewFile)) return failure("usage", "Give --out <new file>.");
-    if (!download && (item.category !== "drawing" || item.sizeBytes > 150 * 1024 ** 2))
-      return failure("usage", "Select a drawing up to 150 MiB.");
-    const response = await files.download(value);
-    if (Number(response.headers.get("content-length")) !== item.sizeBytes) {
-      await response.body?.cancel();
-      return failure("response", "Invalid file length.");
-    }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.length !== item.sizeBytes) return failure("response", "Incomplete file.");
-    const sourceFileDigest = payloadDigest(bytes);
-    if (download) {
-      if (!await io.writeNewFile!(get("out")!, bytes)) return failure("usage", "Choose a new output path.");
+    const download = async () => {
+      const response = await files.download(value);
+      if (Number(response.headers.get("content-length")) !== item.sizeBytes) {
+        await response.body?.cancel();
+        return failure("response", "Invalid file length.");
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      return bytes.length === item.sizeBytes ? bytes : failure("response", "Incomplete file.");
+    };
+    if (action === "get") {
+      const out = get("out");
+      if (!out || !io.writeNewFile) return failure("usage", "Give --out <new file>.");
+      const bytes = await download();
+      if ("message" in bytes) return bytes;
+      const sourceFileDigest = payloadDigest(bytes);
+      if (!await io.writeNewFile(out, bytes)) return failure("usage", "Choose a new output path.");
       print({ ...item, sourceFileDigest });
       return 0;
     }
+    if (item.category !== "drawing" || item.sizeBytes > 150 * 1024 ** 2)
+      return failure("usage", "Select a drawing up to 150 MiB.");
+    const bytes = await download();
+    if ("message" in bytes) return bytes;
+    const sourceFileDigest = payloadDigest(bytes);
     const reload = action === "reload";
     if (reload ? !get("underlay") || !get("expected") : !get("level"))
       return failure("usage", reload ? "Give --underlay and --expected <current digest>." : "Give --level <level name or id>.");

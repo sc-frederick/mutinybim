@@ -12,19 +12,20 @@ const encode = (value: unknown) => new TextEncoder().encode(`${JSON.stringify(va
 function parseArgs(args: readonly string[]) {
   const positional: string[] = [];
   const flags = new Map<string, string>();
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!;
+  const words = args.values();
+  for (const arg of words) {
     if (!arg.startsWith("--")) { positional.push(arg); continue; }
     if (flags.has(arg)) throw new Error(`Name ${arg} only once.`);
     if (arg === "--json") { flags.set(arg, "true"); continue; }
     if (!["--layout", "--out", "--evidence"].includes(arg)) throw new Error(`Unknown Gantt option ${arg}.`);
-    const next = args[++i];
+    const next = words.next().value;
     if (!next || next.startsWith("--")) throw new Error(`${arg} needs a file name.`);
     flags.set(arg, next);
   }
   const layout = flags.get("--layout");
-  if (positional.length !== 1 || !layout || !/\.xlsx$/i.test(positional[0]!)) throw new Error(`Usage: mutiny ${STYLED_GANTT_USAGE}`);
-  return { workbook: positional[0]!, layout, report: flags.get("--out"), evidence: flags.get("--evidence"), json: flags.has("--json") };
+  const [workbook, ...extra] = positional;
+  if (workbook === undefined || extra.length > 0 || !layout || !/\.xlsx$/i.test(workbook)) throw new Error(`Usage: mutiny ${STYLED_GANTT_USAGE}`);
+  return { workbook, layout, report: flags.get("--out"), evidence: flags.get("--evidence"), json: flags.has("--json") };
 }
 
 /** Host-only archive read. The report can be reviewed again from the plain cell evidence without opening any file in a script. */

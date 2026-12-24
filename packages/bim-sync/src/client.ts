@@ -641,10 +641,11 @@ export class SyncClient implements SyncAdapter {
           msg.branch !== undefined &&
           priorWelcomedBase.modelId === msg.branch.modelId &&
           priorWelcomedBase.baseRevision !== msg.branch.baseRevision;
-        if (msg.actor) {
-          this.actor = msg.actor;
-          this.pending = this.pending.map((req) => ({ ...req, actor: msg.actor! }));
-          for (const [k, req] of this.submitted) this.submitted.set(k, { ...req, actor: msg.actor });
+        const { actor } = msg;
+        if (actor) {
+          this.actor = actor;
+          this.pending = this.pending.map((req) => ({ ...req, actor }));
+          for (const [k, req] of this.submitted) this.submitted.set(k, { ...req, actor });
         }
         this.events.onWriteAccess?.(msg.canWrite, msg.canManage);
         const heldRevision = this.confirmed?.revision;
@@ -691,7 +692,7 @@ export class SyncClient implements SyncAdapter {
       case "model_access":
         this.events.onWriteAccess?.(msg.canWrite, msg.canManage);
         if (this.markReceiptOnly(msg.canWrite)) {
-          for (const key of this.receiptOnly) this.readReceipt(this.submitted.get(key)!);
+          for (const request of this.submitted.values()) if (this.receiptOnly.has(request.idempotencyKey)) this.readReceipt(request);
           this.emitView();
           this.emitSaveState();
         }

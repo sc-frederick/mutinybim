@@ -21,7 +21,8 @@ import {
   type ModelState,
   type RebaseConflict,
 } from "@permitzip/bim-kernel";
-import type { InMemoryBranchHost } from "@permitzip/bim-sync";
+import type { InMemoryBranchHost, ServedModel } from "@permitzip/bim-sync";
+import { z } from "zod";
 
 export type DevProposalStatus = "pending" | "approved" | "returned" | "declined";
 export type DevProposalRebaseStatus = "clean" | "rebased" | "conflict";
@@ -86,6 +87,27 @@ export interface EnqueueProposalInput {
   readonly publicNote?: string;
 }
 
+const words = z.union([z.string(), z.number()]);
+/** A posted proposal. Its commands are checked when they run on the model, where each pack's own are known. */
+export const proposalBodySchema = z.looseObject({
+  id: z.string().nullish(),
+  title: words,
+  summary: words.nullish(),
+  agent: words,
+  modelId: words.nullish(),
+  commands: z.array(z.custom<Command>((step) => z.looseObject({ type: z.string() }).safeParse(step).success)).min(1),
+  publicNote: words.nullish(),
+});
+
+/** A posted decision. Only the version is required; each action reads the other fields it takes. */
+export const decisionBodySchema = z.looseObject({
+  reviewVersion: z.string().min(1),
+  actor: z.unknown().optional(),
+  note: z.unknown().optional(),
+  elementId: z.unknown().optional(),
+  overrideDeterminationIds: z.unknown().optional(),
+});
+
 const FT = 304.8;
 /** Front of CRAH-1B's top coil section: the unit stands at y = 69 ft and the section is 940 mm deep. */
 const CRAH_1B_FACE_Y = Math.round(69 * FT) - 480;
@@ -146,20 +168,19 @@ export class DevProposalQueue {
     const out: DevProposalView[] = [];
     for (const rec of this.items) {
       if (modelId && rec.modelId !== modelId) continue;
-      const view = await this.describe(rec);
-      if (view) out.push(view);
+      const served = await this.host.open(rec.modelId);
+      if (served) out.push(await this.describe(rec, served));
     }
     return out;
   }
 
   async describeById(id: string): Promise<DevProposalView | null> {
     const rec = this.items.find((p) => p.id === id);
-    return rec ? this.describe(rec) : null;
+    const served = rec && await this.host.open(rec.modelId);
+    return served ? this.describe(rec, served) : null;
   }
 
-  private async describe(rec: DevProposalRecord): Promise<DevProposalView | null> {
-    const served = await this.host.open(rec.modelId);
-    if (!served) return null;
+  private async describe(rec: DevProposalRecord, served: ServedModel): Promise<DevProposalView> {
     const head = await served.sequencer.head();
     const currentRevision = Number(head.revision);
     const emptyDiff: ModelDiffSummary = { added: [], modified: [], removed: [], counts: { added: 0, modified: 0, removed: 0, total: 0 }, changedIds: [] };
@@ -273,8 +294,7 @@ export class DevProposalQueue {
     rec.baseSnapshot = head;
     rec.commands = rebased.rebasedCommands;
     rec.reviewVersion = randomUUID();
-    const view = await this.describe(rec);
-    return { ok: true, proposal: view! };
+    return { ok: true, proposal: await this.describe(rec, served) };
   }
 
   async approve(id: string, actorName = "Reviewer"): Promise<{ readonly ok: true; readonly revision: number; readonly proposal: DevProposalView } | { readonly ok: false; readonly message: string }> {
@@ -290,8 +310,9 @@ export class DevProposalQueue {
       return { ok: false, message: `Rebase conflict at Rev ${head.revision}: ${rebased.conflicts[0]?.message ?? "Could not apply proposal."}` };
     }
     const cmds = rebased.rebasedCommands;
-    const command: Command = cmds.length === 1
-      ? cmds[0]!
+    const [only, ...others] = cmds;
+    const command: Command = only && others.length === 0
+      ? only
       : ({ type: "batch_edits", commands: [...cmds] } as Command);
     const outcome = await withUpgradePolicy(() => true, () => served.sequencer.submit({
       idempotencyKey: `dev-proposal-${rec.reviewVersion}-${head.revision}`,
@@ -308,8 +329,7 @@ export class DevProposalQueue {
     rec.commands = cmds;
     rec.status = "approved";
     rec.landedRevision = Number(outcome.revision);
-    const view = await this.describe(rec);
-    return { ok: true, revision: Number(outcome.revision), proposal: view! };
+    return { ok: true, revision: Number(outcome.revision), proposal: await this.describe(rec, served) };
   }
 
   async returnForChanges(id: string, note: string, elementId?: string): Promise<{ readonly ok: true; readonly proposal: DevProposalView } | { readonly ok: false; readonly message: string }> {
@@ -318,10 +338,11 @@ export class DevProposalQueue {
     if (rec.status !== "pending") return { ok: false, message: `Proposal "${id}" is already ${rec.status}.` };
     const cleanNote = note.trim();
     if (!cleanNote) return { ok: false, message: "Enter a review note describing what the agent should change." };
+    const served = await this.host.open(rec.modelId);
+    if (!served) return { ok: false, message: `Model "${rec.modelId}" is no longer available.` };
     rec.status = "returned";
     rec.feedback = { note: cleanNote.slice(0, 500), ...(elementId?.trim() ? { elementId: elementId.trim() } : {}), at: this.now() };
-    const view = await this.describe(rec);
-    return { ok: true, proposal: view! };
+    return { ok: true, proposal: await this.describe(rec, served) };
   }
 
   async headOf(modelId: string): Promise<ModelState | null> {
@@ -333,9 +354,10 @@ export class DevProposalQueue {
     const rec = this.items.find((p) => p.id === id);
     if (!rec) return { ok: false, message: `Proposal "${id}" was not found.` };
     if (rec.status !== "pending") return { ok: false, message: `Proposal "${id}" is already ${rec.status}.` };
+    const served = await this.host.open(rec.modelId);
+    if (!served) return { ok: false, message: `Model "${rec.modelId}" is no longer available.` };
     rec.status = "declined";
-    const view = await this.describe(rec);
-    return { ok: true, proposal: view! };
+    return { ok: true, proposal: await this.describe(rec, served) };
   }
 }
 

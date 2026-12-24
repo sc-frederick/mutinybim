@@ -83,10 +83,11 @@ export async function reopenSavedDesignOptionBatch(
   const receipt = decodeSavedDesignOptionBatch(serialized);
   if (!receipt) return stop("This is not an intact supported native option batch receipt.");
   const review = await readSavedDesignOptions(base, readers, receipt);
+  const savedBy = new Map(receipt.options.map((option) => [option.branchId, option.saved.savedBy]));
   if (review.state !== "review" || !hasOutlines(review.outlineEvidence) ||
     review.briefDigest !== receipt.briefDigest || review.base.savedBy !== receipt.frozenBase.savedBy ||
-    review.options.some((option, i) => option.state !== "reviewed" || !hasOutlines(option.outlineEvidence) ||
-      option.saved.savedBy !== receipt.options[i]!.saved.savedBy)) {
+    review.options.some((option) => option.state !== "reviewed" || !hasOutlines(option.outlineEvidence) ||
+      option.saved.savedBy !== savedBy.get(option.branchId))) {
     return stop("The exact authorized base, brief or option histories could not be revalidated.");
   }
   return { state: "reopened", receipt, review };
