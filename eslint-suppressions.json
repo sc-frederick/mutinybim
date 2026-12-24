@@ -171,12 +171,12 @@
   },
   "packages/bim-pack-electrical/src/photometrics/ies-parser.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 7
+      "count": 5
     }
   },
   "packages/bim-pack-electrical/src/photometrics/radiosity.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 11
+      "count": 2
     }
   },
   "packages/bim-viewer-3d/src/crop-caps.ts": {
