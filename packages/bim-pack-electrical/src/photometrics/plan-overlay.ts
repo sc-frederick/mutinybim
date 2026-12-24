@@ -118,24 +118,23 @@ export function extractIsoContours(zone: GridZoneInput, level: number): ContourS
 
   // Marching squares lookup table: edges 0=bottom(p0-p1), 1=right(p1-p2), 2=top(p2-p3), 3=left(p3-p0)
   // Corners: p0=(c,r) bit 1, p1=(c+1,r) bit 2, p2=(c+1,r+1) bit 4, p3=(c,r+1) bit 8
-  const TABLE: readonly (readonly (readonly [number, number])[])[] = [
-    [],
-    [[3, 0]],
-    [[0, 1]],
-    [[3, 1]],
-    [[1, 2]],
-    [[3, 0], [1, 2]],
-    [[0, 2]],
-    [[3, 2]],
-    [[2, 3]],
-    [[0, 2]],
-    [[0, 1], [2, 3]],
-    [[1, 2]],
-    [[3, 1]],
-    [[0, 1]],
-    [[3, 0]],
-    [],
-  ];
+  // A cell with every corner on one side (0 or 15) has no entry: no line crosses it.
+  const TABLE: Readonly<Record<number, readonly (readonly [number, number])[]>> = {
+    1: [[3, 0]],
+    2: [[0, 1]],
+    3: [[3, 1]],
+    4: [[1, 2]],
+    5: [[3, 0], [1, 2]],
+    6: [[0, 2]],
+    7: [[3, 2]],
+    8: [[2, 3]],
+    9: [[0, 2]],
+    10: [[0, 1], [2, 3]],
+    11: [[1, 2]],
+    12: [[3, 1]],
+    13: [[0, 1]],
+    14: [[3, 0]],
+  };
 
   const segments: ContourSegment[] = [];
   for (let r = 0; r < gridRows - 1; r++) {
@@ -151,8 +150,8 @@ export function extractIsoContours(zone: GridZoneInput, level: number): ContourS
       if (p1.fc >= level) idx |= 2;
       if (p2.fc >= level) idx |= 4;
       if (p3.fc >= level) idx |= 8;
-      const pairs = TABLE[idx]!;
-      if (pairs.length === 0) continue;
+      const pairs = TABLE[idx];
+      if (!pairs) continue;
 
       const edgePoint = (edge: number): Vec2 => {
         switch (edge) {
@@ -329,8 +328,7 @@ function drawPhotometricOverlay(ctx: ViewGraphicsContext, rawHints: unknown): vo
   // 1. Iso-contour lines (marching squares)
   if (showContours) {
     const levels = hints.contourLevels ?? (mode === "egress" ? DEFAULT_EGRESS_CONTOURS : mode === "site" ? DEFAULT_SITE_CONTOURS : DEFAULT_NORMAL_CONTOURS);
-    for (let li = 0; li < levels.length; li++) {
-      const level = levels[li]!;
+    for (const [li, level] of Array.from(levels).entries()) {
       const style =
         mode === "egress"
           ? (EGRESS_CONTOUR_STYLES[li % EGRESS_CONTOUR_STYLES.length] ?? { color: "#0369a1" })
@@ -442,8 +440,7 @@ function drawPhotometricOverlay(ctx: ViewGraphicsContext, rawHints: unknown): vo
   // 2b. For exterior site photometrics, draw prominent luminaire pole/bollard symbols + mark tags
   if (siteResult) {
     for (const row of siteResult.luminaires) {
-      for (let i = 0; i < row.elementIds.length; i++) {
-        const elId = row.elementIds[i]!;
+      for (const [i, elId] of row.elementIds.entries()) {
         const mark = row.marks[i] ?? row.typeName;
         const part = ctx.model.elements[elId];
         if (!part || part.kind !== "part") continue;

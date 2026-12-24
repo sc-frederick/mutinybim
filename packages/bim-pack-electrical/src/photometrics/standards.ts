@@ -54,7 +54,7 @@ export const DEFAULT_ROOM_REFLECTANCES: RoomReflectances = {
   floor: 0.2,
 };
 
-export const NORMAL_LIGHTING_TARGETS: Readonly<Record<string, NormalLightingTarget>> = {
+const LIGHTING_TARGETS = {
   office_open: {
     occupancyKey: "office_open",
     label: "Open Office / Studio",
@@ -199,9 +199,15 @@ export const NORMAL_LIGHTING_TARGETS: Readonly<Record<string, NormalLightingTarg
     maxLpdWPerSqFt: 0.8,
     defaultWorkplaneIn: 30,
   },
-};
+} as const satisfies Readonly<Record<string, NormalLightingTarget>>;
 
-const OCCUPANCY_RULES: readonly (readonly [RegExp, string])[] = [
+export const NORMAL_LIGHTING_TARGETS: Readonly<Record<string, NormalLightingTarget>> = LIGHTING_TARGETS;
+
+type LightingTargetKey = keyof typeof LIGHTING_TARGETS;
+
+const isLightingTargetKey = (key: string): key is LightingTargetKey => Object.prototype.hasOwnProperty.call(LIGHTING_TARGETS, key);
+
+const OCCUPANCY_RULES: readonly (readonly [RegExp, LightingTargetKey])[] = [
   [/\b(stair|stairwell|steps)\b/i, "stair"],
   [/\b(corridor|hall|hallway|circulation|passage|egress)\b/i, "corridor"],
   [/\b(lobby|reception|vestibule|entry|foyer)\b/i, "lobby"],
@@ -240,14 +246,12 @@ export function resolveNormalLightingTarget(
   occupancyHint?: string | null,
   spaceName?: string | null,
 ): NormalLightingTarget {
-  if (occupancyHint && Object.prototype.hasOwnProperty.call(NORMAL_LIGHTING_TARGETS, occupancyHint)) {
-    return NORMAL_LIGHTING_TARGETS[occupancyHint]!;
-  }
+  if (occupancyHint && isLightingTargetKey(occupancyHint)) return LIGHTING_TARGETS[occupancyHint];
   const combined = roomWords(occupancyHint, spaceName);
   for (const [pattern, key] of OCCUPANCY_RULES) {
-    if (pattern.test(combined)) return NORMAL_LIGHTING_TARGETS[key]!;
+    if (pattern.test(combined)) return LIGHTING_TARGETS[key];
   }
-  return NORMAL_LIGHTING_TARGETS.default!;
+  return LIGHTING_TARGETS.default;
 }
 
 /** True when a space/room is part of a building's interior means of egress (corridors, lobbies, stairs, exits). */

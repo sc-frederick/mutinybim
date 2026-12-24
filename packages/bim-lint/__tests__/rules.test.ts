@@ -564,6 +564,15 @@ describe("electrical", () => {
     expect(all.get("phantom-utility") ?? []).toEqual([]);
   });
 
+  it("phantom-utility: a one-line that can't be read is reported as not checked", () => {
+    const m = withOneLine(referenceDistribution()).head;
+    const drawing = m.elements["v-one-line"];
+    if (drawing?.kind !== "view") throw new Error("Missing one-line");
+    const diagram = { kind: "one_line" as const, get hints(): never { throw new Error("injected fault"); } };
+    const all = rulesFired({ ...m, elements: { ...m.elements, [drawing.id]: { ...drawing, props: { diagram } } } });
+    expect(all.get("phantom-utility")).toEqual([expect.stringMatching(/^One-line Power not checked for a utility above unfed equipment\. The check failed/)]);
+  });
+
   it("near miss: the fed reference distribution has neither", () => {
     const b = withOneLine(referenceDistribution());
     const all = rulesFired(b.head, []);

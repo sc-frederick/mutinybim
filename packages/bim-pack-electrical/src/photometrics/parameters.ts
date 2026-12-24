@@ -13,7 +13,7 @@ import {
   type PartInstance,
   type PartTypeDefinition,
 } from "@permitzip/bim-kernel";
-import { builtinIesProfile, builtinIesWeb, inferBuiltinIesId } from "./builtin-ies";
+import { BUILTIN_IES_PROFILES, builtinIesProfile, builtinIesWeb, inferBuiltinIesId } from "./builtin-ies";
 import { cachedParseIesFile, looksLikeIesText, tryParseIesFile, type IesPhotometricWeb } from "./ies-parser";
 import { LIGHTING_INVERTER_TYPE, standbyKindOf } from "../connections/standby-role";
 export { isLightingInverterType } from "../connections/standby-role";
@@ -490,7 +490,7 @@ function resolveProfileWeb(
   // 3. Infer representative built-in profile from luminaire family/type name.
   const inferred = inferBuiltinIesId(def.familyName, def.typeName);
   if (!iesField && !profileField) trace?.problem("no_authored_source");
-  if (trace) trace.source("inferred_builtin", builtinIesProfile(inferred)!.iesText);
+  if (trace) trace.source("inferred_builtin", BUILTIN_IES_PROFILES[inferred].iesText);
   return { profileId: inferred, inferred: true, web: builtinIesWeb(inferred), customText: false };
 }
 

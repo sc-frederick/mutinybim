@@ -33,6 +33,12 @@ describe("electrical device and lighting product library", () => {
     }
   });
 
+  it("names a starter with no supply connector", () => {
+    const id = "builtin:duplex-receptacle@1";
+    const unpowered = bases.map(row => row.id === id ? { ...row, definition: { ...row.definition, connectors: [] } } : row);
+    expect(() => deviceProducts(unpowered)).toThrow(`${id} has no supply connector to place`);
+  });
+
   it("distinguishes the remote-pack occupancy sensor from the line-voltage option", () => {
     const options = products.filter(row => row.definition.typeValues.reference_type === "builtin:occupancy-sensor-ceiling@1");
     expect(options.map(row => row.definition.typeValues.model_number).sort()).toEqual(["ODC20-MDW", "OSC20-M0W"]);

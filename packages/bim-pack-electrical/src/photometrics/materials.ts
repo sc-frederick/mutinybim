@@ -15,6 +15,7 @@ import {
   type PartTypeElement,
   type Vec2,
 } from "@permitzip/bim-kernel";
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
 import type { RoomReflectances } from "./standards";
 import { DEFAULT_ROOM_REFLECTANCES } from "./standards";
 
@@ -85,8 +86,7 @@ export function deriveSpaceReflectances(
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  for (let i = 0; i < outline.length; i++) {
-    const p = outline[i]!;
+  for (const p of outline) {
     if (p.x < minX) minX = p.x;
     if (p.x > maxX) maxX = p.x;
     if (p.y < minY) minY = p.y;
@@ -98,8 +98,7 @@ export function deriveSpaceReflectances(
   // 1. Floor reflectance from slab covering centroid at this level elevation
   let rhoFloor = fallback.floor;
   let floorMaterial: string | undefined;
-  for (let i = 0; i < surfaces.slabs.length; i++) {
-    const slab = surfaces.slabs[i]!;
+  for (const slab of surfaces.slabs) {
     if (!materialStatesSurface(slab.material)) continue;
     if (Math.abs(slab.zTop - levelElevationMm) > 450) continue;
     if (centroid.x < slab.minX || centroid.x > slab.maxX || centroid.y < slab.minY || centroid.y > slab.maxY) continue;
@@ -113,8 +112,7 @@ export function deriveSpaceReflectances(
   // 2. Ceiling reflectance from overlapping ceiling element (or slab above)
   let rhoCeiling = fallback.ceiling;
   let ceilingMaterial: string | undefined;
-  for (let i = 0; i < surfaces.ceilings.length; i++) {
-    const clg = surfaces.ceilings[i]!;
+  for (const clg of surfaces.ceilings) {
     if (!materialStatesSurface(clg.material)) continue;
     const sameLevel = clg.levelId === levelId;
     if (!sameLevel && Math.abs(clg.z - levelElevationMm) > 450) continue;
@@ -127,8 +125,7 @@ export function deriveSpaceReflectances(
   }
   if (!ceilingMaterial) {
     const ceilingZ = levelElevationMm + ceilingHeightMm;
-    for (let i = 0; i < surfaces.slabs.length; i++) {
-      const slab = surfaces.slabs[i]!;
+    for (const slab of surfaces.slabs) {
       if (!materialStatesSurface(slab.material)) continue;
       if (Math.abs(slab.zTop - ceilingZ) > 900) continue;
       if (centroid.x < slab.minX || centroid.x > slab.maxX || centroid.y < slab.minY || centroid.y > slab.maxY) continue;
@@ -146,8 +143,8 @@ export function deriveSpaceReflectances(
   const wallNames = new Set<string>();
   const margin = 450; // mm tolerance from room polygon boundary
   const nearbyWalls = surfaces.queryWallsInBox(minX - margin, maxX + margin, minY - margin, maxY + margin);
-  for (let wi = 0; wi < nearbyWalls.length; wi++) {
-    const wall = nearbyWalls[wi]!;
+  const edges = closedEdges(outline);
+  for (const wall of nearbyWalls) {
     if (wall.zMax < levelElevationMm + 300 || wall.zMin > levelElevationMm + ceilingHeightMm) continue;
 
     let touching = 0;
@@ -156,9 +153,7 @@ export function deriveSpaceReflectances(
       const wx = wall.x0 + (wall.x1 - wall.x0) * t;
       const wy = wall.y0 + (wall.y1 - wall.y0) * t;
       let nearEdge = false;
-      for (let i = 0; i < outline.length; i++) {
-        const a = outline[i]!;
-        const b = outline[(i + 1) % outline.length]!;
+      for (const [a, b] of edges) {
         if (distPointToSegment(wx, wy, a.x, a.y, b.x, b.y) <= margin) {
           nearEdge = true;
           break;
@@ -246,7 +241,7 @@ export interface ExtractedTaskSurface {
   /** Height of the top surface above the finished floor in inches. */
   readonly heightAffIn: number;
   /** World 2D footprint polygon of the horizontal work surface (4 corners, CCW). */
-  readonly outline: readonly Vec2[];
+  readonly outline: readonly [Vec2, Vec2, Vec2, Vec2];
   readonly rotationDeg: number;
   readonly widthMm: number;
   readonly depthMm: number;
@@ -524,7 +519,7 @@ export function extractPartPhotometrics(model: ModelState): PartPhotometricExtra
     if (areaSqFt >= 4 && heightAffIn >= 24 && heightAffIn <= 45) {
       const cls = classifyTaskSurface(fullName, heightAffIn);
       if (cls) {
-        const outline: Vec2[] = [
+        const outline: ExtractedTaskSurface["outline"] = [
           rotatePoint2D(union.minX, union.minY, originX, originY, cosR, sinR),
           rotatePoint2D(union.maxX, union.minY, originX, originY, cosR, sinR),
           rotatePoint2D(union.maxX, union.maxY, originX, originY, cosR, sinR),

@@ -280,6 +280,16 @@ describe("profile selection across direct and script callers", () => {
     expect(read("electrical.loads", { panel: "H1", profile: { id: "y", label: "Y", version: "1", base: "nec-2023", overrides: [] } })).toMatchObject({ refused: expect.stringContaining("needs an NEC edition") });
   });
 
+  it("reads extra fields on an inline change past, and names the first fault of one with several", () => {
+    const change = { id: "z", label: "Z", version: "1", base: "nec-2023", overrides: [{ line: "receptacle", rule: { kind: "full" }, reason: "why", approved: true }], savedBy: "a script" };
+    const refusal = (over: object) => read("electrical.loads", { panel: "H1", nec_edition: "2023", profile: { ...change, ...over } });
+    expect(refusal({})).toMatchObject({ rules: { id: "z" } });
+    expect(refusal({ base: "z" })).toMatchObject({ refused: expect.stringContaining("The demand profiles z → z are each based on the next, in a circle.") });
+    expect(refusal({ inventoryOnly: "yes", overrides: [{ line: "nowhere", reason: "why", by: 4 }] })).toMatchObject({ refused: expect.stringContaining("Invalid demand profile change: inventoryOnly, overrides.0.by.") });
+    expect(refusal({ overrides: [{ line: "receptacle", rule: { kind: "guess" }, reason: "why" }, { line: "nowhere", reason: "why" }] })).toMatchObject({ refused: expect.stringContaining("has no line nowhere") });
+    expect(refusal({ overrides: [{ line: "receptacle", rule: { kind: "guess" }, reason: "why" }] })).toMatchObject({ refused: expect.stringContaining("That override can't be used: lines.") });
+  });
+
   it("passes facts to the optional dwelling method through the read", () => {
     const out = read("electrical.loads", { ...optional, facts: { floor_area: 100 } }) as { demand: { notes: string[] }; rules: { label: string } };
     expect(out.rules.label).toContain("UNVERIFIED");

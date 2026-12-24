@@ -26,6 +26,8 @@ import {
   type ViewElement,
   type ViewGraphicsRow,
 } from "@permitzip/bim-kernel";
+import { consecutivePairs, isNonEmpty, last, type NonEmpty } from "@permitzip/bim-kernel/sequences";
+import { cheapest } from "../cheapest";
 import { roundWireCorners } from "./wire-corners";
 import { categoryLook } from "@permitzip/bim-kernel/categories";
 import { DEFAULT_TYP_LABEL_TEMPLATE, typLabelFrom, typLabelTemplateOf } from "../catalog/drafting-standard";
@@ -170,14 +172,11 @@ const HASH_SLANT = 0.36;
 /** Evaluate position + unit tangent at fractional arc length `frac` (0..1) along a polyline. */
 function samplePolylineAt(pts: readonly Vec2[], frac: number): { readonly at: Vec2; readonly u: Vec2 } | null {
   if (pts.length < 2) return null;
-  let total = 0;
-  for (let i = 0; i + 1 < pts.length; i++) total += dist(pts[i]!, pts[i + 1]!);
+  const total = pathLength(pts);
   if (total < 1e-6) return null;
   const target = total * Math.max(0, Math.min(1, frac));
   let acc = 0;
-  for (let i = 0; i + 1 < pts.length; i++) {
-    const a = pts[i]!;
-    const b = pts[i + 1]!;
+  for (const [i, [a, b]] of consecutivePairs(pts).entries()) {
     const seg = dist(a, b);
     if (seg < 1e-6) continue;
     if (acc + seg >= target || i === pts.length - 2) {
@@ -445,8 +444,7 @@ function lastCrossT(outline: readonly Outline[], from: Vec2, to: Vec2): number |
   const dx = to.x - from.x;
   const dy = to.y - from.y;
   let best = -1;
-  for (let i = 0; i < outline.length; i++) {
-    const o = outline[i]!;
+  for (const o of outline) {
     if (o.kind === "seg") {
       const ex = o.b.x - o.a.x;
       const ey = o.b.y - o.a.y;
@@ -480,74 +478,43 @@ function lastCrossT(outline: readonly Outline[], from: Vec2, to: Vec2): number |
 
 /** Trim both ends of a polyline (curved arc or straight run) against its start and end symbol outlines without intermediate copies. */
 function trimPolylineEnds(pts: readonly Vec2[], startOutline: readonly Outline[], endOutline: readonly Outline[]): Vec2[] {
-  const n = pts.length;
-  if (n < 2) return [...pts];
-  // Start trim: last crossing going forward from pts[0] toward pts[n - 1].
+  if (pts.length < 2) return [...pts];
+  const segments = consecutivePairs(pts);
+  // Start trim: last crossing going forward from the first point toward the last.
   let startIdx = 0;
-  let startPt: Vec2 | null = null;
+  let startCut: { readonly at: Vec2; readonly next: Vec2 } | null = null;
   if (startOutline.length > 0) {
-    let bestSeg = -1;
-    let bestT = 0;
-    for (let i = 0; i + 1 < n; i++) {
-      const t = lastCrossT(startOutline, pts[i]!, pts[i + 1]!);
-      if (t !== null) {
-        bestSeg = i;
-        bestT = t;
-      }
-    }
-    if (bestSeg >= 0) {
-      const exit = lerp(pts[bestSeg]!, pts[bestSeg + 1]!, bestT);
-      if (dist(exit, pts[bestSeg + 1]!) < 0.5) {
-        startIdx = bestSeg + 1;
-      } else {
-        startIdx = bestSeg + 1;
-        startPt = exit;
-      }
+    for (const [i, [from, to]] of segments.entries()) {
+      const t = lastCrossT(startOutline, from, to);
+      if (t === null) continue;
+      const exit = lerp(from, to, t);
+      startIdx = i + 1;
+      startCut = dist(exit, to) < 0.5 ? null : { at: exit, next: to };
     }
   }
-  // End trim: last crossing going backward over ONLY the start-trimmed path (including startPt).
-  let endIdx = n - 1;
+  // End trim: last crossing going backward over ONLY the start-trimmed path (including the start cut).
+  let endIdx = pts.length - 1;
   let endPt: Vec2 | null = null;
   if (endOutline.length > 0) {
-    let bestSeg = -1;
-    let bestT = 0;
-    let bestFrom: Vec2 | null = null;
-    let bestTo: Vec2 | null = null;
-    for (let i = n - 1; i > startIdx; i--) {
-      const t = lastCrossT(endOutline, pts[i]!, pts[i - 1]!);
+    if (startCut) {
+      const t = lastCrossT(endOutline, startCut.next, startCut.at);
       if (t !== null) {
-        bestSeg = i;
-        bestT = t;
-        bestFrom = pts[i]!;
-        bestTo = pts[i - 1]!;
+        const exit = lerp(startCut.next, startCut.at, t);
+        return dist(startCut.at, exit) >= 0.5 ? [startCut.at, exit] : [...pts];
       }
     }
-    if (startPt && startIdx < n) {
-      const t = lastCrossT(endOutline, pts[startIdx]!, startPt);
-      if (t !== null) {
-        bestSeg = startIdx;
-        bestT = t;
-        bestFrom = pts[startIdx]!;
-        bestTo = startPt;
-      }
-    }
-    if (bestSeg >= 0 && bestFrom && bestTo) {
-      const exit = lerp(bestFrom, bestTo, bestT);
-      if (bestSeg === startIdx && startPt) {
-        // Crossing happened on the final [startPt, pts[startIdx]] segment.
-        return dist(startPt, exit) >= 0.5 ? [startPt, exit] : [...pts];
-      }
-      if (dist(exit, bestTo) < 0.5) {
-        endIdx = bestSeg - 1;
-      } else {
-        endIdx = bestSeg - 1;
-        endPt = exit;
-      }
+    for (const [i, [to, from]] of segments.entries()) {
+      if (i < startIdx) continue;
+      const t = lastCrossT(endOutline, from, to);
+      if (t === null) continue;
+      const exit = lerp(from, to, t);
+      endIdx = i;
+      endPt = dist(exit, to) < 0.5 ? null : exit;
+      break;
     }
   }
-  const out: Vec2[] = [];
-  if (startPt) out.push(startPt);
-  for (let i = startIdx; i <= endIdx; i++) out.push(pts[i]!);
+  const out = pts.slice(startIdx, endIdx + 1);
+  if (startCut) out.unshift(startCut.at);
   if (endPt) out.push(endPt);
   return out.length >= 2 ? out : [...pts];
 }
@@ -683,11 +650,11 @@ export function previewWireCurve(
   style: CircuitGraphicStyle = "arcs",
   chamferRadiusMm?: number,
 ): Vec2[] {
-  if (waypoints.length === 0) return [start, end];
+  const [bend] = waypoints;
+  if (!bend) return [start, end];
   if (style === "orthogonal" || style === "chamfered") {
     const corners: Vec2[] = [];
     if (waypoints.length === 1) {
-      const bend = waypoints[0]!;
       // Choose the axis aligned with how the drag displaced the midpoint (vertical bar at bend.x vs horizontal bar at bend.y).
       const dxSpan = Math.abs(end.x - start.x);
       const dySpan = Math.abs(end.y - start.y);
@@ -712,22 +679,21 @@ export function previewWireCurve(
     if (style !== "chamfered") return raw;
     return chamferRadiusMm === undefined ? chamferOrthogonalPath(raw, 3.2, 0.5) : roundWireCorners(raw, chamferRadiusMm);
   }
-  if (waypoints.length === 1) return arcThrough(start, waypoints[0]!, end);
+  if (waypoints.length === 1) return arcThrough(start, bend, end);
   return splineThrough([start, ...waypoints, end]);
 }
 
 /** Centripetal Catmull-Rom smooth spline passing through every control point in `pts`. */
 function splineThrough(pts: readonly Vec2[], segPieces = 10): Vec2[] {
-  if (pts.length <= 2) return [...pts];
-  if (pts.length === 3) return arcThrough(pts[0]!, pts[1]!, pts[2]!);
-  const out: Vec2[] = [pts[0]!];
+  const [a, b, c] = pts;
+  if (!a || !b || !c) return [...pts];
+  if (pts.length === 3) return arcThrough(a, b, c);
+  const out: Vec2[] = [a];
   const n = pts.length;
   const knot = (a: Vec2, b: Vec2) => Math.max(1e-3, Math.sqrt(dist(a, b)));
-  for (let i = 0; i < n - 1; i++) {
-    const p0 = pts[Math.max(0, i - 1)]!;
-    const p1 = pts[i]!;
-    const p2 = pts[i + 1]!;
-    const p3 = pts[Math.min(n - 1, i + 2)]!;
+  for (const [i, [p1, p2]] of consecutivePairs(pts).entries()) {
+    const p0 = pts[i - 1] ?? p1;
+    const p3 = pts[i + 2] ?? p2;
     const t0 = 0;
     const t1 = t0 + knot(p0, p1);
     const t2 = t1 + knot(p1, p2);
@@ -888,8 +854,7 @@ export class DrawnRuns {
   }
 
   add(path: readonly Vec2[]): void {
-    for (let i = 0; i + 1 < path.length; i++) {
-      const s = [path[i]!, path[i + 1]!] as const;
+    for (const s of consecutivePairs(path)) {
       for (const k of this.keys(s[0], s[1], 0)) pushTo(this.cells, k, s);
     }
   }
@@ -897,9 +862,7 @@ export class DrawnRuns {
   /** Length of `path` (model mm) lying along a drawn run, within the tolerance. */
   overlap(path: readonly Vec2[]): number {
     let total = 0;
-    for (let i = 0; i + 1 < path.length; i++) {
-      const a = path[i]!;
-      const b = path[i + 1]!;
+    for (const [a, b] of consecutivePairs(path)) {
       const seen = new Set<readonly [Vec2, Vec2]>();
       for (const k of this.keys(a, b, this.tolerance)) {
         for (const s of this.cells.get(k) ?? []) {
@@ -928,17 +891,20 @@ export function collinearOverlap(p: Vec2, q: Vec2, r: Vec2, s: Vec2, tolerance: 
   return hi - lo > tolerance ? hi - lo : 0;
 }
 
-const pathLength = (path: readonly Vec2[]) => path.reduce((s, p, i) => (i === 0 ? 0 : s + dist(path[i - 1]!, p)), 0);
+const pathLength = (path: readonly Vec2[]) => consecutivePairs(path).reduce((sum, [a, b]) => sum + dist(a, b), 0);
 
 /** Round 90° corners of an orthogonal polyline with smooth circular arc fillets. */
 function chamferOrthogonalPath(pts: readonly Vec2[], radiusMm: number, minRadiusMm = 20): Vec2[] {
   if (pts.length < 3 || radiusMm < minRadiusMm) return [...pts];
   const ARC_STEPS = 6;
-  const out: Vec2[] = [pts[0]!];
-  for (let i = 1; i < pts.length - 1; i++) {
-    const prev = pts[i - 1]!;
-    const curr = pts[i]!;
-    const next = pts[i + 1]!;
+  const out: Vec2[] = [];
+  for (const [i, curr] of pts.entries()) {
+    const prev = pts[i - 1];
+    const next = pts[i + 1];
+    if (!prev || !next) {
+      out.push(curr);
+      continue;
+    }
     const d1 = dist(prev, curr);
     const d2 = dist(curr, next);
     if (d1 < 0.2 || d2 < 0.2) {
@@ -974,7 +940,6 @@ function chamferOrthogonalPath(pts: readonly Vec2[], radiusMm: number, minRadius
       });
     }
   }
-  out.push(pts[pts.length - 1]!);
   return out;
 }
 
@@ -984,8 +949,8 @@ function squareJoin(a: Node, b: Node, waypoints: readonly Vec2[] | undefined, dr
     if (!chamfer) return pts;
     return radiusMm === undefined ? chamferOrthogonalPath(pts, Math.max(220, step * 1.35)) : roundWireCorners(pts, radiusMm);
   };
-  if (waypoints && waypoints.length === 1) {
-    const bend = waypoints[0]!;
+  const bend = waypoints?.[0];
+  if (bend && waypoints?.length === 1) {
     const dxSpan = Math.abs(b.point.x - a.point.x);
     const dySpan = Math.abs(b.point.y - a.point.y);
     const midY = (a.point.y + b.point.y) / 2;
@@ -1038,8 +1003,11 @@ function joinPath(style: CircuitGraphicStyle, a: Node, b: Node, waypoints: reado
   if (style === "orthogonal" || style === "chamfered") {
     return squareJoin(a, b, waypoints, drawn, step, style === "chamfered", chamferRadiusMm === undefined ? undefined : chamferRadiusMm * scale);
   }
-  if (waypoints && waypoints.length === 1) return trimPolylineEnds(arcThrough(a.point, waypoints[0]!, b.point), a.outline, b.outline);
-  if (waypoints && waypoints.length > 1) return trimPolylineEnds(splineThrough([a.point, ...waypoints, b.point]), a.outline, b.outline);
+  const bend = waypoints?.[0];
+  if (waypoints && bend) {
+    const curve = waypoints.length === 1 ? arcThrough(a.point, bend, b.point) : splineThrough([a.point, ...waypoints, b.point]);
+    return trimPolylineEnds(curve, a.outline, b.outline);
+  }
   const pa = exitPoint(a.outline, a.point, b.point);
   const pb = exitPoint(b.outline, b.point, a.point);
   const chord = dist(a.point, b.point);
@@ -1081,16 +1049,14 @@ function joinPath(style: CircuitGraphicStyle, a: Node, b: Node, waypoints: reado
   return stacked(false) || stacked(true) ? arc(sag + Math.min(step, sag)) : path;
 }
 
-/** Members joined nearest-neighbour from `start` (ties: the order they were added). Display only. */
-function chain(start: Node, rest: readonly Node[]): Node[] {
-  const out = [start];
-  const left = [...rest];
-  let at = start;
-  while (left.length > 0) {
-    let bi = 0;
-    for (let i = 1; i < left.length; i++) if (dist(at.point, left[i]!.point) < dist(at.point, left[bi]!.point)) bi = i;
-    at = left.splice(bi, 1)[0]!;
-    out.push(at);
+/** Members joined nearest-neighbour from the first (ties: the order they were added). Display only. */
+function chain([start, ...rest]: NonEmpty<Node>): NonEmpty<Node> {
+  const out: [Node, ...Node[]] = [start];
+  const left = new Set(rest);
+  const nearest = (at: Node) => cheapest(left, (n) => dist(at.point, n.point));
+  for (let next = nearest(start); next; next = nearest(next)) {
+    left.delete(next);
+    out.push(next);
   }
   return out;
 }
@@ -1103,35 +1069,23 @@ function chain(start: Node, rest: readonly Node[]): Node[] {
 function joinPairs(style: CircuitGraphicStyle, start: Node, rest: readonly Node[], otherRoots: readonly Node[] = [], pinned?: ReadonlySet<string>): Array<readonly [Node, Node]> {
   const metric = style === "orthogonal" ? (p: Vec2, q: Vec2) => Math.abs(p.x - q.x) + Math.abs(p.y - q.y) : dist;
   const cost = (a: Node, b: Node) => pinned?.has(bendKey(a.id, b.id)) ? -1 : metric(a.point, b.point);
-  const left = [...rest];
-  const bestDist = left.map((n) => cost(start, n));
-  const bestParent = left.map(() => start);
+  const left = new Set(rest.map((node) => ({ node, parent: start, cost: cost(start, node) })));
   const consider = (next: Node) => {
-    for (let i = 0; i < left.length; i++) {
-      const d = cost(next, left[i]!);
-      if (d < bestDist[i]!) {
-        bestDist[i] = d;
-        bestParent[i] = next;
+    for (const waiting of left) {
+      const d = cost(next, waiting.node);
+      if (d < waiting.cost) {
+        waiting.cost = d;
+        waiting.parent = next;
       }
     }
   };
   otherRoots.forEach(consider);
   const out: Array<readonly [Node, Node]> = [];
-  while (left.length > 0) {
-    let bi = 0;
-    let bd = bestDist[0]!;
-    for (let i = 1; i < left.length; i++) {
-      const d = bestDist[i]!;
-      if (d < bd) {
-        bd = d;
-        bi = i;
-      }
-    }
-    const next = left.splice(bi, 1)[0]!;
-    const parent = bestParent.splice(bi, 1)[0]!;
-    bestDist.splice(bi, 1);
-    out.push([parent, next]);
-    consider(next);
+  const nearest = () => cheapest(left, (waiting) => waiting.cost);
+  for (let next = nearest(); next; next = nearest()) {
+    left.delete(next);
+    out.push([next.parent, next.node]);
+    consider(next.node);
   }
   return out;
 }
@@ -1147,8 +1101,7 @@ function wireAnchorPoint(model: ModelState, base: Vec2, part: PartInstance, outl
   let allOutside = true;
   let sx = 0;
   let sy = 0;
-  for (let i = 0; i < outline.length; i++) {
-    const o = outline[i]!;
+  for (const o of outline) {
     if (o.kind !== "circle") continue;
     circleCount++;
     const dx = base.x - o.c.x;
@@ -1234,7 +1187,7 @@ function linkGraphic(model: ModelState, link: ServiceLink, shown: ReadonlyMap<st
     }
     nodes.push(nodeOf(model, part, m.connector, scale, detail, symbolScale));
   }
-  if (nodes.length === 0) return null;
+  if (!isNonEmpty(nodes)) return null;
   const rawSource = model.elements[link.source.elementId];
   // When a branch link is fed from a local disconnect switch (e.g. HP-1-1,3,5 -> SD-RTU-1 -> RTU-1),
   // connect equipment -> disconnect with a real branch wire and draw the home-run arrow OUT OF the
@@ -1255,9 +1208,10 @@ function linkGraphic(model: ModelState, link: ServiceLink, shown: ReadonlyMap<st
       nodes.push(discNode);
     }
   }
-  const roots = switched.size ? nodes.filter(n => switched.has(stations.get(n.id) ?? "")) : nodes;
+  const switchStations = nodes.filter(n => switched.has(stations.get(n.id) ?? ""));
+  const roots: NonEmpty<Node> = isNonEmpty(switchStations) ? switchStations : nodes;
   const explicit = hrHint?.memberId ? nodes.find(n => n.id === hrHint.memberId) : undefined;
-  let root = explicit ?? discNode ?? roots[0]!;
+  let root = explicit ?? discNode ?? roots[0];
   if (!explicit && !discNode && sourceAt) {
     for (const n of roots) if (dist(n.part.position, sourceAt) < dist(root.part.position, sourceAt)) root = n;
   }
@@ -1503,15 +1457,17 @@ function switchLegs(model: ModelState, shown: ReadonlyMap<string, PartInstance>,
     switchGroups(model, controllersByLeg.get(leg) ?? [], loadsByLeg.get(leg) ?? [], branch => hiddenOn(branch, leg))
       .map(g => ({ ...g, leg })));
   for (const { leg, ctrls, loads, split } of groups) {
-    if (!ctrls.length || !loads.length) continue;
+    if (!isNonEmpty(ctrls) || !loads.length) continue;
     ctrls.sort((a, b) => (a.id < b.id ? -1 : 1));
     loads.sort((a, b) => (a.id < b.id ? -1 : 1));
-    const key = split || ctrls.length === 1 ? `switch:${ctrls[0]!.id}` : `switch:${leg}`;
+    const key = split || ctrls.length === 1 ? `switch:${ctrls[0].id}` : `switch:${leg}`;
     const byLetter = `switch:${leg}`;
     const hintKey = !split && !settings.hints[key] && settings.hints[byLetter] ? byLetter : key;
     const hint = settings.hints[hintKey];
-    const ctrlNodes = ctrls.map((c) => nodeOf(model, c, "power", scale, detail, symbolScale));
-    const loadNodes = loads.map((f) => nodeOf(model, f, "power", scale, detail, symbolScale));
+    const toNode = (part: PartInstance) => nodeOf(model, part, "power", scale, detail, symbolScale);
+    const [firstCtrl, ...otherCtrls] = ctrls;
+    const ctrlNodes: NonEmpty<Node> = [toNode(firstCtrl), ...otherCtrls.map(toNode)];
+    const loadNodes = loads.map(toNode);
     const paths: Vec2[][] = [];
     const joins: Array<[string, string]> = [];
     const join = (a: Node, b: Node) => {
@@ -1522,14 +1478,14 @@ function switchLegs(model: ModelState, shown: ReadonlyMap<string, PartInstance>,
       joins.push([a.id, b.id]);
     };
     // Start the traveler chain at a physical end. IDs only break spatial ties.
-    const spatial = [...ctrlNodes].sort((a, b) => a.point.x - b.point.x || a.point.y - b.point.y);
-    let orderedCtrls = chain(spatial[0]!, spatial.slice(1));
+    const spatial: [Node, ...Node[]] = [...ctrlNodes];
+    spatial.sort((a, b) => a.point.x - b.point.x || a.point.y - b.point.y);
+    let orderedCtrls = chain(spatial);
     const pinned = hint ? new Set([
       ...Object.keys(hint.bends ?? {}), ...Object.keys(hint.waypoints ?? {}),
       ...Object.keys(hint.flipArc ?? {}), ...Object.keys(hint.chamferRadiiMm ?? {}),
     ]) : undefined;
-    const firstById = ctrlNodes[0];
-    if (ctrlNodes.length > 1 && pinned?.size && firstById) {
+    if (ctrlNodes.length > 1 && pinned?.size) {
       // Older plans began at the first ID. Keep that order if changing it
       // would drop an edited traveler between two controllers.
       const travelerKeys = (nodes: readonly Node[]) => nodes.flatMap((node, i) => {
@@ -1537,11 +1493,11 @@ function switchLegs(model: ModelState, shown: ReadonlyMap<string, PartInstance>,
         return prev ? [bendKey(prev.id, node.id)] : [];
       });
       const automatic = new Set(travelerKeys(orderedCtrls));
-      const legacy = chain(firstById, ctrlNodes.slice(1));
+      const legacy = chain(ctrlNodes);
       if (travelerKeys(legacy).some(pair => pinned.has(pair) && !automatic.has(pair))) orderedCtrls = legacy;
     }
-    for (let i = 0; i + 1 < orderedCtrls.length; i++) join(orderedCtrls[i]!, orderedCtrls[i + 1]!);
-    for (const [a, b] of joinPairs(style, orderedCtrls[0]!, loadNodes, orderedCtrls.slice(1), pinned)) join(a, b);
+    for (const [a, b] of consecutivePairs(orderedCtrls)) join(a, b);
+    for (const [a, b] of joinPairs(style, orderedCtrls[0], loadNodes, orderedCtrls.slice(1), pinned)) join(a, b);
     const lowVolt = ctrls.some(isLowVoltageControl);
     const numbers = settings.switchLegLabels
       ? [...orderedCtrls, ...loadNodes].map((n) => ({
@@ -1641,21 +1597,20 @@ export function deriveCircuitGraphics(model: ModelState, view: ViewElement, show
       for (const c of copies) out.push(once ? withHomeRunLabel(c, "") : c);
     }
     // Combine Multi-Wire Branch Circuits (MWBC, NEC 210.4) sharing a panel + `mwbcGroup` into one multi-arrowhead home run.
-    const mwbcBuckets = new Map<string, number[]>();
+    const mwbcBuckets = new Map<string, { readonly idx: number; readonly g: CircuitGraphic; readonly link: ServiceLink }[]>();
     out.forEach((g, idx) => {
       if (g.kind !== "circuit" || !g.linkId || g.key.includes("@") || !g.homeRun) return;
       const grp = settings.hints[g.linkId]?.mwbcGroup?.trim();
       const link = model.elements[g.linkId];
       if (!grp || link?.kind !== "service_link") return;
-      pushTo(mwbcBuckets, `${link.source.elementId}:${grp}`, idx);
+      pushTo(mwbcBuckets, `${link.source.elementId}:${grp}`, { idx, g, link });
     });
-    for (const indices of mwbcBuckets.values()) {
-      if (indices.length < 2) continue;
-      const linksInGroup = indices.map((idx) => ({ idx, g: out[idx]!, link: model.elements[out[idx]!.linkId!] as ServiceLink }));
+    for (const linksInGroup of mwbcBuckets.values()) {
       linksInGroup.sort((a, b) => (a.link.source.positions[0] ?? 0) - (b.link.source.positions[0] ?? 0));
+      const [leader, ...followers] = linksInGroup;
+      if (!leader || followers.length === 0) continue;
       const slots = linksInGroup.flatMap((x) => x.link.source.positions).sort((a, b) => a - b);
       const totalHots = linksInGroup.reduce((s, x) => s + linkHotConductors(model.elements, x.link), 0);
-      const leader = linksInGroup[0]!;
       const combinedLabel = serviceLinkName(model.elements, {
         ...leader.link,
         source: { ...leader.link.source, positions: slots },
@@ -1666,10 +1621,7 @@ export function deriveCircuitGraphics(model: ModelState, view: ViewElement, show
           ? { ...leader.g.homeRun, label: combinedLabel, arrows: linksInGroup.length, mwbcHots: totalHots }
           : null,
       };
-      for (let i = 1; i < linksInGroup.length; i++) {
-        const sub = linksInGroup[i]!;
-        out[sub.idx] = { ...sub.g, homeRun: null };
-      }
+      for (const sub of followers) out[sub.idx] = { ...sub.g, homeRun: null };
     }
   }
   if (settings.switchLegs) out.push(...switchLegs(model, shown, settings, scale, drawn, out, detail, symbolScale));
@@ -1683,10 +1635,25 @@ export interface PaperGraphic {
   readonly lines: readonly (readonly Vec2[])[];
 }
 
+/** One of a graphic's polylines on paper (paths then the home run). */
+interface PaperLine {
+  readonly points: readonly Vec2[];
+  /** Arc-length intervals left out where a line that wins crosses it. */
+  readonly cuts: Array<readonly [number, number]>;
+}
+
+interface LaidGraphic {
+  readonly source: CircuitGraphic;
+  readonly lines: readonly PaperLine[];
+  /** Both ends of every line, where graphics meet at a device. */
+  readonly ends: readonly Vec2[];
+}
+
 interface Seg {
-  readonly g: number;
-  /** Which of the graphic's polylines (paths then the home run). */
-  readonly path: number;
+  /** Its place in drawing order. */
+  readonly id: number;
+  readonly graphic: LaidGraphic;
+  readonly line: PaperLine;
   readonly a: Vec2;
   readonly b: Vec2;
   /** Arc length along that polyline where the segment starts. */
@@ -1712,15 +1679,11 @@ function cutPolyline(line: readonly Vec2[], cuts: ReadonlyArray<readonly [number
   let cur: Vec2[] = [];
   let s = 0;
   const inCut = (at: number) => sorted.some(([lo, hi]) => at > lo && at < hi);
-  for (let i = 0; i + 1 < line.length; i++) {
-    const a = line[i]!;
-    const b = line[i + 1]!;
+  for (const [a, b] of consecutivePairs(line)) {
     const l = dist(a, b);
     // Break points inside this piece, in order.
     const marks = [0, ...sorted.flatMap(([lo, hi]) => [lo - s, hi - s]).filter((m) => m > 0 && m < l), l].sort((x, y) => x - y);
-    for (let k = 0; k + 1 < marks.length; k++) {
-      const m0 = marks[k]!;
-      const m1 = marks[k + 1]!;
+    for (const [m0, m1] of consecutivePairs(marks)) {
       if (m1 - m0 < 1e-9) continue;
       const mid = s + (m0 + m1) / 2;
       const p0 = lerp(a, b, m0 / l);
@@ -1747,58 +1710,55 @@ function cutPolyline(line: readonly Vec2[], cuts: ReadonlyArray<readonly [number
  * a paper grid so a busy plan doesn't compare every pair.
  */
 export function layoutCircuitGraphics(graphics: readonly CircuitGraphic[], toPaper: (p: Vec2) => Vec2, gapMm = CROSSING_GAP_MM): PaperGraphic[] {
-  const polylines = graphics.map((g) => [...g.paths, ...(g.homeRun ? [g.homeRun.path ?? [g.homeRun.from, g.homeRun.tip]] : [])].map((path) => path.map(toPaper)));
+  const laid = graphics.map((source): LaidGraphic => {
+    const paths = [...source.paths, ...(source.homeRun ? [source.homeRun.path ?? [source.homeRun.from, source.homeRun.tip]] : [])];
+    const lines = paths.map((path): PaperLine => ({ points: path.map(toPaper), cuts: [] }));
+    return { source, lines, ends: lines.flatMap(({ points }) => (isNonEmpty(points) ? [points[0], last(points)] : [])) };
+  });
   const segs: Seg[] = [];
-  polylines.forEach((lines, g) =>
-    lines.forEach((line, path) => {
+  for (const graphic of laid) {
+    for (const line of graphic.lines) {
       let s0 = 0;
-      for (let i = 0; i + 1 < line.length; i++) {
-        const a = line[i]!;
-        const b = line[i + 1]!;
-        segs.push({ g, path, a, b, s0 });
+      for (const [a, b] of consecutivePairs(line.points)) {
+        segs.push({ id: segs.length, graphic, line, a, b, s0 });
         s0 += dist(a, b);
       }
-    }),
-  );
+    }
+  }
   const CELL = 20;
-  const grid = new Map<string, number[]>();
-  segs.forEach((sg, i) => {
+  const grid = new Map<string, Seg[]>();
+  for (const sg of segs) {
     const x0 = Math.floor(Math.min(sg.a.x, sg.b.x) / CELL);
     const x1 = Math.floor(Math.max(sg.a.x, sg.b.x) / CELL);
     const y0 = Math.floor(Math.min(sg.a.y, sg.b.y) / CELL);
     const y1 = Math.floor(Math.max(sg.a.y, sg.b.y) / CELL);
-    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) pushTo(grid, `${x},${y}`, i);
-  });
-  const ends = polylines.map((lines) => lines.flatMap((l) => (l.length > 0 ? [l[0]!, l[l.length - 1]!] : [])));
-  const nearEnd = (g: number, p: Vec2) => (ends[g] ?? []).some((q) => dist(p, q) < 0.5);
-  const cuts = new Map<string, Array<[number, number]>>();
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) pushTo(grid, `${x},${y}`, sg);
+  }
+  const nearEnd = (graphic: LaidGraphic, p: Vec2) => graphic.ends.some((q) => dist(p, q) < 0.5);
   const seen = new Set<string>();
   for (const bucket of grid.values()) {
-    for (let x = 0; x < bucket.length; x++) {
-      for (let y = x + 1; y < bucket.length; y++) {
-        const i = bucket[x]!;
-        const j = bucket[y]!;
-        const p = segs[i]!;
-        const q = segs[j]!;
-        if (p.g === q.g) continue;
-        const pair = i < j ? `${i}:${j}` : `${j}:${i}`;
+    for (const q of bucket) {
+      // Each pair once, `p` the one drawn first.
+      for (const p of bucket) {
+        if (p === q) break;
+        if (p.graphic === q.graphic) continue;
+        const pair = `${p.id}:${q.id}`;
         if (seen.has(pair)) continue;
         seen.add(pair);
         const hit = cross(p, q);
         if (!hit) continue;
         const at = lerp(p.a, p.b, hit.t);
-        if (nearEnd(p.g, at) || nearEnd(q.g, at)) continue;
-        const gp = graphics[p.g]!;
-        const gq = graphics[q.g]!;
+        if (nearEnd(p.graphic, at) || nearEnd(q.graphic, at)) continue;
+        const gp = p.graphic.source;
+        const gq = q.graphic.source;
         const pLoses = gp.priority < gq.priority || (gp.priority === gq.priority && gp.key > gq.key);
         const loser = pLoses ? p : q;
         const s = loser.s0 + dist(loser.a, at);
-        const key = `${loser.g}:${loser.path}`;
-        pushTo(cuts, key, [s - gapMm, s + gapMm]);
+        loser.line.cuts.push([s - gapMm, s + gapMm]);
       }
     }
   }
-  return graphics.map((source, g) => ({ source, lines: (polylines[g] ?? []).flatMap((line, path) => cutPolyline(line, cuts.get(`${g}:${path}`) ?? [])) }));
+  return laid.map(({ source, lines }) => ({ source, lines: lines.flatMap(({ points, cuts }) => cutPolyline(points, cuts)) }));
 }
 
 /** One drawn line between two devices of a circuit or switch leg, on paper: what a drag or right-click edits. */
@@ -1908,7 +1868,7 @@ export function circuitHomeRunsOnPaper(model: ModelState, rawView: ViewElement, 
     const n = { x: -u.y, y: u.x };
     const text = textLook?.uppercase ? hr.label.toUpperCase() : hr.label;
     const w = Math.max(labelSize, text.length * labelSize * 0.62);
-    const defaultPos = homeRunLabel(fromPaper, tipPaper, u, n, w, labelSize)[0]!;
+    const defaultPos = homeRunLabel(fromPaper, tipPaper, u, n, w, labelSize)[0];
     const rawLabelAt = hr.labelAt ? toPaper(hr.labelAt) : defaultPos.at;
     const anchor: TextAnchor = hr.labelAt ? "middle" : defaultPos.anchor;
     const labelBoxPaper = textBox(rawLabelAt, w + 0.8, labelSize + 0.6, anchor);
@@ -1965,9 +1925,7 @@ export function circuitHomeRunNear(
   let best: CircuitHomeRunOnPaper | null = null;
   let bestD = tolerance;
   for (const hr of homeRuns) {
-    for (let i = 0; i + 1 < hr.pathPaper.length; i++) {
-      const a = hr.pathPaper[i]!;
-      const b = hr.pathPaper[i + 1]!;
+    for (const [a, b] of consecutivePairs(hr.pathPaper)) {
       const l2 = (b.x - a.x) ** 2 + (b.y - a.y) ** 2;
       const t = l2 < 1e-12 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / l2));
       const d = dist(p, lerp(a, b, t));
@@ -2045,9 +2003,7 @@ export function circuitJoinNear(joins: readonly CircuitJoinOnPaper[], p: Vec2, t
   let bestD = tolerance;
   for (const j of joins) {
     let minD = Infinity;
-    for (let i = 0; i + 1 < j.points.length; i++) {
-      const a = j.points[i]!;
-      const b = j.points[i + 1]!;
+    for (const [a, b] of consecutivePairs(j.points)) {
       const l2 = (b.x - a.x) ** 2 + (b.y - a.y) ** 2;
       const t = l2 < 1e-12 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / l2));
       const d = dist(p, lerp(a, b, t));
@@ -2084,7 +2040,7 @@ const boxesMeet = (p: Box, q: Box) => p.min.x < q.max.x && q.min.x < p.max.x && 
  * The first one clear of other text wins, so "L1-1" never prints over the
  * panel's own "P1".
  */
-function homeRunLabel(from: Vec2, tip: Vec2, u: Vec2, n: Vec2, w: number, labelSize = LABEL_MM): Array<{ readonly at: Vec2; readonly anchor: TextAnchor }> {
+function homeRunLabel(from: Vec2, tip: Vec2, u: Vec2, n: Vec2, w: number, labelSize = LABEL_MM): NonEmpty<{ readonly at: Vec2; readonly anchor: TextAnchor }> {
   const anchor: TextAnchor = u.x >= -1e-9 ? "start" : "end";
   const mid = lerp(from, tip, 0.5);
   const side = labelSize * 0.9;
@@ -2216,8 +2172,8 @@ function drawCircuitGraphicsInk(
       drawLines && marks !== "off" && source.kind === "circuit" ? circuitConductorMarks(model, source.linkId, marks) : conductorMarks;
     if (drawLines) {
       for (const line of lines) {
-        for (let i = 0; i + 1 < line.length; i++) {
-          const c = clipSegment(line[i]!, line[i + 1]!, min, max);
+        for (const [a, b] of consecutivePairs(line)) {
+          const c = clipSegment(a, b, min, max);
           if (c) ctx.prims.push({ kind: "line", a: c[0], b: c[1], pen, ...(dash ? { dash } : {}) });
         }
       }
@@ -2273,7 +2229,7 @@ function drawCircuitGraphicsInk(
             } else {
               const candidates = homeRunLabel(from, tip, u, n, w, labelSize);
               const label = candidates.find((c) => fits(c.at, w, c.anchor, labelSize) && !taken.some((t) => boxesMeet(t, textBox(c.at, w, labelSize, c.anchor))));
-              const fallback = candidates[0]!;
+              const fallback = candidates[0];
               const place = label ?? (fits(fallback.at, w, fallback.anchor, labelSize) ? fallback : null);
               if (place) {
                 ctx.prims.push({ kind: "text", at: place.at, text, size: labelSize, anchor: place.anchor, mask: true, ...textExtras });

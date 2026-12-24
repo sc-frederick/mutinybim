@@ -3,6 +3,7 @@ import {
   elementsOfKind,
   outlineAreaMm2,
   querySurfaceElevation,
+  storedField,
   type BimElement,
   type ElementId,
   type ModelState,
@@ -11,6 +12,7 @@ import {
   type Vec2,
   type Zone,
 } from "@permitzip/bim-kernel";
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
 import { collectPlacedLuminaires, emitsNormalLight, type PhotometricGridPoint, type PlacedLuminaire } from "./calc";
 import { sampleCandelaDirection } from "./ies-parser";
 import { occlusionIndexOf, type OcclusionIndex } from "./occlusion";
@@ -147,15 +149,13 @@ function roundNum(n: number, digits = 2): number {
 }
 
 function pointInPoly(pt: Vec2, poly: readonly Vec2[]): boolean {
-  if (poly.length < 3) return false;
+  let prev = poly.at(-1);
+  if (!prev || poly.length < 3) return false;
   let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i]!.x;
-    const yi = poly[i]!.y;
-    const xj = poly[j]!.x;
-    const yj = poly[j]!.y;
-    const intersect = yi > pt.y !== yj > pt.y && pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi + 1e-12) + xi;
+  for (const p of poly) {
+    const intersect = p.y > pt.y !== prev.y > pt.y && pt.x < ((prev.x - p.x) * (pt.y - p.y)) / (prev.y - p.y + 1e-12) + p.x;
     if (intersect) inside = !inside;
+    prev = p;
   }
   return inside;
 }
@@ -248,8 +248,7 @@ function findGradingSurfaceId(model: ModelState): ElementId | null {
   let fallback: ElementId | null = null;
   for (const el of Object.values(model.elements) as BimElement[]) {
     if (String(el.kind) !== "civil.grading_surface") continue;
-    const role = (el as unknown as { readonly role?: string }).role;
-    if (role === "proposed") return el.id;
+    if (storedField(el, "role") === "proposed") return el.id;
     if (!fallback) fallback = el.id;
   }
   return fallback;
@@ -311,8 +310,7 @@ export function evaluateExteriorSitePhotometrics(
   // Ground building outlines (exclude roofs and civil site slabs so paving/turf slabs never mask exterior lighting)
   const buildingOutlines: (readonly Vec2[])[] = [];
   for (const slab of elementsOfKind(model.elements, "slab") as Iterable<Slab>) {
-    const role = (slab as unknown as { readonly role?: string }).role;
-    if (role === "roof") continue;
+    if (storedField(slab, "role") === "roof") continue;
     if (slab.partition?.discipline === "civil") continue;
     if (slab.id.startsWith("site-slab-") || (typeof slab.typeId === "string" && slab.typeId.startsWith("type-slab-civil"))) continue;
     if (Array.isArray(slab.outline) && slab.outline.length >= 3) {
@@ -559,9 +557,7 @@ export function evaluateExteriorSitePhotometrics(
 
   if (propertyLine && !areaRingsProblem(propertyLine)) {
     let stationMm = 0;
-    for (let i = 0; i < propertyLine.length; i++) {
-      const a = propertyLine[i]!;
-      const b = propertyLine[(i + 1) % propertyLine.length]!;
+    for (const [a, b] of closedEdges(propertyLine)) {
       const segLen = Math.hypot(b.x - a.x, b.y - a.y);
       const steps = Math.max(1, Math.ceil(segLen / plStepMm));
       for (let s = 0; s < steps; s++) {
