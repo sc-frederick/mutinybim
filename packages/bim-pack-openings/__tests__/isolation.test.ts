@@ -12,7 +12,7 @@ import { OPENINGS_PACK } from "../src";
 
 const SRC = join(__dirname, "..", "src");
 // bim-kernel/lifecycle is the kernel's public stage entry (bim-pack itself imports it); src uses only currentStageIdOf.
-const ALLOWED = new Set(["@permitzip/bim-pack/runtime", "@permitzip/bim-kernel", "@permitzip/bim-kernel/rated-routes", "@permitzip/bim-kernel/lifecycle", "@permitzip/bim-units", "zod"]);
+const ALLOWED = new Set(["@permitzip/bim-pack/runtime", "@permitzip/bim-kernel", "@permitzip/bim-kernel/sequences", "@permitzip/bim-kernel/rated-routes", "@permitzip/bim-kernel/lifecycle", "@permitzip/bim-units", "zod"]);
 // Batch 16: bim-units, for lengths (review on #437). The kernel itself depends on it, so a bare kernel has it too.
 
 function srcFiles(dir: string): string[] {

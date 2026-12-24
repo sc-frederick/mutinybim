@@ -7,6 +7,7 @@
  */
 import { fieldProviderRegistry, type BimElement, type CatalogEntryTypeRow } from "@permitzip/bim-kernel";
 import { lookupTableProblems, lookupTableSchema, type PackParameterSet } from "@permitzip/bim-pack/runtime";
+import { convert } from "@permitzip/bim-units";
 import { z } from "zod";
 import { doorOperation } from "./door-facts";
 import {
@@ -23,7 +24,7 @@ import {
   OCCUPANT_LOAD_KEY,
 } from "./ids";
 import { pickTable, type TablePick } from "./table-pick";
-import { cellProblem, conversionProblem, lengthUnitOf, millimetresPer, missingColumns, oneOfProblem, toMillimetres, unitProblems } from "./units";
+import { cellProblem, conversionProblem, findColumn, lengthUnitOf, millimetresPer, missingColumns, oneOfProblem, toMillimetres, unitProblem, unitProblems } from "./units";
 
 export const EGRESS_DIRECTIONS = ["INWARD", "OUTWARD"] as const;
 export type EgressDirection = (typeof EGRESS_DIRECTIONS)[number];
@@ -62,6 +63,8 @@ export const EXIT_PARAMETER_SET: PackParameterSet = {
   ],
 };
 
+const LENGTH_WORDS = "a length (mm, cm, m, in, ft or another length bim-units knows)";
+
 export const EXIT_TABLE_SCHEMA = lookupTableSchema
   .extend({
     type: z.literal(EXIT_TABLE_TYPE),
@@ -74,7 +77,7 @@ export const EXIT_TABLE_SCHEMA = lookupTableSchema
     for (const message of lookupTableProblems(t)) ctx.addIssue({ code: "custom", message });
     // Batch 14 (Dot's batch 13 check, F8): the required columns at save, not only when a door's lookup reaches them.
     for (const message of missingColumns(t.columns, [EXIT_TABLE_LOAD_COLUMN, EXIT_TABLE_WIDTH_COLUMN, EXIT_TABLE_SWING_COLUMN])) ctx.addIssue({ code: "custom", message });
-    for (const message of unitProblems(t.columns, [EXIT_TABLE_WIDTH_COLUMN, EXIT_TABLE_DEDUCTION_COLUMN], millimetresPer, "a length (mm, cm, m, in, ft or another length bim-units knows)")) ctx.addIssue({ code: "custom", message });
+    for (const message of unitProblems(t.columns, [EXIT_TABLE_WIDTH_COLUMN, EXIT_TABLE_DEDUCTION_COLUMN], millimetresPer, LENGTH_WORDS)) ctx.addIssue({ code: "custom", message });
     // Batch 10: a text or negative occupant count would be passed over, and a lower row picked without a word.
     const cells = [
       cellProblem(t.columns, t.rows, EXIT_TABLE_LOAD_COLUMN, "the occupant count must be a number of 0 or more"),
@@ -137,24 +140,25 @@ export function exitRow(elements: Elements, occupants: number): ExitLookup {
   if (pick.s === "unreadable") return { s: "bad", name: pick.name, problem: pick.problem };
   const table = pick.table;
   const bad = (problem: string): ExitLookup => ({ s: "bad", name: table.name, problem });
-  const problems = lookupTableProblems(table);
-  if (problems.length > 0) return bad(problems[0]!);
-  const col = (key: string) => table.columns.findIndex((c) => c.key === key);
-  const li = col(EXIT_TABLE_LOAD_COLUMN);
-  const wi = col(EXIT_TABLE_WIDTH_COLUMN);
-  const si = col(EXIT_TABLE_SWING_COLUMN);
-  for (const [i, key] of [[li, EXIT_TABLE_LOAD_COLUMN], [wi, EXIT_TABLE_WIDTH_COLUMN], [si, EXIT_TABLE_SWING_COLUMN]] as const) if (i < 0) return bad(`no ${key} column`);
+  const [problem] = lookupTableProblems(table);
+  if (problem !== undefined) return bad(problem);
+  const load = findColumn(table.columns, EXIT_TABLE_LOAD_COLUMN);
+  if (!load) return bad(`no ${EXIT_TABLE_LOAD_COLUMN} column`);
+  const width = findColumn(table.columns, EXIT_TABLE_WIDTH_COLUMN);
+  if (!width) return bad(`no ${EXIT_TABLE_WIDTH_COLUMN} column`);
+  const swing = findColumn(table.columns, EXIT_TABLE_SWING_COLUMN);
+  if (!swing) return bad(`no ${EXIT_TABLE_SWING_COLUMN} column`);
   // Batch 8: optional; a table without it deducts nothing.
-  const di = col(EXIT_TABLE_DEDUCTION_COLUMN);
-  const deductionOf = (row: readonly unknown[]): unknown => (di < 0 ? 0 : row[di]);
+  const deduction = findColumn(table.columns, EXIT_TABLE_DEDUCTION_COLUMN);
+  const deductionOf = (row: readonly unknown[]): unknown => (deduction ? row[deduction.index] : 0);
   // Batch 13 (Dot's twin, P5 F8): rows for one count must agree exactly anywhere in the table, not only at the row this
   // door uses. A table that contradicts itself stops the check for every door; the smallest such count is named.
   const seen = new Map<number, readonly unknown[]>();
   let conflictAt: number | null = null;
   for (const row of table.rows) {
-    const from = row[li];
+    const from = row[load.index];
     if (typeof from !== "number" || !Number.isFinite(from)) continue;
-    const cells = [row[wi], row[si], deductionOf(row)];
+    const cells = [row[width.index], row[swing.index], deductionOf(row)];
     const prior = seen.get(from);
     if (!prior) seen.set(from, cells);
     else if (prior.some((c, i) => c !== cells[i]) && (conflictAt === null || from < conflictAt)) conflictAt = from;
@@ -162,23 +166,28 @@ export function exitRow(elements: Elements, occupants: number): ExitLookup {
   if (conflictAt !== null) return bad(`rows from ${conflictAt} occupants disagree`);
   let best: { from: number; width: unknown; swing: unknown; deduction: unknown } | null = null;
   for (const row of table.rows) {
-    const from = row[li];
+    const from = row[load.index];
     if (typeof from !== "number" || !Number.isFinite(from) || from > occupants) continue;
-    if (best === null || from > best.from) best = { from, width: row[wi], swing: row[si], deduction: deductionOf(row) };
+    if (best === null || from > best.from) best = { from, width: row[width.index], swing: row[swing.index], deduction: deductionOf(row) };
   }
   if (best === null) return { s: "no_row", name: table.name };
   if (typeof best.width !== "number" || !Number.isFinite(best.width) || best.width < 0) return bad(`the clear width from ${best.from} occupants isn't a number`);
   if (best.swing !== 0 && best.swing !== 1) return bad(`swing_with_egress from ${best.from} occupants must be 0 or 1`);
   // The width cell is in its column's unit (millimetres unless it says otherwise).
-  if (lengthUnitOf(table.columns[wi]!.unit) === null) return bad(unitProblems(table.columns, [EXIT_TABLE_WIDTH_COLUMN], millimetresPer, "a length (mm, cm, m, in, ft or another length bim-units knows)")[0]!);
+  const widthUnit = lengthUnitOf(width.column.unit);
+  if (widthUnit === null) return bad(unitProblem(width.column, LENGTH_WORDS));
   // A stored table can skip the save check; a deduction that isn't a length of 0 or more stops the check.
   const d = best.deduction;
   if (typeof d !== "number" || !Number.isFinite(d) || d < 0) return bad(`the clear width deduction from ${best.from} occupants must be a length of 0 or more`);
-  if (di >= 0 && lengthUnitOf(table.columns[di]!.unit) === null) return bad(unitProblems(table.columns, [EXIT_TABLE_DEDUCTION_COLUMN], millimetresPer, "a length (mm, cm, m, in, ft or another length bim-units knows)")[0]!);
+  let deductionMm = d;
+  if (deduction) {
+    const unit = lengthUnitOf(deduction.column.unit);
+    if (unit === null) return bad(unitProblem(deduction.column, LENGTH_WORDS));
+    deductionMm = convert(d, unit, "mm");
+  }
   // Batch 11: the converted values are checked again here, on read. The table pick re-parses every stored record with
   // the schema (table-pick.ts), whose conversionProblem refuses these first, so this guard is defence in depth.
-  const minWidthMm = toMillimetres(best.width, table.columns[wi]!.unit)!;
-  const deductionMm = di < 0 ? d : toMillimetres(d, table.columns[di]!.unit)!;
+  const minWidthMm = convert(best.width, widthUnit, "mm");
   if (!Number.isFinite(minWidthMm) || !Number.isFinite(deductionMm)) return bad(`a width or deduction from ${best.from} occupants is too large to convert to millimetres`);
   return { s: "ok", name: table.name, minWidthMm, swingWithEgress: best.swing === 1, deductionMm, recordId: pick.recordId };
 }

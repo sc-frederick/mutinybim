@@ -6,8 +6,8 @@
  * operation doesn't say how many leaves it has says so instead of dropping the leaf checks silently (F4). Batch 14:
  * the pair check is two rules, one per claim.
  */
-import type { RuleContext, RuleDef } from "@permitzip/bim-pack/runtime";
-import { doorName, doorOf, doorOperation, readHanding, resolveSet, withRecord, type Door } from "../door-facts";
+import { emitNotChecked, type RuleContext, type RuleDef } from "@permitzip/bim-pack/runtime";
+import { doorName, doorOf, doorOperation, readHandingForRule, resolveSet, withRecord, type Door } from "../door-facts";
 import { hasRecordOf } from "../catalog-index";
 import { HARDWARE_SET_TYPE, PACK_ID, RULE_IDS } from "../ids";
 import { clip, quoted } from "../text";
@@ -62,10 +62,14 @@ const handingMismatch: RuleDef = {
     const s = resolveSet(elements, door);
     if (s.s !== "ok" || s.entry.handed === "non_handed") return;
     const want = s.entry.handed;
-    const h = readHanding(elements, door);
     const name = doorName(ctx, door);
+    let h: ReturnType<typeof readHandingForRule>;
+    try {
+      h = readHandingForRule(elements, door);
+    } catch (err) {
+      return emitNotChecked(ctx, RULE_IDS.handingMismatch, door.id, `${name}: handing not checked against hardware set ${s.id} (${want})`, err);
+    }
     const ids = withRecord(elements, door, HARDWARE_SET_TYPE, s.id);
-    if (h.s === "error") return emit(ctx, RULE_IDS.handingMismatch, door, `${name}: the door's handing can't be read (its field failed); hardware set ${s.id} is ${want}.`, ids);
     if (h.s === "none") return emit(ctx, RULE_IDS.handingMismatch, door, `${name}: no handing on the door; hardware set ${s.id} is ${want}.`, ids);
     if (h.s === "unreadable") return emit(ctx, RULE_IDS.handingMismatch, door, `${name}: handing not checked; the stored handing "${quoted(h.raw, 24)}" can't be read. Set it to LH, RH, LHR or RHR; hardware set ${s.id} is ${want}.`, ids);
     const have = h.handing;

@@ -10,11 +10,11 @@
  * checked.
  */
 import { enabled, type Action, type Spec } from "../explore";
-import { checkConstants, drop, grant, honour, mortise, panelTypeOK, pickChecks, POWER_LOST, request, strikeRelay, tick, LEVERS, type Lever, type ModelOptions, type PanelTimers } from "./common";
+import { checkConstants, drop, grant, honour, mortise, panelTypeOK, pickChecks, POWER_LOST, request, strikeRelay, tick, LEVERS, type Lever, type ModelConstants, type ModelOptions, type PanelTimers } from "./common";
 import type { Cause, Wire } from "./str1";
 
 /** The module's CONSTANTS. Timers count ticks of 0.5 s. */
-export interface Cls1Constants extends PanelTimers {
+export type Cls1Constants = PanelTimers & {
   readonly BothLevers: boolean;
   /** Fault: the inside lever's RX requests an unlock instead of only monitoring. */
   readonly RexUnlocks: boolean;
@@ -22,7 +22,7 @@ export interface Cls1Constants extends PanelTimers {
   readonly IgnoreLockdown: boolean;
   /** Fault: the controller forgets the lockdown when its power returns. */
   readonly RestartClearsLockdown: boolean;
-}
+};
 
 /** The module's VARIABLES. */
 export interface Cls1State {
@@ -51,8 +51,8 @@ export const CLS1_DESIGN_PROPERTIES = ["FireDoesNotUnlock"] as const;
 
 export const CLS1_SWITCHES = ["BothLevers", "RexUnlocks", "IgnoreLockdown", "RestartClearsLockdown"] as const;
 
-export function checkCls1Constants(c: Cls1Constants): void {
-  checkConstants("CLS-1", c as unknown as Cls1Constants & Readonly<Record<string, unknown>>, CLS1_SWITCHES);
+export function checkCls1Constants(c: Cls1Constants | ModelConstants): asserts c is Cls1Constants {
+  checkConstants("CLS-1", c, CLS1_SWITCHES);
 }
 
 export function cls1Spec(c: Cls1Constants, options: ModelOptions = {}): Spec<Cls1State> {

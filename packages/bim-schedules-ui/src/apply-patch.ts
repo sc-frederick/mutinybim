@@ -45,20 +45,13 @@ function cloneColumn(col: ColumnValues, length: number): ColumnValues {
 }
 
 function pick(col: ColumnValues, order: readonly number[]): ColumnValues {
-  const n = order.length;
   if (col.type === "quantity") {
-    const v = new Float64Array(n);
-    for (let i = 0; i < n; i++) v[i] = order[i]! < 0 ? NaN : (col.values[order[i]!] ?? NaN);
-    return { type: "quantity", kind: col.kind, values: v };
+    return { type: "quantity", kind: col.kind, values: Float64Array.from(order, (from) => (from < 0 ? NaN : (col.values[from] ?? NaN))) };
   }
   if (col.type === "boolean") {
-    const v = new Int8Array(n);
-    for (let i = 0; i < n; i++) v[i] = order[i]! < 0 ? -1 : (col.values[order[i]!] ?? -1);
-    return { type: "boolean", values: v };
+    return { type: "boolean", values: Int8Array.from(order, (from) => (from < 0 ? -1 : (col.values[from] ?? -1))) };
   }
-  const v: (string | null)[] = new Array(n);
-  for (let i = 0; i < n; i++) v[i] = order[i]! < 0 ? null : (col.values[order[i]!] ?? null);
-  return { type: "text", values: v };
+  return { type: "text", values: order.map((from) => (from < 0 ? null : (col.values[from] ?? null))) };
 }
 
 export function applyRowPatch(rows: RowSet, patch: RowPatch): RowSet {

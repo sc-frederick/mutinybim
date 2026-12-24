@@ -275,7 +275,8 @@ Each check, and what it rests on:
 - `openings.rated_door_hold_open` (error): flags such a door when its hardware set's hold-open is `mechanical`. A
   hold-open recorded as releasing on a fire or smoke signal isn't flagged.
 
-Every finding about a hardware set names the door and the set's record (batch 13).
+Every ordinary hardware-set finding names the door and the set's record (batch 13). One that says a check didn't run
+because a field failed names only the door.
 - `openings.hardware_set_missing` (warning): flags a door that names no hardware set saved in the model, once the
   model has any. A door names a set only by its id exactly as saved: another letter case, or spaces at the ends,
   match nothing, and the finding gives the saved spelling. Renaming a set follows onto the doors that name it
@@ -283,6 +284,7 @@ Every finding about a hardware set names the door and the set's record (batch 13
 - `openings.hardware_handing_mismatch` (warning): flags a handed hardware set that differs from the door's handing,
   as the schedule shows it. A door that stores no handing takes it from its operation and swing side. A stored
   handing that isn't text, or is text that isn't LH, RH, LHR or RHR, isn't checked: the finding says it can't be read.
+  When the handing field itself fails, the finding says the check didn't run, and why.
 - `openings.pair_hardware_missing` (warning): flags a pair door whose hardware set records no pair hardware. The seven
   IFC `DOUBLE_DOOR_*` operations count as pairs, by name.
 - `openings.pair_hardware_on_single_leaf` (warning): flags pair hardware recorded for a single-leaf door. A door with no
@@ -382,7 +384,8 @@ kept: a restraint is only a label and how it opens.
   model can say how high a piece sits.
 - Not assessed: doors that slide, fold, lift, roll or revolve; a pair whose leaves swing opposite ways (which leaf
   goes which way isn't stored); and an operation that doesn't read or doesn't say how the door moves. Runs, parts and
-  walls in the swing are left to the clash rules.
+  walls in the swing are left to the clash rules. When the swing can't be worked out because a field fails, one
+  finding on the door says the check didn't run, and why.
 - It reads the plan around a door, not the door's data, so it is listed apart from the door rules
   (`LAYOUT_RULE_IDS`).
 

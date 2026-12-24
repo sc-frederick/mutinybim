@@ -52,7 +52,7 @@ const FINISHES: Readonly<Record<string, Fact>> = {
 };
 
 /** Lock series, as the office standard's lock platform states them. */
-const SERIES: Readonly<Record<string, string>> = {
+const SERIES: Readonly<Record<"ND" | "L9", string>> = {
   ND: "the Schlage ND series, the office standard's Grade 1 cylindrical lock",
   L9: "the Schlage L Series, the office standard's Grade 1 mortise lock",
 };
@@ -65,7 +65,7 @@ const TRIMS: Readonly<Record<string, Fact>> = {
 };
 
 /** L Series suffix letters the workbook explains. */
-const L_SUFFIXES: Readonly<Record<string, Fact>> = {
+const L_SUFFIXES: Readonly<Record<"P" | "EU" | "EL", Fact>> = {
   P: { meaning: "a cylinder suffix", gap: "the workbook leaves its exact meaning open, as an ordering decision; its F07 storeroom set reads it as a conventional cylinder" },
   EU: { meaning: "electrically unlocked, fail secure", gap: "the exact function and egress need review" },
   EL: { meaning: "electrically locked, fail safe", gap: "the exact function and egress need review" },
@@ -94,8 +94,8 @@ export interface FunctionOf {
 
 /** A hardware set's lock function, read as use and ANSI/BHMA number ("Passage / F75 basis"); null when it names none. */
 export function functionOf(lockFunction: string): FunctionOf | null {
-  const m = /^(.+?)\s*\/\s*(F\d+[A-Z]?)(?:\s+(basis))?$/.exec(lockFunction.trim());
-  return m ? { use: m[1]!, ansi: m[2]!, basis: m[3] !== undefined } : null;
+  const [, use, ansi, basis] = /^(.+?)\s*\/\s*(F\d+[A-Z]?)(?:\s+(basis))?$/.exec(lockFunction.trim()) ?? [];
+  return use !== undefined && ansi !== undefined ? { use, ansi, basis: basis !== undefined } : null;
 }
 
 interface FunctionFact {
@@ -111,10 +111,10 @@ function functionTables(): { nd: Map<string, FunctionFact>; l: Map<string, Funct
   // The first set with this lock model whose function reads as "use / Fnn" (a project set may word it otherwise).
   const ansiOf = (model: string) => HARDWARE_SETS.filter((s) => s.lockModel === model).map((s) => functionOf(s.lockFunction)).find((fn) => fn !== null) ?? null;
   for (const row of FUNCTION_MATRIX) {
-    const c = /^ND(\d{2}[A-Z]*)\s/.exec(row.cylindrical);
-    if (c) nd.set(c[1]!, { use: row.use, defaultUse: row.defaultUse, fn: ansiOf(row.cylindrical) });
-    const m = /^L9(\d{3})/.exec(row.mortise);
-    if (m) l.set(m[1]!, { use: row.use, defaultUse: row.defaultUse, fn: ansiOf(row.mortise) });
+    const code = /^ND(\d{2}[A-Z]*)\s/.exec(row.cylindrical)?.[1];
+    if (code !== undefined) nd.set(code, { use: row.use, defaultUse: row.defaultUse, fn: ansiOf(row.cylindrical) });
+    const digits = /^L9(\d{3})/.exec(row.mortise)?.[1];
+    if (digits !== undefined) l.set(digits, { use: row.use, defaultUse: row.defaultUse, fn: ansiOf(row.mortise) });
   }
   return { nd, l };
 }
@@ -139,26 +139,37 @@ function registerRow(token: string): ModelRegisterRow | undefined {
 /** "ND10S": the series, then the function code. */
 function readNd(token: string): Segment[] {
   const code = token.slice(2);
-  return [{ text: "ND", role: "series", meaning: SERIES.ND! }, functionSegment(code, TABLES.nd.get(code))];
+  return [{ text: "ND", role: "series", meaning: SERIES.ND }, functionSegment(code, TABLES.nd.get(code))];
 }
 
-/** "L9050P", "L9492EU": the series, the function digits, then suffix letters. */
-function readL(token: string): Segment[] {
-  const m = /^L9(\d{3})([A-Z]*)$/.exec(token)!;
-  const digits = m[1]!;
-  const out: Segment[] = [{ text: "L9", role: "series", meaning: SERIES.L9! }];
+/** "L9050P", "L9492EU": the series, the function digits, then suffix letters; null for any other token. */
+function readL(token: string): Segment[] | null {
+  const [, digits, suffixes] = /^L9(\d{3})([A-Z]*)$/.exec(token) ?? [];
+  if (digits === undefined || suffixes === undefined) return null;
+  const out: Segment[] = [{ text: "L9", role: "series", meaning: SERIES.L9 }];
   const noted = own(L_FUNCTIONS_NOTED, digits);
   const listed = TABLES.l.get(digits);
   out.push(listed ? functionSegment(digits, listed) : noted ? { text: digits, role: "function", ...noted } : { text: digits, role: "function", meaning: null });
-  let rest = m[2]!;
+  let rest = suffixes;
   while (rest !== "") {
-    const key = ["EU", "EL", "P"].find((k) => rest.startsWith(k));
+    const key = (["EU", "EL", "P"] as const).find((k) => rest.startsWith(k));
     if (!key) {
       out.push({ text: rest, role: "suffix", meaning: null });
       break;
     }
-    out.push({ text: key, role: "suffix", ...L_SUFFIXES[key]! });
+    out.push({ text: key, role: "suffix", ...L_SUFFIXES[key] });
     rest = rest.slice(key.length);
+  }
+  return out;
+}
+
+/** "626", "626/630": a finish segment for each code, or null when the workbook doesn't explain them all. */
+function readFinishes(token: string): Segment[] | null {
+  const out: Segment[] = [];
+  for (const text of token.split("/")) {
+    const fact = own(FINISHES, text);
+    if (!fact) return null;
+    out.push({ text, role: "finish", ...fact });
   }
   return out;
 }
@@ -201,7 +212,8 @@ function carve(model: string): Piece[] {
 
 function readToken(token: string, after: Segment | undefined): Segment[] {
   if (/^ND\d{2}[A-Z]*$/.test(token)) return readNd(token);
-  if (/^L9\d{3}[A-Z]*$/.test(token)) return readL(token);
+  const lSeries = readL(token);
+  if (lSeries) return lSeries;
   if (/^(?:ND|L9)\d.*-/.test(token)) {
     const out: Segment[] = [];
     for (const part of token.split("-").filter(Boolean)) out.push(...readToken(part, out.at(-1) ?? after));
@@ -216,10 +228,8 @@ function readToken(token: string, after: Segment | undefined): Segment[] {
   if (trim) return [{ text: token, role: "trim", ...trim }];
   const lockBefore = after && (after.role === "function" || after.role === "suffix");
   if (lockBefore && /^(?:\d{2}[A-Z]?|[A-Z]{2,5})$/.test(token)) return [{ text: token, role: "trim", meaning: null }];
-  const finishes = token.split("/");
-  if (finishes.length > 1 && finishes.every((f) => own(FINISHES, f))) return finishes.map((f) => ({ text: f, role: "finish", ...own(FINISHES, f)! }));
-  const fin = own(FINISHES, token);
-  if (fin) return [{ text: token, role: "finish", ...fin }];
+  const finishes = readFinishes(token);
+  if (finishes) return finishes;
   if (/^\d{3}$/.test(token) && after && (after.role === "trim" || after.role === "function")) return [{ text: token, role: "finish", meaning: null }];
   if (CODE_LIKE.test(token) && !PROSE.has(token)) return [{ text: token, role: "model", meaning: null }];
   return [{ text: token, role: "note", meaning: token }];
@@ -288,8 +298,8 @@ function sentence(s: Segment): string {
 function finishSegments(finish: string): Segment[] {
   const out: Segment[] = [];
   for (const token of finish.split(/[\s,;]+/).filter(Boolean)) {
-    const parts = token.split("/");
-    if (parts.every((c) => own(FINISHES, c))) out.push(...parts.map((c) => ({ text: c, role: "finish" as const, ...own(FINISHES, c)! })));
+    const finishes = readFinishes(token);
+    if (finishes) out.push(...finishes);
     else if (/\d/.test(token)) out.push({ text: token, role: "finish", meaning: null });
     else out.push({ text: token, role: "note", meaning: token });
   }

@@ -18,12 +18,15 @@ export interface PanelState {
   readonly cause: Cause;
 }
 
+/** A model's CONSTANTS by name. */
+export type ModelConstants = Readonly<Record<string, boolean | number>>;
+
 /** The controller's timers, in ticks of 0.5 s. */
-export interface PanelTimers {
+export type PanelTimers = {
   readonly StrikeTime: number;
   readonly EntryWindow: number;
   readonly ExitUnlock: number;
-}
+};
 
 export const WIRES: readonly Wire[] = ["none", "inside", "outside"];
 export const CAUSES: readonly Cause[] = ["none", "card", "inside", "outside"];
@@ -73,9 +76,10 @@ export function panelTypeOK(s: PanelState, c: PanelTimers): boolean {
 }
 
 /** The modules' ASSUME: three positive whole-number timers and the named switches Boolean (TLC refuses anything else). */
-export function checkConstants(opening: string, c: PanelTimers & Readonly<Record<string, unknown>>, switches: readonly string[]): void {
+export function checkConstants(opening: string, c: ModelConstants, switches: readonly string[]): void {
   for (const k of ["StrikeTime", "EntryWindow", "ExitUnlock"] as const) {
-    if (!Number.isInteger(c[k]) || c[k] < 1) throw new Error(`${opening} ASSUME fails: ${k} must be a whole number of ticks above 0`);
+    const v = c[k];
+    if (typeof v !== "number" || !Number.isInteger(v) || v < 1) throw new Error(`${opening} ASSUME fails: ${k} must be a whole number of ticks above 0`);
   }
   for (const k of switches) if (typeof c[k] !== "boolean") throw new Error(`${opening} ASSUME fails: ${k} must be Boolean`);
 }

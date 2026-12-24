@@ -114,6 +114,21 @@ const architectureHanding: HandingReader = (elements, door) => fieldProviderRegi
 export const HANDING_KEY = "architecture.door_handing";
 const HANDINGS = new Set(["LH", "RH", "LHR", "RHR"]);
 
+function handingState<F>(elements: Elements, door: BimElement, read: HandingReader, onError: (err: unknown) => F) {
+  const stored = elementTypeValue(elements, door, HANDING_KEY);
+  if (stored !== undefined && stored !== null && typeof stored !== "string") return { s: "unreadable", raw: typeof stored === "object" ? JSON.stringify(stored) : String(stored) } as const;
+  let v: unknown;
+  try {
+    v = read(elements, door);
+  } catch (err) {
+    // not skipped: `readHandingForRule` throws it on to the rule, and `readHanding` answers "error"
+    return onError(err);
+  }
+  if (typeof v !== "string" || v.trim() === "") return { s: "none" } as const;
+  const handing = v.trim().toUpperCase();
+  return HANDINGS.has(handing) ? ({ s: "ok", handing } as const) : ({ s: "unreadable", raw: handing } as const);
+}
+
 /**
  * The door's resolved handing, as the schedule's HANDING column shows it. Review fix: a reader that throws is an
  * error of its own, not "no handing", so the finding doesn't tell the drafter to fill in data that is there.
@@ -121,17 +136,14 @@ const HANDINGS = new Set(["LH", "RH", "LHR", "RHR"]);
  * the door's operation gives: that is used only when the door stores no handing at all.
  */
 export function readHanding(elements: Elements, door: BimElement, read: HandingReader = architectureHanding): HandingState {
-  const stored = elementTypeValue(elements, door, HANDING_KEY);
-  if (stored !== undefined && stored !== null && typeof stored !== "string") return { s: "unreadable", raw: typeof stored === "object" ? JSON.stringify(stored) : String(stored) };
-  let v: unknown;
-  try {
-    v = read(elements, door);
-  } catch {
-    return { s: "error" };
-  }
-  if (typeof v !== "string" || v.trim() === "") return { s: "none" };
-  const handing = v.trim().toUpperCase();
-  return HANDINGS.has(handing) ? { s: "ok", handing } : { s: "unreadable", raw: handing };
+  return handingState(elements, door, read, () => ({ s: "error" }));
+}
+
+/** `readHanding` for a rule: a field that throws throws here too, so the rule can report its check as not run, and why. */
+export function readHandingForRule(elements: Elements, door: BimElement): Exclude<HandingState, { s: "error" }> {
+  return handingState(elements, door, architectureHanding, (err) => {
+    throw err;
+  });
 }
 
 /** The door's resolved handing, or null when it has none or it can't be read. */

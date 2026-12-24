@@ -14,7 +14,7 @@ import { norm, termHits } from "./helpers/term-match";
 const ROOT = join(__dirname, "..");
 const SRC = join(ROOT, "src");
 // bim-kernel/lifecycle is the kernel's public stage entry (bim-pack itself imports it); src uses only currentStageIdOf.
-const ALLOWED = new Set(["@permitzip/bim-pack/runtime", "@permitzip/bim-kernel", "@permitzip/bim-kernel/rated-routes", "@permitzip/bim-kernel/lifecycle", "@permitzip/bim-units", "zod"]);
+const ALLOWED = new Set(["@permitzip/bim-pack/runtime", "@permitzip/bim-kernel", "@permitzip/bim-kernel/sequences", "@permitzip/bim-kernel/rated-routes", "@permitzip/bim-kernel/lifecycle", "@permitzip/bim-units", "zod"]);
 // Batch 16: bim-units, for lengths (review on #437). The kernel itself depends on it, so a bare kernel has it too.
 const OWNER = ["permit", "zip"].join("");
 const BARE_MARKER = ["@mutinybim", "bare-kernel"].join("-");

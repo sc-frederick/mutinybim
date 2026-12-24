@@ -37,9 +37,9 @@ export function parsePdfColor(raw: string | null | undefined): RGB {
       return rgb(((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255);
     }
     if (/^[0-9a-fA-F]{3}$/.test(hex) || /^[0-9a-fA-F]{4}$/.test(hex)) {
-      const r = Number.parseInt(hex[0]!, 16) * 17;
-      const g = Number.parseInt(hex[1]!, 16) * 17;
-      const b = Number.parseInt(hex[2]!, 16) * 17;
+      const r = Number.parseInt(hex.charAt(0), 16) * 17;
+      const g = Number.parseInt(hex.charAt(1), 16) * 17;
+      const b = Number.parseInt(hex.charAt(2), 16) * 17;
       return rgb(r / 255, g / 255, b / 255);
     }
     return rgb(0, 0, 0);

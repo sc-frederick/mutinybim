@@ -131,10 +131,12 @@ export function pickTable<T extends SavedTable>(elements: Elements, type: Catalo
   const scope: TableScope = project.length > 0 ? "project" : "firm";
   let out: TablePick<T>;
   const broken = pool.find((c) => c.table === null);
-  if (pool.length === 0) out = candidates.length > 0 && stage !== null ? { s: "off_stage", stage, saved: candidates.length } : { s: "none" };
-  else if (broken) out = { s: "unreadable", scope, name: broken.name, problem: broken.problem };
-  else if (pool.length > 1) out = { s: "duplicates", scope, ids: pool.map((c) => c.table!.id) };
-  else out = { s: "ok", table: pool[0]!.table!, recordId: pool[0]!.recordId };
+  const readable = pool.flatMap(({ table, recordId }) => (table === null ? [] : [{ table, recordId }]));
+  const [only] = readable;
+  if (broken) out = { s: "unreadable", scope, name: broken.name, problem: broken.problem };
+  else if (only === undefined) out = candidates.length > 0 && stage !== null ? { s: "off_stage", stage, saved: candidates.length } : { s: "none" };
+  else if (readable.length > 1) out = { s: "duplicates", scope, ids: readable.map((c) => c.table.id) };
+  else out = { s: "ok", table: only.table, recordId: only.recordId };
   cache.set(elements, out);
   return out;
 }

@@ -13,8 +13,9 @@
  * one mirrors), and a wall is the clash rules'.
  */
 import { componentPlanOutline, hostLineOf, type BimElement, type Component, type Vec2 } from "@permitzip/bim-kernel";
-import type { RuleDef } from "@permitzip/bim-pack/runtime";
-import { doorHanding, doorName, doorOf, doorOperation, type Door } from "../door-facts";
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
+import { emitNotChecked, type RuleDef } from "@permitzip/bim-pack/runtime";
+import { doorName, doorOf, doorOperation, readHandingForRule, type Door } from "../door-facts";
 import { doorSwing } from "../exit";
 import { LAYOUT_RULE_IDS, PACK_ID } from "../ids";
 import { clip, quoted } from "../text";
@@ -64,7 +65,8 @@ export function doorSweeps(elements: Readonly<Record<string, BimElement>>, door:
   const innerA = add(door.position, mul(u, -door.width / 2 + jamb));
   const innerB = add(door.position, mul(u, door.width / 2 - jamb));
   const negU = mul(u, -1);
-  const right = op !== null ? op.endsWith("RIGHT") : (doorHanding(elements, door) ?? "").startsWith("R");
+  const handing = op === null ? readHandingForRule(elements, door) : null;
+  const right = op !== null ? op.endsWith("RIGHT") : handing?.s === "ok" && handing.handing.startsWith("R");
   const pair = op !== null && op.startsWith("DOUBLE_DOOR");
   const active = op === "SWING_FIXED_LEFT" || op === "SWING_FIXED_RIGHT" ? clear * 0.6 : clear;
   const out: Sweep[] = [];
@@ -85,9 +87,7 @@ export function doorSweeps(elements: Readonly<Record<string, BimElement>>, door:
 /** The polygon's part on the kept side of the line through `p` with inward normal `n` (Sutherland-Hodgman). */
 function clip1(poly: readonly Vec2[], p: Vec2, n: Vec2): Vec2[] {
   const out: Vec2[] = [];
-  for (let i = 0; i < poly.length; i++) {
-    const a = poly[i]!;
-    const b = poly[(i + 1) % poly.length]!;
+  for (const [a, b] of closedEdges(poly)) {
     const da = dot(sub(a, p), n);
     const db = dot(sub(b, p), n);
     if (da >= 0) out.push(a);
@@ -109,7 +109,7 @@ export function blocksSweep(outline: readonly Vec2[], s: Sweep): boolean {
   if (inQuadrant.length < 3) return false;
   // The hinge is outside that part (it sits on the quadrant's corner), so the part's nearest point is on an edge.
   let near = Infinity;
-  for (let i = 0; i < inQuadrant.length; i++) near = Math.min(near, distToSegment(s.hinge, inQuadrant[i]!, inQuadrant[(i + 1) % inQuadrant.length]!));
+  for (const [a, b] of closedEdges(inQuadrant)) near = Math.min(near, distToSegment(s.hinge, a, b));
   return near < s.r - TOUCH_MM;
 }
 
@@ -134,7 +134,12 @@ const doorSwingPlanOverlap: RuleDef = {
       if (edited?.kind !== "component" || !BLOCKING_CATEGORIES.has(edited.category)) return;
       candidate = edited;
     }
-    const sweeps = doorSweeps(ctx.model.elements, door, candidate);
+    let sweeps: readonly Sweep[] | null;
+    try {
+      sweeps = doorSweeps(ctx.model.elements, door, candidate);
+    } catch (err) {
+      return emitNotChecked(ctx, LAYOUT_RULE_IDS.swingPlanOverlap, door.id, `${doorName(ctx, door)}: leaf swing not checked for furniture or casework`, err);
+    }
     if (!sweeps || sweeps.length === 0) return;
     const level = ctx.levelNameOf(door);
     const reach = Math.max(...sweeps.map((sw) => Math.hypot(sw.hinge.x - door.position.x, sw.hinge.y - door.position.y) + sw.r));

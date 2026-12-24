@@ -755,52 +755,6 @@
       "count": 84
     }
   },
-  "packages/bim-pack-door-detailer/src/canonical-graph.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 22
-    },
-    "no-restricted-syntax": {
-      "count": 4
-    }
-  },
-  "packages/bim-pack-door-detailer/src/check-door.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    },
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
-  "packages/bim-pack-door-detailer/src/explore.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 11
-    }
-  },
-  "packages/bim-pack-door-detailer/src/models/cls1.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-door-detailer/src/models/index.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-door-detailer/src/models/mag1.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-door-detailer/src/models/mor1.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-door-detailer/src/models/sta1.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
   "packages/bim-pack-electrical/src/annotation/circuit-graphics.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 82
@@ -933,76 +887,6 @@
       "count": 1
     }
   },
-  "packages/bim-pack-openings/src/door-facts.ts": {
-    "permitzip-mutinybim-lint-rules/no-silent-catch": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-openings/src/exit.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 9
-    }
-  },
-  "packages/bim-pack-openings/src/library/opening.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
-    }
-  },
-  "packages/bim-pack-openings/src/library/part-number.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 12
-    }
-  },
-  "packages/bim-pack-openings/src/library/words.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-openings/src/rating-table.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 9
-    }
-  },
-  "packages/bim-pack-openings/src/reads.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-openings/src/rules/exit.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-openings/src/rules/swing.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 4
-    }
-  },
-  "packages/bim-pack-openings/src/schedules.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-openings/src/script-api.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-openings/src/table-pick.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 4
-    }
-  },
-  "packages/bim-pack-openings/src/units.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-schedules-ui/src/apply-patch.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 6
-    }
-  },
   "packages/bim-script-runner/src/build.ts": {
     "no-restricted-syntax": {
       "count": 1
@@ -1016,21 +900,6 @@
   "packages/bim-script-runner/src/supervisor.ts": {
     "no-restricted-syntax": {
       "count": 1
-    }
-  },
-  "packages/bim-sheets/src/issue-variants.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
-  "packages/bim-sheets/src/pdf-core.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 9
-    }
-  },
-  "packages/bim-sheets/src/pdf-primitives.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
     }
   },
   "packages/bim-viewer-3d/src/crop-caps.ts": {
