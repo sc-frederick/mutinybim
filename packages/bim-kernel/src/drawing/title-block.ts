@@ -5,6 +5,7 @@ import { elementsOfKind, kindsWrittenSince } from "../store";
 import { viewLevelNames } from "../levels";
 import { siteOf } from "../site";
 import { sheetFieldValues } from "../project-parameters";
+import { closedEdges } from "../sequences";
 import { DEFAULT_PARTITION, DEFAULT_SETTINGS, asElementId, asRevision, type ModelState, type Sheet, type Vec2, type ViewElement } from "../types";
 import { drawNorthArrow } from "./north";
 import { TITLE_BLOCK_MIN_CAP_MM, fitTitleBlockText, type TitleBlockFitRecord, type TitleBlockFitSpec } from "./title-block-fit";
@@ -466,9 +467,7 @@ function drawGraphicSlot(
     if (!shouldStroke) continue;
     const strokeColor = poly.stroke ?? ink;
     const widthMm = poly.weightMm ?? def.lines.ruleMm;
-    for (let i = 0; i < poly.points.length; i++) {
-      const a = poly.points[i]!;
-      const b = poly.points[(i + 1) % poly.points.length]!;
+    for (const [a, b] of closedEdges(poly.points)) {
       prims.push({
         kind: "line",
         a: { x: ox + a.x, y: oy + a.y },

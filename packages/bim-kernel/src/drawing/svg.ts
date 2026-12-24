@@ -107,8 +107,9 @@ export function sceneToSvg(scene: SheetScene, opts: { readonly hideNoteIds?: Rea
     if (resolved) parts.push(`<g clip-path="url(#clip-${esc(resolved)})">`);
     openClipId = resolved;
   };
-  for (let i = 0; i < scene.primitives.length; i++) {
-    const p = scene.primitives[i]!;
+  let resumeAt = 0;
+  for (const [i, p] of scene.primitives.entries()) {
+    if (i < resumeAt) continue;
     if (skipHidden(p)) continue;
     if (p.kind === "stroke" && p.markupId) {
       overlayStrokes.push(p);
@@ -123,7 +124,7 @@ export function sceneToSvg(scene: SheetScene, opts: { readonly hideNoteIds?: Rea
         parts.push(
           `<circle cx="${dot.center.x.toFixed(2)}" cy="${dot.center.y.toFixed(2)}" r="${dot.radius.toFixed(2)}" fill="${stroke(p.tone, ink(p.color))}" stroke="none"/>`,
         );
-        i += dot.count - 1;
+        resumeAt = i + dot.count;
         continue;
       }
       const dash = p.dash ? ` stroke-dasharray="${p.dash.join(" ")}"` : "";

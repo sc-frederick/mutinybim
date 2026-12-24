@@ -277,8 +277,12 @@ export function elementSolid(model: ModelState, el: BimElement, floorMm: number,
           const shape: ReturnType<typeof lyingMesh> | null = modeled || mesh || lyingIsConvex(prim) ? null : lyingMesh(prim);
           if (shape?.exact) {
             const positions: Float64Array = new Float64Array(shape.positions.length);
-            for (let i = 0; i + 2 < positions.length; i += 3) {
-              const q = at([shape.positions[i]!, shape.positions[i + 1]!, shape.positions[i + 2]!]);
+            for (let i = 0; i < positions.length; i += 3) {
+              const lx = shape.positions[i];
+              const ly = shape.positions[i + 1];
+              const lz = shape.positions[i + 2];
+              if (lx === undefined || ly === undefined || lz === undefined) break;
+              const q = at([lx, ly, lz]);
               positions.set([q.x, q.y, q.z], i);
             }
             mesh = { positions, indices: shape.indices };
@@ -597,10 +601,11 @@ export function meshAabbCorners(positions: ArrayLike<number>): RunPoint[] {
   let maxX = -Infinity;
   let maxY = -Infinity;
   let maxZ = -Infinity;
-  for (let i = 0; i + 2 < positions.length; i += 3) {
-    const x = positions[i]!;
-    const y = positions[i + 1]!;
-    const z = positions[i + 2]!;
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i];
+    const y = positions[i + 1];
+    const z = positions[i + 2];
+    if (x === undefined || y === undefined || z === undefined) break;
     if (x < minX) minX = x;
     if (y < minY) minY = y;
     if (z < minZ) minZ = z;

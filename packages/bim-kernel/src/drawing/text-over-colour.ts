@@ -3,26 +3,28 @@ import { clipSegment } from "../reference";
 import { estimatedTextBox } from "./printed-text";
 import { PartLabelIndex } from "./runs";
 import { pointInPolygon, polygonBounds } from "./polygon-clip";
+import { closedEdges } from "../sequences";
 import type { Vec2 } from "../types";
 import type { Primitive } from "./sheet";
 
 /** The text among `prims[0..end)` that `colours` would paint over and that still shows. */
 export function textUnderColour(prims: readonly Primitive[], end: number, colours: readonly Primitive[]): Set<Primitive> {
   const covered = new Set<Primitive>();
-  const over = (fills: readonly Primitive[], from: number, to: number, at: Vec2, colour: boolean) => {
-    for (let i = from; i < to; i++) {
-      const q = fills[i]!;
-      if (q.kind === "fill" && (colour ? q.color !== undefined : q.grey === 1) && pointInPolygon(at, q.points)) return true;
-    }
-    return false;
-  };
   if (!colours.some((q) => q.kind === "fill" && q.color !== undefined)) return covered;
-  for (let i = 0; i < end; i++) {
-    const t = prims[i]!;
+  const drawn = prims.slice(0, Math.max(0, end));
+  const maskedAfter = (i: number, at: Vec2) => {
+    for (let j = i + 1; ; j++) {
+      const q = drawn[j];
+      if (!q) return false;
+      if (q.kind === "fill" && q.grey === 1 && pointInPolygon(at, q.points)) return true;
+    }
+  };
+  for (const [i, t] of drawn.entries()) {
     if (t.kind !== "text") continue;
     const shift = t.anchor === "start" ? 0.5 : t.anchor === "end" ? -0.5 : 0;
     const middle = { x: t.at.x + shift * paperTextWidth(t.text, t.size), y: t.vAlign === "middle" ? t.at.y : t.at.y - t.size / 2 };
-    if (over(colours, 0, colours.length, middle, true) && !over(prims, i + 1, end, middle, false)) covered.add(t);
+    const coloured = colours.some((q) => q.kind === "fill" && q.color !== undefined && pointInPolygon(middle, q.points));
+    if (coloured && !maskedAfter(i, middle)) covered.add(t);
   }
   return covered;
 }
@@ -54,10 +56,11 @@ export function overlayLabelWriter(prims: Primitive[], scale: number, window: { 
   for (const p of prims) {
     if (p.kind !== "text") continue;
     const b = polygonBounds(estimatedTextBox(p));
-    if (b) taken.add(box(b.min, b.max));
+    taken.add(box(b.min, b.max));
   }
   return (label: Extract<Primitive, { kind: "text" }>, outline: readonly Vec2[]) => {
-    const bounds = polygonBounds(estimatedTextBox(label))!;
+    const bounds = polygonBounds(estimatedTextBox(label));
+    const edges = closedEdges(outline);
     const step = label.size + 1;
     const shifts = [0, 1, -1, 2, -2, 3, -3, 4, -4];
     const move = (pt: Vec2, dy: number) => ({ x: pt.x, y: pt.y + dy });
@@ -68,7 +71,7 @@ export function overlayLabelWriter(prims: Primitive[], scale: number, window: { 
       if (taken.overlaps(box(min, max))) continue;
       if (min.x < window.min.x || min.y < window.min.y || max.x > window.max.x || max.y > window.max.y) continue;
       const at = move(label.at, dy);
-      if (!pointInPolygon(at, outline) || outline.some((p, i) => clipSegment(p, outline[(i + 1) % outline.length]!, min, max))) continue;
+      if (!pointInPolygon(at, outline) || edges.some(([p, q]) => clipSegment(p, q, min, max))) continue;
       prims.push({ ...label, at });
       taken.add(box(min, max));
       return;
