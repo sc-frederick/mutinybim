@@ -245,6 +245,8 @@ export class IndexState {
   private readonly ceilings = new Set<string>();
   // Only track availability here. The kernel indexes the actual panels by level and plan cell.
   private readonly ceilingPanels = new Set<string>();
+  /** Why an add-on's element has no body, when building it failed. */
+  private readonly bodyErrors = new Map<string, unknown>();
   private readonly wallsByEndTarget = new Map<string, Set<string>>();
   private levelElevations = new Map<string, number>();
   // Clash measurements, by pair and the far distance they were measured to.
@@ -394,7 +396,8 @@ export class IndexState {
     const { grid, ids } = this.componentPlan;
     const out: Component[] = [];
     for (const slot of grid.query({ min: p3(min.x, min.y, 0), max: p3(max.x, max.y, 0) })) {
-      const c = this.elements[ids[slot]!];
+      const id = ids[slot];
+      const c = id ? this.elements[id] : undefined;
       if (c?.kind === "component") out.push(c);
     }
     return out;
@@ -421,6 +424,11 @@ export class IndexState {
     const r = Math.hypot(next.size.x, next.size.y) / 2;
     const { x, y } = next.position;
     grid.insert(slot, { min: p3(x - r, y - r, 0), max: p3(x + r, y + r, 0) });
+  }
+
+  /** Elements left out of the index because building their body failed, with the error. */
+  unbuiltBodies(): ReadonlyMap<string, unknown> {
+    return this.bodyErrors;
   }
 
   /** The narrow-phase solids of the body at a slot (cached). */
@@ -734,7 +742,8 @@ export class IndexState {
     else this.ceilings.delete(id);
     if (isCeiling(el) && !isOpenToStructure(el)) this.ceilingPanels.add(id);
     else this.ceilingPanels.delete(id);
-    const shape = elementShape(this.elements, el, (n) => this.elevationOfLevel(n));
+    this.bodyErrors.delete(id);
+    const shape = elementShape(this.elements, el, (n) => this.elevationOfLevel(n), (err) => this.bodyErrors.set(id, err));
     if (!shape) {
       this.dropBody(id);
       return;
@@ -756,6 +765,7 @@ export class IndexState {
   }
 
   private drop(id: string): void {
+    this.bodyErrors.delete(id);
     this.dropReach(id);
     this.dropBody(id);
     this.dropSurface(id);

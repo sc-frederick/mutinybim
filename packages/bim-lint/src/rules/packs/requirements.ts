@@ -53,7 +53,8 @@ function words(ctx: RuleContext, lp: LoadRecord): string {
   return `${loadPointLabel(ctx.model.elements, lp)} ${anchorWords(loadAnchorOf(lp), (id: ElementId) => ctx.name(id))}`;
 }
 
-const equipmentAuditCache = new WeakMap<ModelState, Map<string, Map<string, EquipmentAuditFinding[]>>>();
+type PartFindings = Map<string, [EquipmentAuditFinding, ...EquipmentAuditFinding[]]>;
+const equipmentAuditCache = new WeakMap<ModelState, Map<string, PartFindings>>();
 
 /** What a firm or a project can set on the drift check. Defaults are the audit's own. */
 const EQUIPMENT_DRIFT_PARAMS = {
@@ -96,7 +97,7 @@ function equipmentAuditOptionsFrom(params: RuleContext["params"]): { readonly ke
   return { key, options };
 }
 
-function equipmentFindingsByPart(model: ModelState, params: RuleContext["params"]): Map<string, EquipmentAuditFinding[]> {
+function equipmentFindingsByPart(model: ModelState, params: RuleContext["params"]): PartFindings {
   const { key, options } = equipmentAuditOptionsFrom(params);
   let byKey = equipmentAuditCache.get(model);
   if (!byKey) {
@@ -189,8 +190,8 @@ export const requirementRules: readonly RuleDef[] = [
       if (el.kind !== "part") return;
       if (el.planned === undefined && el.values[EQUIPMENT_BASELINE_PARAM] === undefined) return;
       const findings = equipmentFindingsByPart(ctx.model, ctx.params).get(el.id);
-      if (!findings || findings.length === 0) return;
-      const primary = findings.find((f) => f.severity === "error") ?? findings[0]!;
+      if (!findings) return;
+      const primary = findings.find((f) => f.severity === "error") ?? findings[0];
       const severity = findings.some((f) => f.severity === "error") ? "error" : primary.severity;
       const suffix = findings.length > 1 ? ` (+${findings.length - 1} more requirement drift issue${findings.length === 2 ? "" : "s"})` : "";
       ctx.emit({

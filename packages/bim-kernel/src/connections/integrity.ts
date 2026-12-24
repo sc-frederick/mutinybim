@@ -294,9 +294,18 @@ export function touchingIssue(x: IntegrityPort, y: IntegrityPort): ConnectorInte
   return issue("touching_not_joined", pair, `${pair[0].words} and ${pair[1].words} touch but aren't joined`, "Connect them (drag one end onto the other), or move one away");
 }
 
-/** The other end a link names, or null when it is gone. */
+/** A neighbour's ends, or none when they can't be read. Checking the neighbour itself throws, so the failure is reported there. */
+function neighbourPorts(elements: Elements, id: string, set: PackSet | undefined): IntegrityPort[] {
+  try {
+    return integrityPortsOf(elements, elements[id], set);
+  } catch {
+    return [];
+  }
+}
+
+/** The other end a link names, or null when it is gone or can't be read. */
 function linkedPort(elements: Elements, ref: PortRef, set: PackSet | undefined): IntegrityPort | null {
-  return integrityPortsOf(elements, elements[ref.elementId], set).find((p) => p.ref.port === ref.port) ?? null;
+  return neighbourPorts(elements, ref.elementId, set).find((p) => p.ref.port === ref.port) ?? null;
 }
 
 /**
@@ -314,7 +323,7 @@ export function elementIntegrityIssues(elements: Elements, el: BimElement, near:
     }
     for (const id of near(port.absolute, TOUCHING_MM)) {
       if (id === el.id) continue;
-      for (const other of integrityPortsOf(elements, elements[id], set)) {
+      for (const other of neighbourPorts(elements, id, set)) {
         const found = touchingIssue(port, other);
         if (found) out.push(found);
       }

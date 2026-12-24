@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { lengthText, triangulateSimplePolygon, type ConvexLoft, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
+import { closedEdges, consecutivePairs, ringNeighbours } from "@permitzip/bim-kernel/sequences";
 import { to } from "@permitzip/bim-units";
 import { profileProperties, type PrecastSection, type ProfilePoint } from "./sections-precast";
 
@@ -95,15 +96,12 @@ function stemsOf(sec: PrecastSection): readonly { readonly name: string; readonl
 
 /** True when every vertical line meets the outline in one interval (each catalogue profile does): a cut down through it leaves one piece. */
 function xMonotone(profile: readonly ProfilePoint[]): boolean {
-  const n = profile.length;
-  if (n < 3) return false;
-  let iMin = 0;
-  for (let i = 1; i < n; i++) if (profile[i]!.x < profile[iMin]!.x) iMin = i;
+  if (profile.length < 3) return false;
+  const { min } = xRange(profile);
+  const leftmost = profile.findIndex((p) => p.x === min);
   // From the leftmost corner the outline runs right to its rightmost, then back left, never turning back on the way.
   let phase = 0;
-  for (let k = 0; k < n; k++) {
-    const a = profile[(iMin + k) % n]!;
-    const b = profile[(iMin + k + 1) % n]!;
+  for (const [a, b] of closedEdges([...profile.slice(leftmost), ...profile.slice(0, leftmost)])) {
     const dx = b.x - a.x;
     if (phase === 0 && dx < -EPS) phase = 1;
     else if (phase === 1 && dx > EPS) return false;
@@ -127,9 +125,7 @@ export function blockoutSegments(profile: readonly ProfilePoint[], blockouts: re
   });
   const sorted = [...stations].sort((a, b) => a - b);
   const out: BlockoutSegment[] = [];
-  for (let k = 0; k + 1 < sorted.length; k++) {
-    const s0 = sorted[k]!;
-    const s1 = sorted[k + 1]!;
+  for (const [s0, s1] of consecutivePairs(sorted)) {
     if (s1 - s0 <= EPS) continue;
     let lo = min;
     let hi = max;
@@ -169,11 +165,9 @@ export function blockoutsProblem(sec: PrecastSection, lengthMm: number, blockout
     }
     if (b.depthMm >= width - ROUNDING) return `Blockout ${n} is ${len(b.depthMm)} deep, as deep as ${name} is wide (${len(width)}): it would cut it through.`;
   }
-  for (let i = 0; i < blockouts.length; i++) {
-    for (let j = i + 1; j < blockouts.length; j++) {
-      const a = blockouts[i]!;
-      const b = blockouts[j]!;
-      if (a.side !== b.side) continue;
+  for (const [i, a] of blockouts.entries()) {
+    for (const [j, b] of blockouts.entries()) {
+      if (j <= i || a.side !== b.side) continue;
       if (a.alongMm - a.lengthMm / 2 < b.alongMm + b.lengthMm / 2 - ROUNDING && b.alongMm - b.lengthMm / 2 < a.alongMm + a.lengthMm / 2 - ROUNDING) {
         return `Blockouts ${i + 1} and ${j + 1} overlap on the ${a.side} side of ${name}: make them one blockout.`;
       }
@@ -188,9 +182,7 @@ export function blockoutsProblem(sec: PrecastSection, lengthMm: number, blockout
       if (seg.lo >= stem.hi - ROUNDING) return `Blockout ${seg.right + 1} would cut ${sec.id}'s ${stem.name} away entirely: make it less than ${len(stem.hi - min, "down")} deep.`;
     }
   }
-  for (let k = 0; k + 1 < segments.length; k++) {
-    const a = segments[k]!;
-    const b = segments[k + 1]!;
+  for (const [a, b] of consecutivePairs(segments)) {
     if (Math.min(a.hi, b.hi) - Math.max(a.lo, b.lo) <= ROUNDING) {
       const left = a.left >= 0 ? a.left : b.left;
       const right = a.right >= 0 ? a.right : b.right;
@@ -268,10 +260,7 @@ interface RefinedPoint {
 /** The outline with a corner added wherever an edge crosses one of the vertical lines `cuts`, counterclockwise as given. */
 function refine(profile: readonly ProfilePoint[], cuts: readonly number[]): readonly RefinedPoint[] {
   const out: RefinedPoint[] = [];
-  const n = profile.length;
-  for (let e = 0; e < n; e++) {
-    const a = profile[e]!;
-    const b = profile[(e + 1) % n]!;
+  for (const [e, [a, b]] of closedEdges(profile).entries()) {
     out.push({ p: a, edge: e, i: out.length });
     const hits: { t: number; p: ProfilePoint }[] = [];
     for (const c of cuts) {
@@ -295,9 +284,7 @@ function clipConvex(ring: readonly ProfilePoint[], lo: number, hi: number): Prof
   let pts: ProfilePoint[] = [...ring];
   for (const [bound, keep] of [[lo, (x: number) => x >= lo] as const, [hi, (x: number) => x <= hi] as const]) {
     const next: ProfilePoint[] = [];
-    for (let i = 0; i < pts.length; i++) {
-      const a = pts[i]!;
-      const b = pts[(i + 1) % pts.length]!;
+    const clipEdge = (a: ProfilePoint, b: ProfilePoint) => {
       const ka = keep(a.x);
       const kb = keep(b.x);
       if (ka) next.push(a);
@@ -305,30 +292,39 @@ function clipConvex(ring: readonly ProfilePoint[], lo: number, hi: number): Prof
         const t = (bound - a.x) / (b.x - a.x);
         next.push({ x: bound, y: a.y + t * (b.y - a.y) });
       }
+    };
+    const first = pts[0];
+    let from: ProfilePoint | undefined;
+    for (const to of pts) {
+      if (from) clipEdge(from, to);
+      from = to;
     }
+    if (from && first) clipEdge(from, first);
     pts = next;
     if (pts.length < 3) return [];
   }
-  return pts.filter((q, i) => {
-    const prev = pts[(i + pts.length - 1) % pts.length]!;
-    return Math.hypot(q.x - prev.x, q.y - prev.y) > 1e-6;
+  let prev = pts.at(-1);
+  return pts.filter((q) => {
+    const apart = !prev || Math.hypot(q.x - prev.x, q.y - prev.y) > 1e-6;
+    prev = q;
+    return apart;
   });
 }
 
-/** Triangles of a simple ring by its own corners (collinear ones kept), or null when ear clipping can't cover it exactly. */
-function capTriangles(ring: readonly ProfilePoint[]): readonly (readonly [number, number, number])[] | null {
+/** Triangles of a simple ring, as its own corners (collinear ones kept), or null when ear clipping can't cover it exactly. */
+function capTriangles(ring: readonly ProfilePoint[]): readonly (readonly [ProfilePoint, ProfilePoint, ProfilePoint])[] | null {
   const key = (q: { readonly x: number; readonly y: number }) => `${q.x},${q.y}`;
-  const slot = new Map(ring.map((q, i) => [key(q), i] as const));
+  const corners = new Map(ring.map((q) => [key(q), q] as const));
   const tris = triangulateSimplePolygon(ring.map((q) => ({ x: q.x, y: q.y })), true);
-  const out: [number, number, number][] = [];
+  const out: [ProfilePoint, ProfilePoint, ProfilePoint][] = [];
   let area = 0;
   for (const [a, b, c] of tris) {
-    const ia = slot.get(key(a));
-    const ib = slot.get(key(b));
-    const ic = slot.get(key(c));
-    if (ia === undefined || ib === undefined || ic === undefined) return null;
+    const ra = corners.get(key(a));
+    const rb = corners.get(key(b));
+    const rc = corners.get(key(c));
+    if (!ra || !rb || !rc) return null;
     area += Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2;
-    out.push([ia, ib, ic]);
+    out.push([ra, rb, rc]);
   }
   const want = profileProperties(ring).areaMm2;
   return Math.abs(area - want) <= 1e-6 * Math.max(1, want) ? out : null;
@@ -336,11 +332,15 @@ function capTriangles(ring: readonly ProfilePoint[]): readonly (readonly [number
 
 /** A ring with its straight-through corners dropped (a fallback for the caps). */
 function withoutCollinear(ring: readonly ProfilePoint[]): ProfilePoint[] {
-  return ring.filter((q, i) => {
-    const a = ring[(i + ring.length - 1) % ring.length]!;
-    const b = ring[(i + 1) % ring.length]!;
-    return Math.abs((q.x - a.x) * (b.y - a.y) - (b.x - a.x) * (q.y - a.y)) > 1e-9 * Math.max(1, Math.hypot(b.x - a.x, b.y - a.y) ** 2);
-  });
+  return ringNeighbours(ring)
+    .filter(([a, q, b]) => Math.abs((q.x - a.x) * (b.y - a.y) - (b.x - a.x) * (q.y - a.y)) > 1e-9 * Math.max(1, Math.hypot(b.x - a.x, b.y - a.y) ** 2))
+    .map(([, q]) => q);
+}
+
+/** A place along the member where stretches start or end: its number and its distance. */
+interface Station {
+  readonly k: number;
+  readonly s: number;
 }
 
 /**
@@ -371,18 +371,23 @@ export function blockedOutSweep(
   const { min, max } = xRange(profile);
   const cuts = [...new Set(segments.flatMap((s) => [s.lo, s.hi]).filter((c) => c > min + EPS && c < max - EPS))];
   const refined = refine(profile, cuts);
-  const stations = [segments[0]!.s0, ...segments.map((s) => s.s1)];
+  // A stretch starts at the station where the one before it ends, so the two share their corners.
+  const stretches: { readonly seg: BlockoutSegment; readonly start: Station; readonly end: Station }[] = [];
+  for (const [k, seg] of segments.entries()) {
+    const from = stretches.at(-1)?.end ?? { k, s: seg.s0 };
+    stretches.push({ seg, start: from, end: { k: k + 1, s: seg.s1 } });
+  }
   const world = (q: ProfilePoint, s: number): readonly [number, number, number] => [start.x + ux * s + nx * q.x, start.y + uy * s + ny * q.x, zStart + ((zEnd - zStart) * s) / len + q.y];
 
   const positionsMm: number[] = [];
   const indices: number[] = [];
   const welded = new Map<string, number>();
   /** A corner of one plane of the body, shared by that plane's triangles only. */
-  const vertex = (plane: string, q: ProfilePoint, k: number): number => {
-    const key = `${plane}|${q.x},${q.y}|${k}`;
+  const vertex = (plane: string, q: ProfilePoint, at: Station): number => {
+    const key = `${plane}|${q.x},${q.y}|${at.k}`;
     const hit = welded.get(key);
     if (hit !== undefined) return hit;
-    const [x, y, z] = world(q, stations[k]!);
+    const [x, y, z] = world(q, at.s);
     positionsMm.push(x, y, z);
     const i = positionsMm.length / 3 - 1;
     welded.set(key, i);
@@ -392,22 +397,19 @@ export function blockedOutSweep(
   // The long faces: each edge of each stretch's section swept along it. An edge of the profile is
   // that profile edge's plane; an edge across a gap the cut left is the blockout's face at that cut.
   const n = refined.length;
-  segments.forEach((seg, k) => {
-    const ring = slabRing(refined, seg.lo, seg.hi);
-    for (let j = 0; j < ring.length; j++) {
-      const a = ring[j]!;
-      const b = ring[(j + 1) % ring.length]!;
+  for (const { seg, start: from, end: to } of stretches) {
+    for (const [a, b] of closedEdges(slabRing(refined, seg.lo, seg.hi))) {
       const plane = (a.i + 1) % n === b.i ? `e${a.edge}` : `x${a.p.x}${b.p.y > a.p.y ? "+" : "-"}`;
-      const s0 = vertex(plane, a.p, k);
-      const s1 = vertex(plane, b.p, k);
-      const e1 = vertex(plane, b.p, k + 1);
-      const e0 = vertex(plane, a.p, k + 1);
+      const s0 = vertex(plane, a.p, from);
+      const s1 = vertex(plane, b.p, from);
+      const e1 = vertex(plane, b.p, to);
+      const e0 = vertex(plane, a.p, to);
       indices.push(s0, s1, e1, s0, e1, e0);
     }
-  });
+  }
 
   // The faces across the member: its two ends, and at each blockout end the part of one section the next one lacks.
-  const across = (lo: number, hi: number, k: number, facesEnd: boolean) => {
+  const across = (lo: number, hi: number, at: Station, facesEnd: boolean) => {
     if (hi - lo <= EPS) return;
     let ring = slabRing(refined, lo, hi).map((q) => q.p);
     let tris = capTriangles(ring);
@@ -416,10 +418,19 @@ export function blockedOutSweep(
       tris = capTriangles(ring);
     }
     if (!tris) return;
-    const plane = `c${k}${facesEnd ? "+" : "-"}${lo},${hi}`;
-    const at = ring.map((q) => vertex(plane, q, k));
+    const plane = `c${at.k}${facesEnd ? "+" : "-"}${lo},${hi}`;
+    const indicesByPoint = new Map<ProfilePoint, number>();
+    const indexOf = (q: ProfilePoint) => {
+      const known = indicesByPoint.get(q);
+      if (known !== undefined) return known;
+      const index = vertex(plane, q, at);
+      indicesByPoint.set(q, index);
+      return index;
+    };
+    // Number the corners in the ring's order, whatever order the triangles use them in.
+    for (const q of ring) indexOf(q);
     // Counterclockwise in (across, up) faces along the member: an end-facing face as is, a start-facing one reversed.
-    for (const [a, b, c] of tris) indices.push(...(facesEnd ? [at[a]!, at[b]!, at[c]!] : [at[a]!, at[c]!, at[b]!]));
+    for (const [a, b, c] of tris) indices.push(indexOf(a), indexOf(facesEnd ? b : c), indexOf(facesEnd ? c : b));
   };
   const minus = (a: BlockoutSegment, b: BlockoutSegment | undefined): (readonly [number, number])[] => {
     if (!b) return [[a.lo, a.hi]];
@@ -428,11 +439,11 @@ export function blockedOutSweep(
     if (b.hi < a.hi - EPS) out.push([Math.max(a.lo, b.hi), a.hi]);
     return out;
   };
-  for (let k = 0; k <= segments.length; k++) {
-    const before = segments[k - 1];
-    const after = segments[k];
-    if (before) for (const [lo, hi] of minus(before, after)) across(lo, hi, k, true);
-    if (after) for (const [lo, hi] of minus(after, before)) across(lo, hi, k, false);
+  for (let k = 0; k <= stretches.length; k++) {
+    const before = stretches[k - 1];
+    const after = stretches[k];
+    if (before) for (const [lo, hi] of minus(before.seg, after?.seg)) across(lo, hi, before.end, true);
+    if (after) for (const [lo, hi] of minus(after.seg, before?.seg)) across(lo, hi, after.start, false);
   }
 
   // The convex pieces: each convex section of the profile, clipped to each stretch's section, swept along it.
@@ -457,16 +468,9 @@ export function blockedOutPlanOutline(profile: readonly ProfilePoint[], blockout
   const pts: { s: number; x: number }[] = [];
   for (const seg of segments) pts.push({ s: seg.s0, x: seg.lo }, { s: seg.s1, x: seg.lo });
   for (const seg of [...segments].reverse()) pts.push({ s: seg.s1, x: seg.hi }, { s: seg.s0, x: seg.hi });
-  const dedup = pts.filter((q, i) => {
-    const prev = pts[(i + pts.length - 1) % pts.length]!;
-    return Math.abs(q.s - prev.s) > EPS || Math.abs(q.x - prev.x) > EPS;
-  });
+  const dedup = ringNeighbours(pts).filter(([prev, q]) => Math.abs(q.s - prev.s) > EPS || Math.abs(q.x - prev.x) > EPS).map(([, q]) => q);
   // Drop corners a straight edge runs through.
-  return dedup.filter((q, i) => {
-    const a = dedup[(i + dedup.length - 1) % dedup.length]!;
-    const b = dedup[(i + 1) % dedup.length]!;
-    return Math.abs((q.s - a.s) * (b.x - a.x) - (b.s - a.s) * (q.x - a.x)) > EPS;
-  });
+  return ringNeighbours(dedup).filter(([a, q, b]) => Math.abs((q.s - a.s) * (b.x - a.x) - (b.s - a.s) * (q.x - a.x)) > EPS).map(([, q]) => q);
 }
 
 /** The stretches, `[s0, s1]` along the member, where a line `x` across it is still in the member's widest section (a stem's face drawn hidden in plan). */

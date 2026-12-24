@@ -61,6 +61,7 @@ import {
   type SweepState,
   type Vec3,
 } from "@permitzip/bim-kernel";
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
 import { areaConvexPieces, isConvexRing } from "./geometry/area-pieces";
 import { profiledWallPieces } from "./geometry/wall-pieces";
 import { aabbOfPoints, boxConvex, growAabb, hullConvex, loftConvex, p3, prismConvex, type Aabb, type Convex, type P3 } from "./geometry/convex";
@@ -335,18 +336,18 @@ export function convexHull2(points: ReadonlyArray<{ readonly x: number; readonly
   const pts = [...points].map((q) => ({ x: q.x, y: q.y })).sort((a, b) => a.x - b.x || a.y - b.y);
   if (pts.length < 3) return pts;
   const cross = (o: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-  const lower: Array<{ x: number; y: number }> = [];
-  for (const q of pts) {
-    while (lower.length >= 2 && cross(lower[lower.length - 2]!, lower[lower.length - 1]!, q) <= 0) lower.pop();
-    lower.push(q);
-  }
-  const upper: Array<{ x: number; y: number }> = [];
-  for (let i = pts.length - 1; i >= 0; i--) {
-    const q = pts[i]!;
-    while (upper.length >= 2 && cross(upper[upper.length - 2]!, upper[upper.length - 1]!, q) <= 0) upper.pop();
-    upper.push(q);
-  }
-  return [...lower.slice(0, -1), ...upper.slice(0, -1)];
+  type Point = (typeof pts)[number];
+  const inside = (a: Point | undefined, b: Point | undefined, q: Point) => a !== undefined && b !== undefined && cross(a, b, q) <= 0;
+  // One side of the hull, without its last point: the other side starts there.
+  const side = (ordered: readonly Point[]) => {
+    const kept: Point[] = [];
+    for (const q of ordered) {
+      while (inside(kept.at(-2), kept.at(-1), q)) kept.pop();
+      kept.push(q);
+    }
+    return kept.slice(0, -1);
+  };
+  return [...side(pts), ...side([...pts].reverse())];
 }
 
 /** A part's mounted feature primitives, or the reason they don't resolve. */
@@ -358,6 +359,7 @@ export function partPrimitives(type: PartTypeElement, part: PartInstance): { pri
     const extras = part.intakes || type.definition.connectors.some(c => c.intake) ? placedIntakePrimitives(type, part) : [];
     return { prims, extras };
   } catch (err) {
+    // not skipped: the caller gets the reason, and part-draws-nothing reports it
     return { error: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -492,24 +494,26 @@ function runOutsideWall(a: RunPoint, b: RunPoint, size: RunSize, w: WallBody, ou
   };
   const p = toLocal(a);
   const q = toLocal(b);
-  const lo = [0, -w.half, w.baseZ];
-  const hi = [w.length, w.half, w.topZ];
+  const axes = [
+    [p[0], q[0], 0, w.length],
+    [p[1], q[1], -w.half, w.half],
+    [p[2], q[2], w.baseZ, w.topZ],
+  ] as const;
   // Liang-Barsky: the part of a..b inside the box is [t0, t1], empty when t0 >= t1.
   let t0 = 0;
   let t1 = 1;
-  for (let i = 0; i < 3; i++) {
-    const p0 = p[i]!;
-    const d = q[i]! - p0;
+  for (const [p0, p1, lo, hi] of axes) {
+    const d = p1 - p0;
     if (Math.abs(d) < 1e-12) {
-      if (p0 < lo[i]! || p0 > hi[i]!) {
+      if (p0 < lo || p0 > hi) {
         t0 = 1;
         t1 = 0;
         break;
       }
       continue;
     }
-    const ta = (lo[i]! - p0) / d;
-    const tb = (hi[i]! - p0) / d;
+    const ta = (lo - p0) / d;
+    const tb = (hi - p0) / d;
     t0 = Math.max(t0, Math.min(ta, tb));
     t1 = Math.min(t1, Math.max(ta, tb));
   }
@@ -532,9 +536,9 @@ interface WallLocalPoint {
 
 /** Sutherland-Hodgman clip of a 2D polygon against the half-plane `signedDist(p) >= 0`. */
 function clipHalfPlane(poly: readonly WallLocalPoint[], signedDist: (p: WallLocalPoint) => number): WallLocalPoint[] {
-  if (poly.length < 3) return [];
+  let prev = poly.at(-1);
+  if (!prev || poly.length < 3) return [];
   const out: WallLocalPoint[] = [];
-  let prev = poly[poly.length - 1]!;
   let prevD = signedDist(prev);
   for (const cur of poly) {
     const curD = signedDist(cur);
@@ -554,9 +558,7 @@ function clipHalfPlane(poly: readonly WallLocalPoint[], signedDist: (p: WallLoca
 
 function localArea2(poly: readonly WallLocalPoint[]): number {
   let sum = 0;
-  for (let i = 0; i < poly.length; i++) {
-    const a = poly[i]!;
-    const b = poly[(i + 1) % poly.length]!;
+  for (const [a, b] of closedEdges(poly)) {
     sum += a.u * b.v - b.u * a.v;
   }
   return Math.abs(sum) / 2;
@@ -746,8 +748,8 @@ export function isSweptElbow(el: RunFitting): boolean {
   return el.fittingType === "elbow" && !!el.family && el.ports.every(port => len3(sub3(el.position, port.position)) < 1);
 }
 
-/** The element as a body, or null when it has no body the lint tests (annotations, documents, systems). */
-export function elementShape(elements: Elements, el: BimElement, levelElevationByName: (name: string) => number | null): ElementShape | null {
+/** The element as a body, or null when it has no body the lint tests (annotations, documents, systems). `onError` hears why an add-on's body couldn't be built. */
+export function elementShape(elements: Elements, el: BimElement, levelElevationByName: (name: string) => number | null, onError?: (err: unknown) => void): ElementShape | null {
   switch (el.kind) {
     case "run_segment": {
       const z = levelElevation(elements, el.levelId);
@@ -994,21 +996,22 @@ export function elementShape(elements: Elements, el: BimElement, levelElevationB
         { x: el.end.x + nx, y: el.end.y + ny },
         { x: el.end.x - nx, y: el.end.y - ny },
         { x: el.start.x - nx, y: el.start.y - ny },
-      ];
+      ] as const;
+      const [startLeft, endLeft, endRight, startRight] = outline;
       const piece =
         Math.abs(zTopEnd - zTopStart) > 1e-6
           ? loftConvex(
               [
-                p3(outline[0]!.x, outline[0]!.y, zTopStart - depth),
-                p3(outline[1]!.x, outline[1]!.y, zTopEnd - depth),
-                p3(outline[2]!.x, outline[2]!.y, zTopEnd - depth),
-                p3(outline[3]!.x, outline[3]!.y, zTopStart - depth),
+                p3(startLeft.x, startLeft.y, zTopStart - depth),
+                p3(endLeft.x, endLeft.y, zTopEnd - depth),
+                p3(endRight.x, endRight.y, zTopEnd - depth),
+                p3(startRight.x, startRight.y, zTopStart - depth),
               ],
               [
-                p3(outline[0]!.x, outline[0]!.y, zTopStart),
-                p3(outline[1]!.x, outline[1]!.y, zTopEnd),
-                p3(outline[2]!.x, outline[2]!.y, zTopEnd),
-                p3(outline[3]!.x, outline[3]!.y, zTopStart),
+                p3(startLeft.x, startLeft.y, zTopStart),
+                p3(endLeft.x, endLeft.y, zTopEnd),
+                p3(endRight.x, endRight.y, zTopEnd),
+                p3(startRight.x, startRight.y, zTopStart),
               ],
             )
           : prismConvex(outline, zTopStart - depth, zTopStart);
@@ -1046,7 +1049,7 @@ export function elementShape(elements: Elements, el: BimElement, levelElevationB
     }
     default:
       if (typeof el.kind !== "string" || !el.kind.includes(".")) return null;
-      return roofShape(elements, el) ?? addOnKindShape(elements, el, levelElevationByName);
+      return roofShape(elements, el) ?? addOnKindShape(elements, el, levelElevationByName, onError);
   }
 }
 
@@ -1055,14 +1058,16 @@ export function elementShape(elements: Elements, el: BimElement, levelElevationB
  * convex part of its section along each leg). Those pieces are what the clash check tests, never the mesh's hull,
  * which would fill the ring a cornice runs round. A kind whose body gives no pieces stays out of the check, as before.
  */
-function addOnKindShape(elements: Elements, el: BimElement, levelElevationByName: (name: string) => number | null): ElementShape | null {
+function addOnKindShape(elements: Elements, el: BimElement, levelElevationByName: (name: string) => number | null, onError?: (err: unknown) => void): ElementShape | null {
   const face = kindRowOf(el.kind)?.solid;
   if (!face) return null;
   const at = placedFloor(elements, el as Parameters<typeof placedFloor>[1], levelElevationByName);
   let shape: ReturnType<typeof face>;
   try {
     shape = face(el, { elements, floorMm: at.floorMm, whole: true });
-  } catch {
+  } catch (err) {
+    // not skipped: the index keeps the reason, and clash-hard reports it
+    onError?.(err);
     return null;
   }
   if (shape?.form !== "mesh" || !shape.convex?.length) return null;

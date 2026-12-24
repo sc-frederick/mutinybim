@@ -1,4 +1,5 @@
 import { canonicalJson, CONTENT_DIGEST_RE, contentDigestOf, matchesContentDigest, sha256HexOf, type CameraPath, type ModelState } from "@permitzip/bim-kernel";
+import { consecutivePairs } from "@permitzip/bim-kernel/sequences";
 import { z } from "zod";
 import { decisionCameraPath } from "./decision-camera";
 import { LintEngine } from "./engine";
@@ -50,10 +51,9 @@ export interface DecisionReview {
 
 /** An ordered log pins each decision to its own model snapshot. Several checks can follow one edit. */
 export const decisionLogSchema = z.array(checkDecisionSchema).min(1).superRefine((rows, ctx) => {
-  for (let i = 1; i < rows.length; i++) {
-    const prev = rows[i - 1]!, row = rows[i]!;
+  for (const [i, [prev, row]] of consecutivePairs(rows).entries()) {
     if (row.sequence <= prev.sequence || row.modelId !== prev.modelId || row.revision < prev.revision) {
-      ctx.addIssue({ code: "custom", path: [i], message: "Expected ordered decisions on one model" });
+      ctx.addIssue({ code: "custom", path: [i + 1], message: "Expected ordered decisions on one model" });
     }
   }
 });

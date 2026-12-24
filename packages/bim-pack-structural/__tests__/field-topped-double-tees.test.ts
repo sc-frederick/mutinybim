@@ -17,7 +17,7 @@
 import { buildViewScene, measureElement, type BimElement } from "@permitzip/bim-kernel";
 import { to } from "@permitzip/bim-units";
 import { twoLevels } from "../../bim-kernel/__tests__/a13a-fixtures";
-import { doubleTeeOfWidth, doubleTeeWidthRange, frameOf, PRECAST_BEAM_BODY, PRECAST_SECTIONS, precastSectionById, precastSectionOf, profileProperties, STRUCT_PARAMETER_SET, type PrecastSection } from "../src";
+import { doubleTeeOfWidth, doubleTeeWidthRange, frameOf, PRECAST_BEAM_BODY, PRECAST_SECTIONS, precastSectionById, precastSectionOf, profileProperties, STRUCT_PARAMETER_SET, withFlangeWidth, type PrecastSection } from "../src";
 
 const IN = 25.4;
 const FT = 304.8;
@@ -94,6 +94,12 @@ describe("a double tee's flange width", () => {
     const flush = doubleTeeOfWidth(tee, range.minMm) as PrecastSection;
     expect(flush.profile).toHaveLength(10);
     expect(in2(flush)).toBeCloseTo(470.4 + 2 * 80.95, 8);
+  });
+
+  it("gives any other section back as it is, a script's own shape included", () => {
+    const own = { family: "custom", id: "X" };
+    expect(withFlangeWidth(own, 500)).toBe(own);
+    expect(withFlangeWidth({ id: "Y" }, 500)).toEqual({ id: "Y" });
   });
 });
 

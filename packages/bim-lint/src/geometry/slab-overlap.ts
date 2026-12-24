@@ -1,16 +1,15 @@
 import { clipPolygonToConvex, inspectPlanRings, type Slab } from "@permitzip/bim-kernel";
+import { consecutivePairs } from "@permitzip/bim-kernel/sequences";
 import { convexHull2 } from "../shapes";
 import { areaConvexPieces, type PlanPoint } from "./area-pieces";
 import { aabbOfPoints, aabbOverlap, measurePair, penetration, prismConvex, type Aabb, type Convex, type PairMeasure } from "./convex";
 
 /** Polygon area relative to its first point, so remote project coordinates do not swamp small intersections. */
 function area(ring: readonly PlanPoint[]): number {
-  const first = ring[0];
+  const [first, ...rest] = ring;
   if (!first) return 0;
   let twice = 0;
-  for (let i = 1; i + 1 < ring.length; i++) {
-    const a = ring[i]!;
-    const b = ring[i + 1]!;
+  for (const [a, b] of consecutivePairs(rest)) {
     twice += (a.x - first.x) * (b.y - first.y) - (b.x - first.x) * (a.y - first.y);
   }
   return Math.abs(twice) / 2;

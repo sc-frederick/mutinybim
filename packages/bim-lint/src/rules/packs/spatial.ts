@@ -1,6 +1,7 @@
 import { DEDICATED_SPACE_RULE, clearanceFaceElevation, clearancePurpose, derivedZonesOfHost, derivedZoneTop, disciplineOfCategory, elementsOfKind, hostName, hostState, isAnalyticalStandIn, lengthText, partBaseMm, partClearances, partSweep, unitSystemOf, type BimElement, type Discipline, type PartInstance, type PlacedClearance, type PartPosition, type PartTypeDefinition } from "@permitzip/bim-kernel";
 import { sweepHasReach, sweptEnclosure } from "../../clearance-reach";
 import { openingKeepOutZones, type Opening } from "@permitzip/bim-kernel";
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
 import { measurePair, prismConvex, type Aabb, type Convex } from "../../geometry/convex";
 import { linkedClearanceMiss, linkedTopAt } from "../../geometry/linked-faces";
 import type { BodyRecord } from "../../index-state";
@@ -126,21 +127,13 @@ function linkedRelation(ctx: RuleContext, body: BodyRecord, part: PartInstance):
   }
   const ring = convexHull2(pieces.flatMap((piece) => piece.points));
   if (ring.length < 3) return null;
-  const area = Math.abs(ring.reduce((sum, q, i) => {
-    const r = ring[(i + 1) % ring.length]!;
-    return sum + q.x * r.y - r.x * q.y;
-  }, 0)) / 2;
+  const edges = closedEdges(ring);
+  const twice = edges.reduce((sum, [q, r]) => sum + q.x * r.y - r.x * q.y, 0);
+  const area = Math.abs(twice) / 2;
   const footprint = (own.max.x - own.min.x) * (own.max.y - own.min.y);
   if (area < 4 * footprint) return null;
-  const sign = Math.sign(ring.reduce((sum, q, i) => {
-    const r = ring[(i + 1) % ring.length]!;
-    return sum + q.x * r.y - r.x * q.y;
-  }, 0));
-  const inside = (x: number, y: number) =>
-    ring.every((q, i) => {
-      const r = ring[(i + 1) % ring.length]!;
-      return sign * ((r.x - q.x) * (y - q.y) - (r.y - q.y) * (x - q.x)) >= -1e-6;
-    });
+  const sign = Math.sign(twice);
+  const inside = (x: number, y: number) => edges.every(([q, r]) => sign * ((r.x - q.x) * (y - q.y) - (r.y - q.y) * (x - q.x)) >= -1e-6);
   const corners = [[own.min.x, own.min.y], [own.max.x, own.min.y], [own.max.x, own.max.y], [own.min.x, own.max.y]] as const;
   return corners.every(([x, y]) => inside(x, y)) ? "surrounds" : null;
 }

@@ -2,7 +2,7 @@
 import { z } from "zod";
 import {
   asElementId, draftElements, finish, guard, isLiveElement, refuse, surfaceFaceRow, TrackedReader,
-  type BimElement, type ElementKindItem,
+  type ElementKindItem, type ModelElementBase,
 } from "@permitzip/bim-kernel";
 import type { PackCommandDef } from "@permitzip/bim-pack/runtime";
 
@@ -15,6 +15,21 @@ const command = z.object({ type: z.literal(CREATE_COLUMN_HEAD_CONTACT), ...field
 // Remember which kind must be present in a partial read before declaring a target missing.
 const record = z.object({ kind: z.literal(COLUMN_HEAD_CONTACT), ...fields, targetKind: id });
 export type ColumnHeadContact = z.output<typeof record>;
+
+/** The stored record. A newer peer or an import may have written it, so `readColumnHeadContact` checks its fields. */
+interface StoredColumnHeadContact extends ModelElementBase {
+  readonly kind: typeof COLUMN_HEAD_CONTACT;
+  readonly columnId?: unknown;
+  readonly targetId?: unknown;
+  readonly targetKind?: unknown;
+  readonly clearanceMm?: unknown;
+}
+
+declare module "@permitzip/bim-kernel/types" {
+  interface AddOnElementTypes {
+    [COLUMN_HEAD_CONTACT]: StoredColumnHeadContact;
+  }
+}
 
 export function readColumnHeadContact(el: object): ColumnHeadContact | null {
   const result = record.safeParse(el);
@@ -57,7 +72,7 @@ export const COLUMN_HEAD_CONTACT_COMMAND: PackCommandDef = {
         columnId, targetId, targetKind: target.kind,
         ...(clearanceMm !== undefined && { clearanceMm }),
         ...(column.partition && { partition: column.partition }),
-      } as unknown as BimElement;
+      };
       return finish(reader, working, [key], [], () => [], {
         summary: [`Marked the head of column ${columnId} for a contact check against ${targetId}.`],
       });

@@ -32,17 +32,19 @@ const EPS_MM = 1e-6;
 
 /** Accept only a convex boundary in cyclic order. Never fill a notch or a crossed ring. */
 export function convexBoundary(points: readonly Vec2[]): Vec2[] | null {
-  if (points.length < 3 || points.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y))) return null;
+  const [first] = points;
+  if (!first || points.length < 3 || points.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y))) return null;
   const hull = convexHull2(points);
   const n = hull.length;
-  if (n !== points.length || n < 3) return null;
-  const start = hull.findIndex(p => p.x === points[0]!.x && p.y === points[0]!.y);
+  const [origin] = hull;
+  if (!origin || n !== points.length) return null;
+  const start = hull.findIndex(p => p.x === first.x && p.y === first.y);
   const follows = (step: number) => points.every((p, i) => {
-    const q = hull[(start + step * i + n) % n]!;
-    return q.x === p.x && q.y === p.y;
+    const q = hull[(start + step * i + n) % n];
+    return q?.x === p.x && q.y === p.y;
   });
   if (!follows(1) && !follows(-1)) return null;
-  const area = signedPolygonArea(hull.map(p => sub(p, hull[0]!)));
+  const area = signedPolygonArea(hull.map(p => sub(p, origin)));
   return Number.isFinite(area) && area > 1e-6 ? hull : null;
 }
 
@@ -86,8 +88,9 @@ export function planarGap(a: CutPlate, b: CutPlate, face: "top" | "underside", p
   const clip = convexBoundary(patch);
   const source = convexBoundary(a.outline);
   const target = convexBoundary(projected);
-  if (!clip || !source || !target) return null;
-  const area = (poly: readonly Vec2[]) => Math.abs(signedPolygonArea(poly.map(p => sub(p, patch[0]!))));
+  const [origin] = patch;
+  if (!origin || !clip || !source || !target) return null;
+  const area = (poly: readonly Vec2[]) => Math.abs(signedPolygonArea(poly.map(p => sub(p, origin))));
   const patchArea = area(patch);
   const interfaceAreaM2 = patchArea * norm / 1e6;
   const left = regions(a), right = regions(b);

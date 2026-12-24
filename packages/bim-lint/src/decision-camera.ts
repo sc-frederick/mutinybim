@@ -1,4 +1,5 @@
 import { cameraPathSchema, type CameraKeyframe, type CameraPath } from "@permitzip/bim-kernel";
+import { consecutivePairs, ringNeighbours } from "@permitzip/bim-kernel/sequences";
 import { aabbOfPoints, aabbOverlap, growAabb, p3, unionAabb, type Aabb, type P3 } from "./geometry/convex";
 
 const RADIUS_MM = 250;
@@ -26,13 +27,15 @@ function clears(a: P3, b: P3, c: P3, d: P3, solids: readonly Aabb[], depth = 0):
 type NearbySolids = readonly Aabb[] | ((box: Aabb) => readonly Aabb[]);
 
 function safe(path: CameraPath, solids: NearbySolids): boolean {
-  const rows = path.keyframes, n = rows.length;
-  const eye = (i: number) => rows[path.loop ? (i + n) % n : Math.min(n - 1, Math.max(0, i))]!.eyeMm;
-  for (let i = 0; i < n - 1; i++) {
-    const a = eye(i - 1), b = eye(i), c = eye(i + 1), d = eye(i + 2);
+  const rows = path.keyframes;
+  for (const [[before, from], [, to, after]] of consecutivePairs(ringNeighbours(rows))) {
+    // A path that doesn't loop has no knot past its ends, so the end stands in for it.
+    const a = (!path.loop && from === rows[0] ? from : before).eyeMm;
+    const d = (!path.loop && to === rows.at(-1) ? to : after).eyeMm;
+    const b = from.eyeMm, c = to.eyeMm;
     // A repeated knot sets the neighboring tangents but has no playback interval
     // of its own. Keep checking real holds, whose spline can leave the endpoints.
-    if (rows[i]!.timeSec === rows[i + 1]!.timeSec && b.x === c.x && b.y === c.y && b.z === c.z) continue;
+    if (from.timeSec === to.timeSec && b.x === c.x && b.y === c.y && b.z === c.z) continue;
     const u = control(a, b, c), v = control(d, c, b);
     // The Bezier control hull includes spline overshoot outside the chord.
     const near = typeof solids === "function" ? solids(growAabb(aabbOfPoints([b, u, v, c]), RADIUS_MM + 1e-6)) : solids;

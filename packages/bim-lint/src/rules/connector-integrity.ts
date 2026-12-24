@@ -1,6 +1,7 @@
 import { elementIntegrityIssues, type BimElement, type ElementKind, type ConnectorIntegrityCheck, type ConnectorIntegrityIssue, type RunPoint } from "@permitzip/bim-kernel";
 import { p3 } from "../geometry/convex";
 import { clip, feet } from "./format";
+import { emitNotChecked } from "./not-checked";
 import type { RuleContext, RuleDef } from "./registry";
 
 /**
@@ -32,13 +33,7 @@ function issuesOf(ctx: RuleContext, el: BimElement): readonly ConnectorIntegrity
     for (const b of ctx.bodiesNear({ min: p3(at.x - r, at.y - r, at.z - r), max: p3(at.x + r, at.y + r, at.z + r) })) if (b.elementId !== null) ids.push(b.elementId);
     return ids;
   };
-  let found: readonly ConnectorIntegrityIssue[];
-  try {
-    found = elementIntegrityIssues(ctx.model.elements, el, near);
-  } catch (err) {
-    console.error("[bim-lint] connector integrity could not be checked for an element", { elementId: el.id, err });
-    found = [];
-  }
+  const found = elementIntegrityIssues(ctx.model.elements, el, near);
   byId.set(el.id, found);
   return found;
 }
@@ -54,7 +49,15 @@ function inEdit(ctx: RuleContext, el: BimElement): boolean {
 
 function emitAll(ctx: RuleContext, el: BimElement, rule: string, checks: readonly ConnectorIntegrityCheck[]): void {
   if (!inEdit(ctx, el)) return;
-  for (const issue of issuesOf(ctx, el)) {
+  let issues: readonly ConnectorIntegrityIssue[];
+  try {
+    issues = issuesOf(ctx, el);
+  } catch (err) {
+    console.error("[bim-lint] connector integrity could not be checked for an element", { elementId: el.id, err });
+    emitNotChecked(ctx, rule, el.id, `${el.id}'s connections not checked`, err);
+    return;
+  }
+  for (const issue of issues) {
     if (!checks.includes(issue.check)) continue;
     const ids = issue.elementIds.filter((id) => ctx.model.elements[id] !== undefined);
     ctx.emit({

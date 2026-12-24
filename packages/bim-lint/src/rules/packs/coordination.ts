@@ -1,4 +1,5 @@
 import { faceHoldsUp, inspectPlanRings, planHostHoles, pointInOutline, portInfo, surfaceFaceRow, type PortRef, lineLikeOf, linkedCopyLine, wallRecessOf, pipeRow, tradeSizeEnvelope, wallBodyProfile, wallSpan, elementsOfKind, fineLengthText, hostVoidsOf, hostState, isAnalyticalStandIn, isOpeningAccessory, partFootprint, organizationOf, phaseCoversOverlap, lengthText, sizeHeight, sizeWidth, unitSystemOf, SEATED_TOLERANCE_MM, type BimElement, type ModelState, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
 import { growAabb, pointsInBand, sharedCentre, type Aabb, type Convex, type P3, type PairMeasure } from "../../geometry/convex";
 import { linkedFaceCrossing } from "../../geometry/linked-faces";
 import { footprintArea, sharedFootprintArea, type Footprint } from "../../geometry/footprint-overlap";
@@ -9,6 +10,7 @@ import type { BodyRecord } from "../../index-state";
 import { clashSize, boreEntries, convexHull2, isHollowBody, isHollowPart, partApproximation, levelElevation, roofOpeningPieces, wallHeightsAt } from "../../shapes";
 import { FIT_SLACK_MM, fitInStudSpace, studOverrunWords, withinWallHeights, type StudOverrun } from "../../stud-space";
 import { clip, feet } from "../format";
+import { emitNotChecked } from "../not-checked";
 import type { RuleContext, RuleDef } from "../registry";
 import { finish, type Steps } from "../../turns";
 import { linkedDrawingRules } from "./linked-drawings";
@@ -253,15 +255,12 @@ function matchOpening(model: ModelState, el: BimElement, wall: Extract<BimElemen
     const cut = model.elements[v.elementId];
     if (!cut || !phaseCoversOverlap(organizationOf(model), cut, el, wall)) continue;
     const up = body.z - voidBase(wall, base, len, v.profile);
+    const edges = closedEdges(v.profile);
     let area = 0;
-    for (const [i, a] of v.profile.entries()) {
-      const b = v.profile[(i + 1) % v.profile.length]!;
-      area += a.x * b.y - b.x * a.y;
-    }
+    for (const [a, b] of edges) area += a.x * b.y - b.x * a.y;
     const turn = Math.sign(area);
     if (!turn) continue;
-    const fits = (along: number, height: number) => v.profile.every((a, i) => {
-      const b = v.profile[(i + 1) % v.profile.length]!;
+    const fits = (along: number, height: number) => edges.every(([a, b]) => {
       const x = turn * (b.y - a.y), y = turn * (a.x - b.x);
       const edge = Math.hypot(x, y);
       if (edge < 1e-9) return true;
@@ -495,9 +494,10 @@ function clipToHeight(poly: readonly { x: number; y: number }[], lo: number, hi:
 /** Only after SAT proves a clear gap: a run threading the bore does not need
  * the normal between-services clearance. Nearby runs outside still do. */
 function threadsShell(model: ModelState, run: BimElement | undefined, pieces: readonly Convex[]): boolean {
-  if (run?.kind !== "run_segment" || !isHollowBody(pieces)) return false;
-  const first = pieces[0]!;
-  const a = first.points[0]!, b = first.points[first.points.length / 2]!;
+  // The shell's first piece lists its ring at one end, then the ring at the other.
+  const rings = isHollowBody(pieces) ? pieces[0]?.points : undefined;
+  const a = rings?.[0], b = rings?.[rings.length / 2];
+  if (run?.kind !== "run_segment" || !a || !b) return false;
   const axis = { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z };
   const dot = (p: P3, q: P3) => p.x * q.x + p.y * q.y + p.z * q.z;
   const length2 = dot(axis, axis);
@@ -529,8 +529,7 @@ function threadsShell(model: ModelState, run: BimElement | undefined, pieces: re
   // Test the actual inner ring. A concave outside recess is not a bore.
   return boreEntries(pieces).some((ring) => {
     let inside = false;
-    for (let i = 0; i < ring.length; i++) {
-      const p = project(ring[i]!), q = project(ring[(i + 1) % ring.length]!);
+    for (const [p, q] of closedEdges(ring.map(project))) {
       if ((p.y > point.y) !== (q.y > point.y) &&
           point.x < p.x + (q.x - p.x) * (point.y - p.y) / (q.y - p.y)) inside = !inside;
     }
@@ -983,6 +982,14 @@ function plannedCount(model: ModelState): number {
   return n;
 }
 
+/** An element whose body failed to build is in no pair, so say once per run that nothing was checked against it. An edit reports only its own. */
+function reportUnbuiltBodies(ctx: RuleContext): void {
+  for (const [id, err] of ctx.unbuiltBodies?.() ?? []) {
+    if (isAnalyticalStandIn(ctx.model.elements[id])) continue;
+    if (ctx.changed.size === 0 || ctx.changed.has(id)) emitNotChecked(ctx, "clash-hard", id, `${ctx.name(id)} not checked for clashes`, err);
+  }
+}
+
 export const coordinationRules: readonly RuleDef[] = [
   {
     // Planned parts have no location, so the clash rules never see them; this says so instead of staying silent.
@@ -1019,6 +1026,7 @@ export const coordinationRules: readonly RuleDef[] = [
     pairObstacles: { kinds: ["slab", "component", "beam"] },
     prepare: pairSteps,
     run: (ctx, el) => {
+      ctx.once("clash-hard:unbuilt-bodies", () => reportUnbuiltBodies(ctx));
       hardOrSelf(ctx, el, false);
       framingThroughShell(ctx, el, solidInWallOpening);
     },
