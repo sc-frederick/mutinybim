@@ -1,6 +1,7 @@
 'use client'
 // SPDX-License-Identifier: Apache-2.0
 
+import { z } from 'zod'
 import { lazy, Suspense, useCallback, useMemo, useState, type KeyboardEvent } from 'react'
 import {
   AlertTriangle,
@@ -113,19 +114,31 @@ export interface ThermalLoadsPanelProps {
   readonly onRunSolver?: (model: ModelState) => Promise<void> | void
 }
 
+const FALLBACK_SUMMER_CONDITION: SiteDesignCondition = {
+  id: 'summer-0.4-db',
+  label: 'Summer 0.4% Cooling (RTU DB)',
+  season: 'summer',
+  basis: 'cooling_dry_bulb',
+  dryBulbC: 35.0,
+  wetBulbC: 24.4,
+  dailyRangeC: 11.1,
+  month: 7,
+  day: 21,
+}
+
+const FALLBACK_WINTER_CONDITION: SiteDesignCondition = {
+  id: 'winter-99.6',
+  label: 'Winter 99.6% Heating',
+  season: 'winter',
+  basis: 'heating_dry_bulb',
+  dryBulbC: -10.0,
+  month: 1,
+  day: 21,
+}
+
 /** Starter ASHRAE design-day conditions offered when a site has none configured yet. */
 export const DEFAULT_THERMAL_DESIGN_CONDITIONS: readonly SiteDesignCondition[] = [
-  {
-    id: 'summer-0.4-db',
-    label: 'Summer 0.4% Cooling (RTU DB)',
-    season: 'summer',
-    basis: 'cooling_dry_bulb',
-    dryBulbC: 35.0,
-    wetBulbC: 24.4,
-    dailyRangeC: 11.1,
-    month: 7,
-    day: 21,
-  },
+  FALLBACK_SUMMER_CONDITION,
   {
     id: 'summer-0.4-enthalpy',
     label: 'Summer 0.4% Peak Enthalpy (DOAS)',
@@ -137,19 +150,36 @@ export const DEFAULT_THERMAL_DESIGN_CONDITIONS: readonly SiteDesignCondition[] =
     month: 7,
     day: 21,
   },
-  {
-    id: 'winter-99.6',
-    label: 'Winter 99.6% Heating',
-    season: 'winter',
-    basis: 'heating_dry_bulb',
-    dryBulbC: -10.0,
-    month: 1,
-    day: 21,
-  },
+  FALLBACK_WINTER_CONDITION,
 ]
 
-const FALLBACK_SUMMER_CONDITION: SiteDesignCondition = DEFAULT_THERMAL_DESIGN_CONDITIONS[0]!
-const FALLBACK_WINTER_CONDITION: SiteDesignCondition = DEFAULT_THERMAL_DESIGN_CONDITIONS[2]!
+/** The solver's answer. Its rooms are read one at a time, so an incomplete one doesn't hide the rest. */
+const solverAnswer = z.looseObject({
+  ok: z.unknown().optional(),
+  mode: z.unknown().optional(),
+  engineVersion: z.string().nullish(),
+  counts: z.looseObject({ zones: z.number().nullish(), surfaces: z.number().nullish(), designDays: z.number().nullish() }).nullish(),
+  result: z.looseObject({
+    status: z.unknown().optional(),
+    engineVersion: z.string().nullish(),
+    durationMs: z.unknown().optional(),
+    spaces: z.array(z.unknown()),
+  }),
+})
+
+const reported = z.number().nonnegative()
+/** A room solved in full: the coil load with outdoor air. The solver sends null for what it didn't report. */
+const solvedSpace = z.looseObject({
+  spaceId: z.string(),
+  loadBasis: z.literal('coil_with_ventilation'),
+  coolingSensibleW: reported,
+  coolingLatentW: reported,
+  coolingTotalW: reported,
+  heatingTotalW: reported,
+  supplyAirflowM3PerS: reported,
+  outdoorAirM3PerS: reported,
+  airflowBasis: z.custom<ThermalAirflowBasis>((v) => typeof v === 'object' && v !== null).optional().catch(undefined),
+})
 
 /** Baseline ASHRAE 90.1 / Fundamentals fallback assumptions for deterministic design-day preview. */
 const DEFAULT_EXTERIOR_WALL_U_SI = 0.45 // W/(m²·K) (~R-13)
@@ -356,58 +386,59 @@ function computeConditionPsychrometrics(
   condition: SiteDesignCondition,
   barometricPressurePa: number,
 ): ThermalConditionPsychrometrics {
+  const { enthalpyKJPerKg, dewPointC, wetBulbC, relativeHumidity } = condition
   const candidates: Array<() => PsychrometricState> = []
 
-  if (condition.basis === 'peak_enthalpy' && condition.enthalpyKJPerKg !== undefined) {
+  if (condition.basis === 'peak_enthalpy' && enthalpyKJPerKg !== undefined) {
     candidates.push(() =>
       psychrometricState({
         dryBulbC: condition.dryBulbC,
-        enthalpyKJPerKg: condition.enthalpyKJPerKg!,
+        enthalpyKJPerKg,
         barometricPressurePa,
       }),
     )
   }
-  if (condition.basis === 'peak_dew_point' && condition.dewPointC !== undefined) {
+  if (condition.basis === 'peak_dew_point' && dewPointC !== undefined) {
     candidates.push(() =>
       psychrometricState({
         dryBulbC: condition.dryBulbC,
-        dewPointC: condition.dewPointC!,
+        dewPointC,
         barometricPressurePa,
       }),
     )
   }
-  if (condition.wetBulbC !== undefined) {
+  if (wetBulbC !== undefined) {
     candidates.push(() =>
       psychrometricState({
         dryBulbC: condition.dryBulbC,
-        wetBulbC: condition.wetBulbC!,
+        wetBulbC,
         barometricPressurePa,
       }),
     )
   }
-  if (condition.enthalpyKJPerKg !== undefined) {
+  if (enthalpyKJPerKg !== undefined) {
     candidates.push(() =>
       psychrometricState({
         dryBulbC: condition.dryBulbC,
-        enthalpyKJPerKg: condition.enthalpyKJPerKg!,
+        enthalpyKJPerKg,
         barometricPressurePa,
       }),
     )
   }
-  if (condition.dewPointC !== undefined) {
+  if (dewPointC !== undefined) {
     candidates.push(() =>
       psychrometricState({
         dryBulbC: condition.dryBulbC,
-        dewPointC: condition.dewPointC!,
+        dewPointC,
         barometricPressurePa,
       }),
     )
   }
-  if (condition.relativeHumidity !== undefined) {
+  if (relativeHumidity !== undefined) {
     candidates.push(() =>
       psychrometricState({
         dryBulbC: condition.dryBulbC,
-        relativeHumidity: Math.max(0.01, Math.min(1, condition.relativeHumidity!)),
+        relativeHumidity: Math.max(0.01, Math.min(1, relativeHumidity)),
         barometricPressurePa,
       }),
     )
@@ -1342,74 +1373,42 @@ export function ThermalLoadsPanel({
           if (!resp.ok) {
             setLastRun({ source: baseSnapshot, failure: `Load calculation failed (HTTP ${resp.status}).` })
           } else {
-            const payload = (await resp.json()) as {
-              ok?: boolean
-              mode?: string
-              engineVersion?: string
-              counts?: { zones?: number; surfaces?: number; fenestrations?: number; designDays?: number }
-              result?: {
-                status?: string
-                engine?: string
-                engineVersion?: string
-                durationMs?: number
-                spaces?: {
-                  spaceId: string
-                  coolingSensibleW: number
-                  // null: the solver did not report it. Never filled in here.
-                  coolingLatentW: number | null
-                  coolingTotalW: number | null
-                  heatingTotalW: number
-                  supplyAirflowM3PerS: number
-                  airflowBasis?: ThermalAirflowBasis
-                  outdoorAirM3PerS: number | null
-                  loadBasis?: 'coil_with_ventilation' | 'zone'
-                }[]
-              }
-            }
-            const native = payload.mode === 'energyplus_native' || payload.mode === 'http_worker'
-            if (payload.ok === false || (payload.result?.status !== undefined && payload.result.status !== 'succeeded') ||
-                (!native && payload.mode !== 'ashrae_design_day_reference') || !Array.isArray(payload.result?.spaces)) {
+            const payload = solverAnswer.safeParse(await resp.json()).data
+            const native = payload?.mode === 'energyplus_native' || payload?.mode === 'http_worker'
+            if (!payload || payload.ok === false || (payload.result.status !== undefined && payload.result.status !== 'succeeded') ||
+                (!native && payload.mode !== 'ashrae_design_day_reference')) {
               setLastRun({ source: baseSnapshot, failure: 'The solver did not return a successful load calculation.' })
               return
             }
             const eng = native
-              ? `EnergyPlus ${payload.engineVersion ?? payload.result?.engineVersion ?? '26.x'}`
+              ? `EnergyPlus ${payload.engineVersion ?? payload.result.engineVersion ?? '26.x'}`
               : 'the built-in quick estimate, not EnergyPlus'
             // A solved row replaces the preview only when it is the same kind of load: the coil load with
             // outdoor air and a solved latent part. A room-only or partly solved row is left out, and said so.
             const bySpaceId = new Map<string, SpaceThermalLoads>()
-            if (Array.isArray(payload.result?.spaces)) {
-              for (const s of payload.result.spaces) {
-                if (
-                  s.loadBasis !== 'coil_with_ventilation' ||
-                  typeof s.coolingLatentW !== 'number' ||
-                  typeof s.coolingTotalW !== 'number' ||
-                  ![s.coolingSensibleW, s.coolingLatentW, s.coolingTotalW, s.heatingTotalW, s.supplyAirflowM3PerS, s.outdoorAirM3PerS]
-                    .every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0)
-                ) {
-                  continue
-                }
-                const coolingSensibleBtuh = Math.round(convert(Math.max(0, s.coolingSensibleW), 'W', 'Btu/h'))
-                const coolingLatentBtuh = Math.round(convert(Math.max(0, s.coolingLatentW), 'W', 'Btu/h'))
-                const coolingTotalBtuh = Math.round(convert(Math.max(0, s.coolingTotalW), 'W', 'Btu/h'))
-                const coolingTons = convert(Math.max(0, s.coolingTotalW), 'W', 'ton_r')
-                const heatingTotalBtuh = Math.round(convert(Math.max(0, s.heatingTotalW), 'W', 'Btu/h'))
-                const supplyCfm = Math.round(convert(Math.max(0, s.supplyAirflowM3PerS), 'm3/s', 'cfm'))
-                bySpaceId.set(s.spaceId, {
-                  coolingSensibleBtuh,
-                  coolingLatentBtuh,
-                  coolingTotalBtuh,
-                  coolingTons,
-                  heatingTotalBtuh,
-                  supplyCfm,
-                  ...(native ? { engine: 'energyplus_native' as const } : {}),
-                  ...(s.airflowBasis ? { airflowBasis: s.airflowBasis } : {}),
-                })
-              }
+            for (const row of payload.result.spaces) {
+              const s = solvedSpace.safeParse(row).data
+              if (!s) continue
+              const coolingSensibleBtuh = Math.round(convert(Math.max(0, s.coolingSensibleW), 'W', 'Btu/h'))
+              const coolingLatentBtuh = Math.round(convert(Math.max(0, s.coolingLatentW), 'W', 'Btu/h'))
+              const coolingTotalBtuh = Math.round(convert(Math.max(0, s.coolingTotalW), 'W', 'Btu/h'))
+              const coolingTons = convert(Math.max(0, s.coolingTotalW), 'W', 'ton_r')
+              const heatingTotalBtuh = Math.round(convert(Math.max(0, s.heatingTotalW), 'W', 'Btu/h'))
+              const supplyCfm = Math.round(convert(Math.max(0, s.supplyAirflowM3PerS), 'm3/s', 'cfm'))
+              bySpaceId.set(s.spaceId, {
+                coolingSensibleBtuh,
+                coolingLatentBtuh,
+                coolingTotalBtuh,
+                coolingTons,
+                heatingTotalBtuh,
+                supplyCfm,
+                ...(native ? { engine: 'energyplus_native' as const } : {}),
+                ...(s.airflowBasis ? { airflowBasis: s.airflowBasis } : {}),
+              })
             }
             const notAdopted = baseSnapshot?.spaces.filter((row) => !bySpaceId.has(row.spaceId)).length ?? 0
             const c = payload.counts
-            const dur = typeof payload.result?.durationMs === 'number' ? ` in ${Math.round(payload.result.durationMs)} ms` : ''
+            const dur = typeof payload.result.durationMs === 'number' ? ` in ${Math.round(payload.result.durationMs)} ms` : ''
             const geo = c ? ` · ${c.zones ?? 0} zones, ${c.surfaces ?? 0} surfaces, ${c.designDays ?? 0} design days` : ''
             const kept =
               notAdopted > 0

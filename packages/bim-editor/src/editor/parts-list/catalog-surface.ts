@@ -2,6 +2,7 @@ import {
   localBounds, pointInPolygon, resolveDim, resolveGeometry,
   type Dim, type PartConnector, type PartTypeDefinition as Definition, type ResolvedPrimitive,
 } from '@permitzip/bim-kernel'
+import { closedEdges } from '@permitzip/bim-kernel/sequences'
 import { axes, type Axis } from './catalog-dimensions'
 import { solidDepth, sumDimensions } from './transform-solid'
 
@@ -43,14 +44,13 @@ function extrusionFace(def: Definition, hit: Hit, body: Extract<ResolvedPrimitiv
   const solid = def.geometry[hit.index]
   if (solid?.kind !== 'extrusion' || body.profile.length < 3) return null
   const [x, y, z] = hit.position
-  const edges = body.profile.map((a, i) => {
-    const j = (i + 1) % body.profile.length
-    const b = body.profile[j]!
+  const corners = solid.profile.map(dims => ({ dims, x: resolveDim(def, {}, dims[0]), y: resolveDim(def, {}, dims[1]) }))
+  const edges = closedEdges(corners).map(([a, b], i) => {
     const dx = b.x - a.x, dy = b.y - a.y
     const length = Math.hypot(dx, dy)
     const u = clamp(((x - a.x) * dx + (y - a.y) * dy) / length, length)
     const distance = Math.hypot(x - a.x - dx * u / length, y - a.y - dy * u / length)
-    return { i, j, a, b, dx, dy, length, u, distance }
+    return { i, a, b, dx, dy, length, u, distance }
   }).filter(e => e.length > 1e-8)
   if (!edges.length) return null
   if (Math.abs(hit.direction[2]) < 0.5) {
@@ -59,8 +59,8 @@ function extrusionFace(def: Definition, hit: Hit, body: Extract<ResolvedPrimitiv
     const edge = edges.filter(e => (e.dy * hit.direction[0] - e.dx * hit.direction[1]) * winding > 0.999 * e.length)
       .sort((a, b) => a.distance - b.distance)[0]
     if (!edge) return null
-    const { i, j, length, u, dx, dy } = edge
-    const a = solid.profile[i]!, b = solid.profile[j]!
+    const { i, length, u, dx, dy } = edge
+    const a = edge.a.dims, b = edge.b.dims
     return {
       name: 'Side ' + (i + 1), labels: ['Along edge', 'From bottom'],
       at: [u, z - body.z], size: [length, body.height], center: [length / 2, body.height / 2],
@@ -74,7 +74,8 @@ function extrusionFace(def: Definition, hit: Hit, body: Extract<ResolvedPrimitiv
   const top = hit.direction[2] > 0
   const { min, max } = localBounds([body])
   const w = max[0] - min[0], h = max[1] - min[1]
-  const at = (k: 'x' | 'y', value: number) => solid.profile[body.profile.findIndex(p => p[k] === value)]![k === 'x' ? 0 : 1]
+  const back = corners.reduce((a, b) => b.x < a.x ? b : a).dims[0], front = corners.reduce((a, b) => b.x > a.x ? b : a).dims[0]
+  const right = corners.reduce((a, b) => b.y < a.y ? b : a).dims[1], left = corners.reduce((a, b) => b.y > a.y ? b : a).dims[1]
   return {
     name: top ? 'Top' : 'Bottom', labels: [from[0], from[1]],
     boundary: [rim.a.x + rim.dx * rim.u / rim.length - min[0], rim.a.y + rim.dy * rim.u / rim.length - min[1]],
@@ -84,7 +85,7 @@ function extrusionFace(def: Definition, hit: Hit, body: Extract<ResolvedPrimitiv
       // connection into free space when snapping or editing its offsets.
       const x = s + min[0], y = t + min[1]
       return pointInPolygon({ x, y }, body.profile, 1e-6) ? {
-        position: [mix(at('x', min[0]), at('x', max[0]), s / w), mix(at('y', min[1]), at('y', max[1]), t / h), sum(solid.z, solid.height, top ? 1 : 0)],
+        position: [mix(back, front, s / w), mix(right, left, t / h), sum(solid.z, solid.height, top ? 1 : 0)],
         direction: [0, 0, top ? 1 : -1],
       } : null
     },
@@ -146,7 +147,7 @@ function surface(def: Definition, hit: Hit, body: ResolvedPrimitive): Face | nul
 }
 
 function put(def: Definition, port: PartConnector, face: Face, at: Pair, guide: string, bodies: ResolvedPrimitive[], owner: number) {
-  if (at.some((n, i) => !Number.isFinite(n) || n < -1e-6 || n > face.size[i]! + 1e-6)) return null
+  if (([0, 1] as const).some(i => !Number.isFinite(at[i]) || at[i] < -1e-6 || at[i] > face.size[i] + 1e-6)) return null
   const location = face.locate(...at)
   if (!location) return null
   const { direction, position: dims } = location
@@ -161,9 +162,10 @@ function put(def: Definition, port: PartConnector, face: Face, at: Pair, guide: 
   const [x, y] = direction
   const len = Math.hypot(x, y)
   const widthAxis: Point = len > 1e-7 ? [-y / len || 0, x / len || 0, 0] : [0, 1, 0]
-  const preserve = port.widthAxis && direction.every((v, i) => Math.abs(v - port.direction[i]!) < 1e-6) &&
-    Math.abs(direction.reduce((sum, n, i) => sum + n * port.widthAxis![i]!, 0)) < 1e-6
-  const connector: PartConnector = { ...port, ...location, widthAxis: port.shape === 'rect' ? preserve ? port.widthAxis : widthAxis : undefined }
+  const kept = port.widthAxis
+  const preserve = kept && axes.every(i => Math.abs(direction[i] - port.direction[i]) < 1e-6) &&
+    Math.abs(axes.reduce<number>((sum, i) => sum + direction[i] * kept[i], 0)) < 1e-6
+  const connector: PartConnector = { ...port, ...location, widthAxis: port.shape === 'rect' ? preserve ? kept : widthAxis : undefined }
   return { connector, position, direction, label: face.name + (guide ? ' · ' + guide : '') }
 }
 
@@ -172,7 +174,8 @@ export function placeOnSurface(def: Definition, port: PartConnector, hit: Hit, s
   if (def.model || !solid || ![...hit.position, ...hit.direction].every(Number.isFinite) || !Math.hypot(...hit.direction)) return null
   try {
     const bodies = resolveGeometry(def)
-    const face = surface(def, hit, bodies[hit.index]!)
+    const body = bodies[hit.index]
+    const face = body && surface(def, hit, body)
     if (!face || face.size.some(n => !(n > 0))) return null
     const at: Pair = [clamp(face.at[0], face.size[0]), clamp(face.at[1], face.size[1])]
     const candidate = (offsets: Pair, label: string) => put(def, port, face, offsets, label, bodies, hit.index)
@@ -220,7 +223,7 @@ export function connectorFace(def: Definition, index: number) {
       const face = surface(def, { index: i, direction, position }, body)
       if (!face) return []
       const p = put(def, port, face, face.at, '', bodies, i)
-      if (!p || p.position.some((v, i) => Math.abs(v - position[i]!) > 0.01) || p.direction.some((v, i) => Math.abs(v - direction[i]!) > 0.001)) return []
+      if (!p || axes.some(k => Math.abs(p.position[k] - position[k]) > 0.01 || Math.abs(p.direction[k] - direction[k]) > 0.001)) return []
       return [{ ...face, index: i, move: (at: Pair) => put(def, port, face, at, '', bodies, i)?.connector }]
     })
     return matches.sort((a, b) => a.size[0] * a.size[1] - b.size[0] * b.size[1])[0] ?? null

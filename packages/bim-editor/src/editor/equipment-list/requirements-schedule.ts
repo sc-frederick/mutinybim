@@ -756,8 +756,7 @@ export function parseEquipmentRequirements(
   for (let i = headerIdx + 1; i < lines.length; i++) {
     const cells = split(lines[i] ?? '')
     if (cells.every((c) => c === '')) continue
-    const { extras: _ignoredExtras, ...baseFields } = emptyMultiDisciplineRow(`line-${i + 1}`, buildingType)
-    const mutable: Record<string, string | undefined> = { ...baseFields }
+    const cellValues: Partial<Record<MultiDisciplineField, string>> = {}
     const extras: Record<string, string> = {}
 
     headers.forEach((heading, idx) => {
@@ -765,20 +764,19 @@ export function parseEquipmentRequirements(
       if (!val) return
       const field = mappedFields[idx]
       if (field) {
-        mutable[field] = field === 'load' ? withLoadHeaderUnit(val, headerUnits.load) : val
+        cellValues[field] = field === 'load' ? withLoadHeaderUnit(val, headerUnits.load) : val
       } else if (heading.trim()) {
         extras[heading.trim()] = val
       }
     })
 
     // Skip totals/summary rows with no mark and no description.
-    if (!mutable.mark && !mutable.description) continue
-    if (/^(total|subtotal|notes?):?$/i.test((mutable.mark || mutable.description || '').trim())) continue
+    if (!cellValues.mark && !cellValues.description) continue
+    if (/^(total|subtotal|notes?):?$/i.test((cellValues.mark || cellValues.description || '').trim())) continue
 
     const row: MultiDisciplineEquipmentRow = {
-      ...(mutable as unknown as MultiDisciplineEquipmentRow),
-      key: `line-${i + 1}`,
-      buildingType,
+      ...emptyMultiDisciplineRow(`line-${i + 1}`, buildingType),
+      ...cellValues,
       ...(Object.keys(extras).length > 0 ? { extras } : {}),
     }
     const norm = normalizeMultiDisciplineRow(row, options.nec ?? null, headerUnits)

@@ -53,7 +53,8 @@ export function CatalogGrips({ def, index, project, snapMm, update, onDimension,
   const preview = drag && drag.growth ? { ...def, ...resizeCatalog(def, index, drag.axis, drag.side, drag.growth) } : def
   const current = drag ? measure(preview, index, drag.axis) : null
   const bounds = current ?? { min, max }
-  const corners = Array.from({ length: 8 }, (_,n) => project(axes.map(i => (n & (1<<i)) ? bounds.max[i] : bounds.min[i]) as Point))
+  // Each bit of a corner's number says which end of that axis it is on.
+  const corner = (n: number) => project(axes.map(i => (n & (1<<i)) ? bounds.max[i] : bounds.min[i]) as Point)
   return <svg viewBox={"0 0 "+width+" "+height} className="pointer-events-none absolute inset-0 z-10 size-full overflow-visible select-none"
     onPointerMove={e => { if (drag?.id === e.pointerId) setDrag(move(e, drag)) }}
     onPointerCancel={() => setDrag(null)}
@@ -64,9 +65,9 @@ export function CatalogGrips({ def, index, project, snapMm, update, onDimension,
       if (Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<3) onDimension(drag.axis)
       else if (next.growth) update(resizeCatalog(def,index,drag.axis,drag.side,next.growth))
     }}>
-    {corners.map(([x,y],n) => axes.map(i => {
+    {Array.from({ length: 8 }, (_,n) => axes.map(i => {
       if (n & (1<<i)) return null
-      const [x2,y2] = corners[n | (1<<i)]!
+      const [x,y] = corner(n), [x2,y2] = corner(n | (1<<i))
       return <line key={n+'-'+i} x1={x} y1={y} x2={x2} y2={y2} stroke={drag ? '#0d9488' : '#2463c8'} strokeDasharray={drag ? undefined : '5 4'} strokeWidth={drag ? 2.5 : 1.5} />
     }))}
     {axes.map(axis => ([-1,1] as const).map(side => {

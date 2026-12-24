@@ -24,9 +24,9 @@ export function addonTabsWith(field: 'plan' | 'scheduleStart'): readonly { reado
 
 /** The components contributed to one slot, typed by the slot. */
 export function componentContributions<P>(slot: ComponentSlot<P>): readonly ComponentContribution<P>[] {
-  const out: ComponentContribution<P>[] = []
-  for (const a of registered) for (const c of a.components) if (c.slot === slot) out.push(c as unknown as ComponentContribution<P>)
-  return out
+  return registered.flatMap((a) => a.components.filter(
+    (c): c is ComponentContribution<never> & ComponentContribution<P> => c.slot === slot,
+  ))
 }
 
 /** Everything one add-on contributes, by label, for Settings › MutinyBIM library › Add-ons. */

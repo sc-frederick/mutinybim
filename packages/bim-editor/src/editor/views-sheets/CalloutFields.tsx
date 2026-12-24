@@ -188,14 +188,14 @@ export function CalloutProperties({ item, model, canEdit, blockedReason, onChang
   if (!spec) return null
   const head = calloutHead(model, spec)
   const target = model.elements[spec.viewId]
-  const isPolygon = Boolean(spec.boundary && spec.boundary.length >= 3)
+  const polygon = spec.boundary && spec.boundary.length >= 3 ? spec.boundary : null
   return (
     <FieldGroup className="gap-3" data-testid="callout-properties">
       <Field>
         <div className="flex items-center justify-between gap-2">
           <FieldLabel>Head reads</FieldLabel>
           <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-mono text-muted-foreground" data-testid="callout-boundary-kind">
-            {isPolygon ? `P-Line (${spec.boundary!.length} corners)` : 'Rectangle'}
+            {polygon ? `P-Line (${polygon.length} corners)` : 'Rectangle'}
           </span>
         </div>
         <p className="text-sm" data-testid="callout-head">
@@ -223,7 +223,7 @@ export function CalloutProperties({ item, model, canEdit, blockedReason, onChang
               Sketch New P-Line Shape
             </Button>
           )}
-          {isPolygon && onResetRectangle && (
+          {polygon && onResetRectangle && (
             <Button variant="ghost" size="sm" className="w-full justify-start" onClick={onResetRectangle} data-testid="callout-reset-rect">
               <RotateCcw data-icon="inline-start" />
               Reset to Rectangle

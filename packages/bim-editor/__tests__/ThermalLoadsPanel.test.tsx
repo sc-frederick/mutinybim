@@ -617,6 +617,15 @@ describe('ThermalLoadsPanel UI', () => {
       expect(screen.getByTestId('thermal-totals-card')).toHaveTextContent('individual space peaks')
       expect(screen.getByTestId('thermal-apply-loads-btn')).toBeEnabled()
 
+      // A row with a missing field, or a stray one, leaves the solved room in place.
+      const whole = await solved({ coolingLatentW: 8_000, coolingTotalW: 28_000, outdoorAirM3PerS: 0.05, loadBasis: 'coil_with_ventilation' }).json()
+      const stray = [{ spaceId: 'sp-102', loadBasis: 'coil_with_ventilation' }, 'not a room', ...whole.result.spaces]
+      fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ ...whole, result: { ...whole.result, spaces: stray } }) })
+      fireEvent.click(screen.getByTestId('thermal-run-loads-btn'))
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+      await waitFor(() => expect(screen.getByTestId('thermal-run-loads-btn')).toBeEnabled())
+      expect(screen.getByTestId('thermal-total-cooling')).toHaveTextContent('95,540 Btu/h')
+
       // A later incomplete result must not retain the previous solved load.
       fetchMock.mockResolvedValueOnce(solved({ coolingLatentW: 8_000, coolingTotalW: 28_000, outdoorAirM3PerS: null, loadBasis: 'coil_with_ventilation' }))
       fireEvent.click(screen.getByTestId('thermal-run-loads-btn'))

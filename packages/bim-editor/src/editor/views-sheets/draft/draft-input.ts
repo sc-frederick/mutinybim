@@ -20,6 +20,7 @@ import {
   type Vec2,
   type ViewCommand,
 } from '@permitzip/bim-kernel'
+import { closedEdges } from '@permitzip/bim-kernel/sequences'
 import { snapToGraphics, type GraphicsSnapIndex, type SnapPoint } from '../annotation-tools'
 import {
   DEFAULT_MODIFY_PARAMS,
@@ -261,8 +262,7 @@ export function draftItemKeyPoints(
         midpoints.push({ at: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, itemId: item.id })
       }
     } else if (item.shape === 'polyline' || item.shape === 'region' || item.shape === 'spline') {
-      for (let i = 0; i < pts.length; i++) {
-        const a = pts[i]!
+      for (const [i, a] of pts.entries()) {
         endpoints.push({ at: a, itemId: item.id })
         const b = pts[i + 1] ?? (item.shape === 'region' && pts.length >= 3 ? pts[0] : undefined)
         if (b) midpoints.push({ at: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, itemId: item.id })
@@ -271,9 +271,7 @@ export function draftItemKeyPoints(
       const [a, b] = pts
       if (a && b) {
         const corners: Vec2[] = [a, { x: b.x, y: a.y }, b, { x: a.x, y: b.y }]
-        for (let i = 0; i < 4; i++) {
-          const c0 = corners[i]!
-          const c1 = corners[(i + 1) % 4]!
+        for (const [c0, c1] of closedEdges(corners)) {
           endpoints.push({ at: c0, itemId: item.id })
           midpoints.push({ at: { x: (c0.x + c1.x) / 2, y: (c0.y + c1.y) / 2 }, itemId: item.id })
         }
@@ -324,14 +322,13 @@ export function constrainPoint(input: {
 
   // 1. Active chain vertices (start point closes loop when >= 3 vertices clicked).
   const chain = input.chainPoints ?? []
-  if (chain.length >= 3 && input.allowCloseLoop) {
-    const first = chain[0]!
+  const [first] = chain
+  if (first && chain.length >= 3 && input.allowCloseLoop) {
     if (Math.hypot(first.x - at.x, first.y - at.y) < reachMm * 1.25) {
       return { at: first, snapLabel: 'close loop', snapKind: 'endpoint', snapRef: null, tracking: null, closeLoop: true, itemId: null }
     }
   }
-  for (let i = 0; i < chain.length - 1; i++) {
-    const pt = chain[i]!
+  for (const pt of chain.slice(0, -1)) {
     if (Math.hypot(pt.x - at.x, pt.y - at.y) < reachMm) {
       return { at: pt, snapLabel: 'chain corner', snapKind: 'endpoint', snapRef: null, tracking: null, itemId: null }
     }

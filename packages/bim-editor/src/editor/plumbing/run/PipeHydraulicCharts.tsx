@@ -81,7 +81,7 @@ export function PipeHydraulicCharts({
     const sy = (y: number) => H - padB - (Math.min(y, yMax) / yMax) * (H - padT - padB)
     const curves = Object.values(ASHRAE_CURVES).map((c) => {
       const pts = c.points.filter((p) => p.wsfu <= xMax).map((p) => ({ x: sx(p.wsfu), y: sy(p.gpm) }))
-      return { id: c.id, short: c.id.slice(-1).toUpperCase(), active: c.id === activeCurveId, pts }
+      return { id: c.id, short: c.id.slice(-1).toUpperCase(), active: c.id === activeCurveId, pts, end: pts.at(-1) }
     })
     const dot = { x: sx(segment.fixtureUnits), y: sy(segment.gpm) }
     return { W, H, padL, padR, padT, padB, xMax, yMax, curves, dot }
@@ -126,7 +126,7 @@ export function PipeHydraulicCharts({
           break
         }
       }
-      return { sz, label: sizeLabelIn(sz), current: Math.abs(sz - nomIn) < 0.08, pts }
+      return { sz, label: sizeLabelIn(sz), current: Math.abs(sz - nomIn) < 0.08, pts, end: pts.at(-1) }
     })
 
     // Velocity limit envelope line across standard diameters
@@ -181,10 +181,10 @@ export function PipeHydraulicCharts({
                   strokeOpacity={c.active ? 0.95 : 0.22}
                   strokeWidth={c.active ? 1.8 : 0.8}
                 />
-                {c.pts.length > 0 && (
+                {c.end && (
                   <text
-                    x={c.pts[c.pts.length - 1]!.x - 2}
-                    y={c.pts[c.pts.length - 1]!.y - 2}
+                    x={c.end.x - 2}
+                    y={c.end.y - 2}
                     fontSize={7}
                     textAnchor="end"
                     fill={c.active ? 'var(--mutiny-selection, #2563eb)' : 'currentColor'}
@@ -236,10 +236,10 @@ export function PipeHydraulicCharts({
                   strokeOpacity={c.current ? 0.95 : 0.28}
                   strokeWidth={c.current ? 1.8 : 0.85}
                 />
-                {c.pts.length > 0 && (
+                {c.end && (
                   <text
-                    x={Math.min(frictionSvg.W - frictionSvg.padR - 2, c.pts[c.pts.length - 1]!.x)}
-                    y={Math.max(frictionSvg.padT + 7, c.pts[c.pts.length - 1]!.y - 2)}
+                    x={Math.min(frictionSvg.W - frictionSvg.padR - 2, c.end.x)}
+                    y={Math.max(frictionSvg.padT + 7, c.end.y - 2)}
                     fontSize={7}
                     textAnchor="end"
                     fill={c.current ? (segment.overVelocity ? '#dc2626' : 'var(--mutiny-selection, #2563eb)') : 'currentColor'}

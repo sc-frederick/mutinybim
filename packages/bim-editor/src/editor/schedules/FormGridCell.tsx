@@ -41,11 +41,10 @@ function activateCell(key: string, writer: FormCellWriter, initial?: string): Ac
 }
 
 /** Navigate the rendered order, skipping filtered, computed and locked cells. */
-function neighbor(target: HTMLElement, key: string, reverse: boolean) {
+function neighbor(target: HTMLElement, cellKey: string, key: string, reverse: boolean) {
   const table = target.closest('table, [data-testid="form-schedule-header"]')
   if (!table) return
-  const coordinate = target.dataset.scheduleCell!
-  const column = coordinate.split('-')[1]
+  const column = cellKey.split('-')[1]
   const vertical = key === 'Enter' || key === 'ArrowDown' || key === 'ArrowUp'
   const candidates = Array.from(table.querySelectorAll<HTMLElement>('[data-schedule-cell]'))
     .filter((el) => !vertical || el.dataset.scheduleCell?.split('-')[1] === column)
@@ -72,7 +71,7 @@ export function FormGridCell(props: Props) {
         if (e.ctrlKey || e.metaKey || e.altKey || e.nativeEvent.isComposing) return
         if (e.key.startsWith('Arrow')) {
           e.preventDefault()
-          neighbor(e.currentTarget, e.key, e.key === 'ArrowUp' || e.key === 'ArrowLeft')?.focus()
+          neighbor(e.currentTarget, cellKey, e.key, e.key === 'ArrowUp' || e.key === 'ArrowLeft')?.focus()
         } else if (e.key === 'F2' || (e.key.length === 1 && e.key !== ' ')) {
           e.preventDefault()
           activate(activateCell(cellKey, writer, e.key === 'F2' ? undefined : e.key))
@@ -107,7 +106,7 @@ function CellInput({ active, cellKey, writer, label, activate, submit, viewName,
       }
     }
     finished.current = true
-    const next = e.key !== 'Escape' && neighbor(e.currentTarget, e.key, e.shiftKey)
+    const next = e.key !== 'Escape' && neighbor(e.currentTarget, cellKey, e.key, e.shiftKey)
     const parent = e.currentTarget.parentElement
     if (next) {
       // Resolve the next writer after React commits the edit. The next cell may

@@ -89,16 +89,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !isReadonlyArray(value)
 }
 
-function cloneValue<T>(value: T): T {
-  if (isReadonlyArray(value)) return value.map((item) => cloneValue(item)) as unknown as T
-  if (isPlainRecord(value)) {
-    const out: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(value)) out[k] = cloneValue(v)
-    return out as unknown as T
-  }
-  return value
-}
-
 function sameTemplateValue(a: unknown, b: unknown): boolean {
   if (a === b) return true
   if (a === undefined && b === undefined) return true
@@ -169,7 +159,7 @@ export function defaultLocksForView(view: ViewElement, resolvedProps: ViewProps)
 }
 
 function applyDraftPropsPatch(current: ViewProps, patch: ViewPropsPatch): ViewProps {
-  const next: Record<string, unknown> = { ...(cloneValue(current) as Record<string, unknown>) }
+  const next: Record<string, unknown> = { ...(structuredClone(current) as Record<string, unknown>) }
   for (const [key, value] of Object.entries(patch as Readonly<Record<string, unknown>>)) {
     if (value === undefined) continue
     if (value === null) {
@@ -184,13 +174,13 @@ function applyDraftPropsPatch(current: ViewProps, patch: ViewPropsPatch): ViewPr
       const cleaned: Record<string, unknown> = {}
       for (const [subKey, subVal] of Object.entries(value)) {
         if (subKey === 'hints' || subVal === undefined) continue
-        cleaned[subKey] = cloneValue(subVal)
+        cleaned[subKey] = structuredClone(subVal)
       }
       if (Object.keys(cleaned).length > 0) next[key] = cleaned
       else delete next[key]
       continue
     }
-    next[key] = cloneValue(value)
+    next[key] = structuredClone(value)
   }
   return next as ViewProps
 }
@@ -206,11 +196,11 @@ function buildTemplatePropsPatch(before: ViewProps, after: ViewProps): ViewProps
       const cleaned: Record<string, unknown> = {}
       for (const [subKey, subVal] of Object.entries(value)) {
         if (subKey === 'hints' || subVal === undefined) continue
-        cleaned[subKey] = cloneValue(subVal)
+        cleaned[subKey] = structuredClone(subVal)
       }
       if (Object.keys(cleaned).length > 0) patch[key] = cleaned
     } else {
-      patch[key] = cloneValue(value)
+      patch[key] = structuredClone(value)
     }
   }
 
@@ -856,7 +846,7 @@ function ManageViewTemplatesDialog({
   const [draftName, setDraftName] = useState(selected?.name ?? '')
   const [draftDescription, setDraftDescription] = useState(selected?.description ?? '')
   const [draftLocks, setDraftLocks] = useState<readonly ViewTemplateLockKey[]>(selected?.locks ?? [])
-  const [draftProps, setDraftProps] = useState<ViewProps>(() => cloneValue((selected?.props ?? {}) as ViewProps))
+  const [draftProps, setDraftProps] = useState<ViewProps>(() => structuredClone((selected?.props ?? {}) as ViewProps))
   const [openGroups, setOpenGroups] = useState<ReadonlySet<ViewTemplateLockKey>>(() => {
     if (initialFocusGroup) return new Set<ViewTemplateLockKey>([initialFocusGroup])
     const first = selected?.locks[0] ?? 'detail_level'
@@ -871,7 +861,7 @@ function ManageViewTemplatesDialog({
     setDraftName(selected?.name ?? '')
     setDraftDescription(selected?.description ?? '')
     setDraftLocks(selected?.locks ?? [])
-    setDraftProps(cloneValue((selected?.props ?? {}) as ViewProps))
+    setDraftProps(structuredClone((selected?.props ?? {}) as ViewProps))
   }, [selected?.id, selected?.name, selected?.description, selected?.locks, selected?.props])
 
   useEffect(() => {

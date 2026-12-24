@@ -175,12 +175,12 @@ const RESOLUTION_PRESET_KEYS: readonly StillResolutionPreset[] = [
   'square_2k',
 ]
 
-const STILL_FORMAT_OPTIONS: readonly StillFormatOption[] = [
-  { id: 'png', label: 'PNG (Lossless)', shortLabel: 'PNG' },
-  { id: 'jpeg', label: 'JPEG (Compressed)', shortLabel: 'JPEG' },
-  { id: 'webp', label: 'WebP (Compact)', shortLabel: 'WebP' },
-  { id: 'exr', label: 'EXR (16-bit Linear HDR)', shortLabel: 'EXR' },
-]
+const STILL_FORMAT_OPTIONS: Readonly<Record<StillRenderFormat, StillFormatOption>> = {
+  png: { id: 'png', label: 'PNG (Lossless)', shortLabel: 'PNG' },
+  jpeg: { id: 'jpeg', label: 'JPEG (Compressed)', shortLabel: 'JPEG' },
+  webp: { id: 'webp', label: 'WebP (Compact)', shortLabel: 'WebP' },
+  exr: { id: 'exr', label: 'EXR (16-bit Linear HDR)', shortLabel: 'EXR' },
+}
 
 const STILL_QUALITY_OPTIONS: Readonly<Record<StillQualityPreset, StillQualityOption>> = {
   realtime: {
@@ -231,7 +231,7 @@ function isStillResolutionPreset(value: string): value is StillResolutionPreset 
 }
 
 function isStillRenderFormat(value: string): value is StillRenderFormat {
-  return STILL_FORMAT_OPTIONS.some((opt) => opt.id === value)
+  return Object.hasOwn(STILL_FORMAT_OPTIONS, value)
 }
 
 function isStillQualityPreset(value: string): value is StillQualityPreset {
@@ -347,8 +347,7 @@ export function RenderExportDialog({
 
   const activeResolution = STILL_RESOLUTION_PRESETS[resolutionPreset]
   const activeQuality = STILL_QUALITY_OPTIONS[qualityPreset]
-  const activeFormatMeta =
-    STILL_FORMAT_OPTIONS.find((opt) => opt.id === format) ?? STILL_FORMAT_OPTIONS[0]!
+  const activeFormatMeta = STILL_FORMAT_OPTIONS[format]
 
   const stillPercent = stillProgress
     ? clampPercent(stillProgress.sample, stillProgress.totalSamples)
@@ -535,7 +534,7 @@ export function RenderExportDialog({
                   </SelectTrigger>
                   <SelectContent>
                     <SelectGroup>
-                      {STILL_FORMAT_OPTIONS.map((opt) => (
+                      {Object.values(STILL_FORMAT_OPTIONS).map((opt) => (
                         <SelectItem key={opt.id} value={opt.id} className="text-xs">
                           {opt.label}
                         </SelectItem>

@@ -43,6 +43,12 @@ function dayMs(iso: string): number {
   return Date.parse(`${iso.slice(0, 10)}T00:00:00Z`)
 }
 
+/** A stage's planned start and finish; null unless it has both. */
+function plannedSpan(s: ConstructionStageElement): { readonly startMs: number; readonly finishMs: number } | null {
+  const { plannedStart, plannedFinish } = s.stage
+  return plannedStart && plannedFinish ? { startMs: dayMs(plannedStart), finishMs: dayMs(plannedFinish) } : null
+}
+
 /** Interactive visual 4D Gantt timeline bar chart derived directly from the model's construction stages. */
 function StageGanttChart({
   stages,
@@ -53,10 +59,11 @@ function StageGanttChart({
   readonly members: ReturnType<typeof stageMembersOf>
   readonly phaseNames: ReadonlyMap<string, string>
 }) {
-  const dated = stages.filter((s) => s.stage.plannedStart && s.stage.plannedFinish)
-  if (dated.length === 0) return null
-  const minMs = Math.min(...dated.map((s) => dayMs(s.stage.plannedStart!)))
-  const maxMs = Math.max(...dated.map((s) => dayMs(s.stage.plannedFinish!)))
+  const rows = stages.map((stage) => ({ stage, span: plannedSpan(stage) }))
+  const spans = rows.map((r) => r.span).filter((span) => span !== null)
+  if (spans.length === 0) return null
+  const minMs = Math.min(...spans.map((span) => span.startMs))
+  const maxMs = Math.max(...spans.map((span) => span.finishMs))
   const spanMs = Math.max(86_400_000, maxMs - minMs)
 
   // Generate month tick labels across the timeline span
@@ -89,13 +96,14 @@ function StageGanttChart({
         ))}
       </div>
       <div className="flex flex-col gap-1.5">
-        {stages.map((s) => {
+        {rows.map(({ stage: s, span }) => {
           const count = members.byStage.get(s.id)?.size ?? 0
           const phaseLabel = s.stage.phaseId ? phaseNames.get(s.stage.phaseId) : null
-          const hasDates = Boolean(s.stage.plannedStart && s.stage.plannedFinish)
-          const leftPct = hasDates ? ((dayMs(s.stage.plannedStart!) - minMs) / spanMs) * 100 : 0
-          const widthPct = hasDates ? Math.max(4, ((dayMs(s.stage.plannedFinish!) - dayMs(s.stage.plannedStart!)) / spanMs) * 100) : 0
-          const days = hasDates ? Math.max(1, Math.round((dayMs(s.stage.plannedFinish!) - dayMs(s.stage.plannedStart!)) / 86_400_000)) : null
+          const bar = span && {
+            leftPct: ((span.startMs - minMs) / spanMs) * 100,
+            widthPct: Math.max(4, ((span.finishMs - span.startMs) / spanMs) * 100),
+            days: Math.max(1, Math.round((span.finishMs - span.startMs) / 86_400_000)),
+          }
           return (
             <div key={s.id} className="grid grid-cols-[180px_1fr] items-center gap-2 text-xs">
               <div className="truncate">
@@ -107,13 +115,13 @@ function StageGanttChart({
                 </div>
               </div>
               <div className="relative h-6 rounded bg-muted/50">
-                {hasDates ? (
+                {bar ? (
                   <div
                     className="absolute top-1 bottom-1 flex items-center overflow-hidden rounded bg-primary px-1.5 text-[10px] font-medium text-primary-foreground"
-                    style={{ left: `${leftPct}%`, width: `${Math.min(100 - leftPct, widthPct)}%` }}
-                    title={`${s.stage.name}: ${s.stage.plannedStart} to ${s.stage.plannedFinish} (${days}d, ${plural(count, 'element')})`}
+                    style={{ left: `${bar.leftPct}%`, width: `${Math.min(100 - bar.leftPct, bar.widthPct)}%` }}
+                    title={`${s.stage.name}: ${s.stage.plannedStart} to ${s.stage.plannedFinish} (${bar.days}d, ${plural(count, 'element')})`}
                   >
-                    <span className="truncate">{days}d</span>
+                    <span className="truncate">{bar.days}d</span>
                   </div>
                 ) : (
                   <span className="flex h-full items-center px-2 text-[10px] text-muted-foreground">No planned dates set</span>

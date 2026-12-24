@@ -44,8 +44,8 @@ const straight: Segment = { turn: 'straight', length: 300, angle: 90 }
 // Offer unassigned, single-loop sketches without silently flattening holes.
 export function outlineEdges(s: Sketch) {
   const edges = s.entities.filter(e => e.kind !== 'line' || !e.construction)
-  if (edges.length === 1) {
-    const e = edges[0]!
+  const [e, second] = edges
+  if (e && !second) {
     return e.kind === 'circle' || e.kind === 'rectangle' || (e.kind === 'polyline' && e.closed) ? [e.id] : []
   }
   const unmatched = new Set<string>()
@@ -74,17 +74,30 @@ function readSection(def: PartTypeDefinition, id: string): Section {
   return { shape: 'profile:' + id, at, width: 150, height: 100 }
 }
 
-function readPath(s: Sketch): Segment[] {
-  const point = (id: string) => s.points.find(p => p.id === id)!
+/** The legs of a route this tool drew. Null when the sketch is anything else. */
+function readPath(s: Sketch): Segment[] | null {
+  if (!/^sectionRoute\d+$/.test(s.id) || s.constraints.length) return null
+  const point = (id: string) => s.points.find(p => p.id === id)
   const round = (n: number) => +n.toFixed(8)
-  return s.entities.map((e, i) => {
-    const a = point('p' + i), b = point('p' + (i + 1))
-    if (e.kind !== 'arc') return { ...straight, length: round(Math.hypot(a.u - b.u, a.v - b.v)) }
+  const legs: Segment[] = []
+  let a = point('p0')
+  if (!a) return null
+  for (const [i, e] of s.entities.entries()) {
+    const b = point('p' + (i + 1))
+    if (!b || e.id !== 'leg' + i) return null
+    if (e.kind !== 'arc') {
+      legs.push({ ...straight, length: round(Math.hypot(a.u - b.u, a.v - b.v)) })
+      a = b
+      continue
+    }
     const c = point(e.center)
+    if (!c) return null
     const r = Math.hypot(c.u - a.u, c.v - a.v)
     const angle = 360 / Math.PI * Math.asin(Math.min(1, Math.hypot(a.u - b.u, a.v - b.v) / (2 * r)))
-    return { turn: e.start === a.id ? 'left' : 'right', length: round(r), angle: round(angle) }
-  })
+    legs.push({ turn: e.start === a.id ? 'left' : 'right', length: round(r), angle: round(angle) })
+    a = b
+  }
+  return legs
 }
 
 export function sectionDraft(def: PartTypeDefinition, tool: SectionTool, index?: number): SectionDraft {
@@ -92,14 +105,12 @@ export function sectionDraft(def: PartTypeDefinition, tool: SectionTool, index?:
   const f = feature(def, index)
   const ids = f?.kind === 'loft' ? f.profiles : f ? [f.profile] : []
   const path = f?.kind === 'sweep' ? m.sketches.find(s => s.id === f.path.sketch) : undefined
-  const own = path && /^sectionRoute\d+$/.test(path.id) && !path.constraints.length &&
-    path.entities.every((e, i) => e.id === 'leg' + i && path.points.some(p => p.id === 'p' + (i + 1))) &&
-    path.points.some(p => p.id === 'p0')
+  const legs = path && readPath(path)
   return {
-    name: f?.name ?? tool[0]!.toUpperCase() + tool.slice(1),
+    name: f?.name ?? tool.charAt(0).toUpperCase() + tool.slice(1),
     operation: f?.operation ?? 'join', material: f?.material ?? '',
     axis: profilePlane(def, ids[0] ?? '')?.axis ?? (tool === 'loft' ? 'z' : 'x'),
-    path: own ? '' : path?.id ?? '', segments: own ? readPath(path) : [{ ...straight }],
+    path: legs ? '' : path?.id ?? '', segments: legs ?? [{ ...straight }],
     sections: f ? ids.map(id => readSection(def, id)) : tool === 'sweep'
       ? [{ shape: 'round', at: 0, width: 100, height: 100 }]
       : [{ shape: 'rect', at: 0, width: 300, height: 200 },
@@ -150,29 +161,27 @@ export function applySections(def: PartTypeDefinition, d: SectionDraft, index?: 
     return id
   }
   const profiles = [...m.profiles], sketches = [...m.sketches], referencePlanes = [...m.referencePlanes]
-  const stations: number[] = []
   let routeAxis = d.axis
-  const ids = d.sections.map(({ shape, width, height, at }, i) => {
+  const placed = d.sections.map(({ shape, width, height, at }, i) => {
     if (shape.startsWith('sketch:')) {
       const sketch = m.sketches.find(s => s.id === shape.slice(7))
       const plane = allPlanes(m).find(p => p.id === sketch?.plane)
       if (!sketch || !plane) throw new Error('Choose an available sketch.')
       routeAxis = plane.axis
-      stations.push(num(plane.offset))
+      const station = num(plane.offset)
       const id = next('sectionProfile')
       profiles.push({ id, name: sketch.name, sketch: sketch.id, outer: { edges: outlineEdges(sketch) } })
-      return id
+      return { id, shape, width, station }
     }
     if (shape.startsWith('profile:')) {
       const id = shape.slice(8)
       const plane = profilePlane(def, id)
       if (!plane) throw new Error('Choose an available profile.')
-      stations.push(num(plane.offset))
-      return id
+      return { id, shape, width, station: num(plane.offset) }
     }
     const x = num(width) / 2, y = num(height) / 2
     if (!(x > 0 && (shape === 'round' || y > 0))) throw new Error('Section sizes must be greater than zero.')
-    stations.push(num(at))
+    const station = num(at)
     const title = label(' section ' + (i + 1))
     const plane = next('sectionStation')
     referencePlanes.push({ id: plane, name: title, axis: d.axis, offset: at })
@@ -188,30 +197,30 @@ export function applySections(def: PartTypeDefinition, d: SectionDraft, index?: 
     sketches.push(s)
     const id = next('sectionShape')
     profiles.push({ id, name: title, sketch: s.id, outer: { edges: ['outline'] } })
-    return id
+    return { id, shape, width, station }
   })
   const base = { id: old?.id ?? next('body'), name, operation: d.operation, material: d.material || undefined }
   let body: Body
-  if (ids.length === 1) {
-    const profile = ids[0]!
+  const [only, second] = placed
+  if (only && !second) {
+    const profile = only.id
     let path
     if (old?.kind === 'sweep' && d.path === old.path.sketch) path = old.path
     else {
       let sketch = sketches.find(s => s.id === d.path)
       if (!sketch) {
         const axis = profilePlane(def, profile)?.axis ?? routeAxis
-        const shape = d.sections[0]!
-        if (!shape.shape.includes(':') && d.segments.some(s => s.turn !== 'straight' && s.length <= num(shape.width) / 2))
+        if (!only.shape.includes(':') && d.segments.some(s => s.turn !== 'straight' && s.length <= num(only.width) / 2))
           throw new Error('Increase the bend radius beyond half the section width.')
-        sketch = sweepSketch(next('sectionRoute'), label(' path'), d.segments, axis, stations[0]!)
+        sketch = sweepSketch(next('sectionRoute'), label(' path'), d.segments, axis, only.station)
         sketches.push(sketch)
       }
       path = { sketch: sketch.id, edges: sketch.entities.filter(e => e.kind === 'arc' || (e.kind === 'line' && !e.construction)).map(e => e.id) }
     }
     body = { ...(old?.kind === 'sweep' ? old : {}), ...base, kind: 'sweep', profile, path }
   } else {
-    if (new Set(stations).size < stations.length) throw new Error('Place each section at a different distance.')
-    body = { ...(old?.kind === 'loft' ? old : {}), ...base, kind: 'loft', profiles: ids }
+    if (new Set(placed.map(p => p.station)).size < placed.length) throw new Error('Place each section at a different distance.')
+    body = { ...(old?.kind === 'loft' ? old : {}), ...base, kind: 'loft', profiles: placed.map(p => p.id) }
   }
   const features = [...m.features]
   features[index ?? features.length] = body
