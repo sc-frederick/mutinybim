@@ -19,7 +19,9 @@ export function showcaseAssetBasisPlate(): Command[] {
       paragraphs: [
         { runs: [{ text: "SAME DESIGN-BASIS GENERATOR, TWO DIFFERENT ASSETS", bold: true }] },
         ...examples.map((r) => {
-          const member = r.members[0]!, cut = r.sections[0]!.intersections[0]!.points[0]!;
+          const [member] = r.members, cut = r.sections[0]?.intersections[0]?.points[0];
+          if (!member) throw new Error(`showcase: G-057 has no member in ${r.name}`);
+          if (!cut) throw new Error(`showcase: G-057 has no section cut in ${r.name}`);
           return { runs: [{ text: `${r.name} (${r.sourceUnit} source) · ${r.planBounds.max.x} × ${r.planBounds.max.y} mm. ${member.riseMm} mm rise over ${member.runMm} mm. Far section elevation ${cut.elevationMm} mm.` }] };
         }),
         { runs: [{ text: "Both axes remain reference-only because no member profiles were provided. A source receipt identifies the inputs, not an engineering approval." }] },

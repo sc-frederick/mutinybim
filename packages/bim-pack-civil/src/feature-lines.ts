@@ -1005,6 +1005,12 @@ export const createFeatureLineCommandSchema = z
 
 export type CreateFeatureLineCommand = z.output<typeof createFeatureLineCommandSchema>;
 
+declare module "@permitzip/bim-kernel/commands" {
+  interface PackCommandTypes {
+    [CREATE_FEATURE_LINE]: CreateFeatureLineCommand;
+  }
+}
+
 function slugifyId(name: string): string {
   const slug = name
     .toLowerCase()

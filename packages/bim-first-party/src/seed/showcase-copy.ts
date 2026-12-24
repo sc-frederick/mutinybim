@@ -1,4 +1,5 @@
-import { encodeMeshFile, meshFileBodies, meshFileDigestsOf, type ModelState } from "@permitzip/bim-kernel";
+import { asRevision, encodeMeshFile, meshFileBodies, meshFileDigestsOf, type ModelState } from "@permitzip/bim-kernel";
+import { z } from "zod";
 import { installFirstPartyAddOns } from "../index";
 import { createShowcaseDemoModel } from "./showcase";
 
@@ -6,6 +7,16 @@ import { createShowcaseDemoModel } from "./showcase";
 const TEMPLATE_ID = "showcase-template-copy-source";
 
 let template: string | null | undefined;
+
+const record = (value: unknown): boolean => typeof value === "object" && value !== null && !Array.isArray(value);
+
+// Only check the envelope, as the kernel does for a stored model, and keep the records as they are.
+const templateContents: z.ZodType<Omit<ModelState, "modelId">> = z.looseObject({
+  revision: z.number().int().nonnegative().transform(asRevision),
+  elements: z.custom<ModelState["elements"]>(record),
+  connections: z.custom<ModelState["connections"]>(Array.isArray),
+  settings: z.custom<ModelState["settings"]>(record),
+});
 
 /** A built Showcase as another process can keep it: a build also loads the mesh files its parts are drawn from, so they go with it. */
 export interface ShowcaseTemplate {
@@ -27,7 +38,9 @@ export interface ShowcaseTemplate {
 export function copyOfShowcase(modelId = "showcase-demo"): ModelState {
   const text = showcaseTemplate();
   if (text === null) return createShowcaseDemoModel(modelId);
-  return { ...(JSON.parse(text) as Omit<ModelState, "modelId">), modelId };
+  const contents = templateContents.safeParse(JSON.parse(text));
+  if (!contents.success) throw new Error(`Cannot copy the built Showcase. Check its ${String(contents.error.issues[0]?.path[0] ?? "model data")}.`);
+  return { ...contents.data, modelId };
 }
 
 /** Build the Showcase that copies are made from, if this process hasn't yet, without making a copy. */

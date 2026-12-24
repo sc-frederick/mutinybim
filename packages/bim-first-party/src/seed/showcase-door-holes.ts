@@ -19,7 +19,7 @@ export function showcaseDoorHoles(): readonly Command[] {
     s, side: 1, mark, size: { widthMm: 930, heightMm: 2100 },
     ...(values ? { values } : {}),
   });
-  const doors = ["showcase-door-hole-own", "showcase-door-hole-frame", "showcase-door-hole-side"];
+  const doors = ["showcase-door-hole-own", "showcase-door-hole-frame", "showcase-door-hole-side"] as const;
   return [
     { type: "create_group", groupId, name: "A-1098 Door Holes", defaultVisibility: "hide" },
     {
@@ -27,9 +27,9 @@ export function showcaseDoorHoles(): readonly Command[] {
       placement: { kind: "line", start: placed(0, 0), end: placed(7500, 0) },
       size: { heightMm: 2700, thicknessMm: 200 },
     },
-    door(doors[0]!, "D-HOLE-A", 1500),
-    door(doors[1]!, "D-HOLE-B", 3750, { [OPENING_CUT_KEYS.start]: 57.5, [OPENING_CUT_KEYS.end]: 57.5, [OPENING_CUT_KEYS.above]: 90 }),
-    door(doors[2]!, "D-HOLE-C", 6000, { [OPENING_CUT_KEYS.start]: 20, [OPENING_CUT_KEYS.end]: 180 }),
+    door(doors[0], "D-HOLE-A", 1500),
+    door(doors[1], "D-HOLE-B", 3750, { [OPENING_CUT_KEYS.start]: 57.5, [OPENING_CUT_KEYS.end]: 57.5, [OPENING_CUT_KEYS.above]: 90 }),
+    door(doors[2], "D-HOLE-C", 6000, { [OPENING_CUT_KEYS.start]: 20, [OPENING_CUT_KEYS.end]: 180 }),
     { type: "assign_elements_to_group", groupId, ids: [wallId, ...doors] },
     {
       type: "create_view", viewId, name: "Doors in holes larger than themselves", viewType: "elevation",

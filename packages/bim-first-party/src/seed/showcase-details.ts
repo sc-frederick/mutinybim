@@ -16,6 +16,7 @@ import {
   type Revision,
   type Vec2,
 } from "@permitzip/bim-kernel";
+import { consecutivePairs } from "@permitzip/bim-kernel/sequences";
 
 import { dischargeProjection } from "@permitzip/bim-pack-plumbing";
 import { measure, measureIn } from "@permitzip/bim-units";
@@ -65,8 +66,8 @@ export class DetailBuilder {
   }
 
   chain(points: readonly Vec2[], style: DetailLineStyleId): void {
-    for (let i = 0; i + 1 < points.length; i += 1) {
-      this.line(points[i]!, points[i + 1]!, style);
+    for (const [a, b] of consecutivePairs(points)) {
+      this.line(a, b, style);
     }
   }
 

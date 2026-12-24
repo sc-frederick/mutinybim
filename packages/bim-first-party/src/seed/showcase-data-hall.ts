@@ -3,6 +3,7 @@ import { showcaseTakeoffSchedule } from "./showcase-takeoff";
 import { CAMPUS_KEY_PLAN } from "./showcase-campus-labels";
 import { pinSpaceUse, pinnedUseForCommand } from "@permitzip/bim-calc";
 import { elementValues, OPENING_SILL_KEY, payloadDigest, utf8Bytes, type Command, type ModelState, type Vec2 } from "@permitzip/bim-kernel";
+import { consecutivePairs } from "@permitzip/bim-kernel/sequences";
 import { spaceUseCatalog, spaceUseRateTargets } from "@permitzip/bim-library";
 import { SITE_LAYOUT_CLASS, SITE_LAYOUT_PARAM, UTILITY_MATERIAL, UTILITY_SERVICE } from "@permitzip/bim-pack-civil";
 import { ROOF_ORDINARY_USE } from "@permitzip/bim-pack-structural";
@@ -256,9 +257,7 @@ export function showcaseDataHall(): readonly Command[] {
 
   // Primary E-W Girders (20) & Secondary N-S Beams (18) — every end lands directly on a grid column
   for (const gy of gyDefs) {
-    for (let i = 0; i < gxDefs.length - 1; i++) {
-      const a = gxDefs[i]!;
-      const b = gxDefs[i + 1]!;
+    for (const [i, [a, b]] of consecutivePairs(gxDefs).entries()) {
       const bmId = `bm-dh-ew-${gy.key}-${i + 1}`;
       shellStageIds.push(bmId);
       structCmds.push({
@@ -276,9 +275,7 @@ export function showcaseDataHall(): readonly Command[] {
     }
   }
   for (const gx of gxDefs) {
-    for (let i = 0; i < gyDefs.length - 1; i++) {
-      const a = gyDefs[i]!;
-      const b = gyDefs[i + 1]!;
+    for (const [i, [a, b]] of consecutivePairs(gyDefs).entries()) {
       const bmId = `bm-dh-ns-${gx.key}-${i + 1}`;
       shellStageIds.push(bmId);
       structCmds.push({
@@ -866,7 +863,6 @@ export function showcaseDataHall(): readonly Command[] {
       elementId: "roof-dh-flat",
       levelId: "L2",
       kind: "architecture.roof",
-      name: "Building B Data Center Flat TPO Roof",
       placement: {
         kind: "area",
         outline: [
@@ -883,7 +879,7 @@ export function showcaseDataHall(): readonly Command[] {
         "architecture.roof_thickness_mm": 220,
         "architecture.roof_base_offset_mm": 0,
       },
-    } as unknown as Command,
+    },
 
     // Grids, Columns, Foundations & Structural Steel Framing
     ...gridCmds,
@@ -1296,6 +1292,7 @@ export function assignDataHallMepStageCommands(model: ModelState): readonly Comm
   );
 
   const buswayIds = idsBy((el) => el.kind === "run_segment" && el.id.startsWith("show-hall-busway"));
+  const [firstBuswayId] = buswayIds;
   const crahIds = idsBy((el) => el.kind === "part" && el.id.startsWith("dc-crah-"));
 
   return [
@@ -1330,7 +1327,7 @@ export function assignDataHallMepStageCommands(model: ModelState): readonly Comm
     ...classify("firm:uniformat_ii", "D30", coolingIds),
     ...classify("firm:uniformat_ii", "D50", powerGearIds),
     // Live Construction Admin: Showcase RFI (Q-101) + Approved-as-Noted Submittal with Cut-Sheet Divergence (SUB-26-01)
-    ...(buswayIds.length > 0
+    ...(firstBuswayId !== undefined
       ? [
           {
             type: "add_question" as const,
@@ -1381,7 +1378,7 @@ export function assignDataHallMepStageCommands(model: ModelState): readonly Comm
           {
             type: "record_determination" as const,
             determinationId: "det-campus-busway-basis",
-            subject: { kind: "element" as const, id: buswayIds[0]! },
+            subject: { kind: "element" as const, id: firstBuswayId },
             key: "firm:data_hall.tier3_2n_busway",
             title: "Tier III 2N Overhead Busway Elevation & Clearance Basis",
             value: "10'-4\" AFF / 2N Concurrently Maintainable",

@@ -33,6 +33,8 @@ const pt = (x: number, y: number, z: number): ImportPoint => ({ x, y, z });
 /** A space as the IFC reader hands it to the importer: `outline` (plan, mm) pushed up from `z` by `height`. */
 function space(globalId: string, number: string, name: string, outline: readonly { x: number; y: number }[], z: number, height: number, statedHeightMm?: number): ImportProduct {
   const base = outline.map((p) => pt(p.x, p.y, z));
+  const [origin] = base;
+  if (!origin) throw new Error(`showcase: ${number} has no outline`);
   const xs = outline.map((p) => p.x);
   const ys = outline.map((p) => p.y);
   const bounds = { min: pt(Math.min(...xs), Math.min(...ys), z), max: pt(Math.max(...xs), Math.max(...ys), z + height) };
@@ -50,7 +52,7 @@ function space(globalId: string, number: string, name: string, outline: readonly
     hostId: null,
     groupIds: [],
     geometry: { extrusions: [{ base, along: pt(0, 0, height) }], bounds, unread: null },
-    placement: { origin: pt(outline[0]!.x, outline[0]!.y, z), xAxis: pt(1, 0, 0), zAxis: pt(0, 0, 1), bounds },
+    placement: { origin, xAxis: pt(1, 0, 0), zAxis: pt(0, 0, 1), bounds },
     properties: {},
     ...(statedHeightMm !== undefined ? { keptSets: [{ name: "Qto_SpaceBaseQuantities", kind: "quantities" as const, properties: [{ name: "Height", value: { kind: "quantity" as const, quantity: "length" as const, value: statedHeightMm, unit: "mm" } }] }] } : {}),
     overall: { width: null, height: null },

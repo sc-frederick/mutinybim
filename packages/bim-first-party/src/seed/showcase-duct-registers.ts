@@ -23,8 +23,10 @@ export function showcaseRegisterRuns(): readonly Command[] {
 
 /** Exercise direct face connections without affecting the sample building's air balance. */
 export function showcaseRegisterSheet(m: ModelState): readonly Command[] {
-  const type = builtinPartType("builtin:sidewall-register-10x6@1")!;
-  const connector = resolveConnectors(type.definition)[0]!;
+  const type = builtinPartType("builtin:sidewall-register-10x6@1");
+  if (!type) throw new Error("M-216: missing register type");
+  const [connector] = resolveConnectors(type.definition);
+  if (!connector) throw new Error("M-216: the register has no neck");
   const groupId = REGISTER_DETAIL_GROUP;
   const commands: Command[] = [];
   const ids: string[] = [];

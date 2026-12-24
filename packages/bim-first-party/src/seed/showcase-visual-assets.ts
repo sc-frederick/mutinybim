@@ -6,6 +6,7 @@ import {
   type PartVisualAsset,
   type SymbolPrimitive,
 } from "@permitzip/bim-kernel";
+import { closedEdges, consecutivePairs, ringNeighbours } from "@permitzip/bim-kernel/sequences";
 
 /**
  * Sculpted, multi-material procedural glTF 2.0 binary (`.glb`) visual assets
@@ -108,10 +109,10 @@ export function encodeBase64(bytes: Uint8Array): string {
     const b2 = has2 ? (bytes[i + 2] ?? 0) : 0;
     const triple = (b0 << 16) | (b1 << 8) | b2;
     chunks.push(
-      BASE64_ALPHABET[(triple >> 18) & 0x3f]!,
-      BASE64_ALPHABET[(triple >> 12) & 0x3f]!,
-      has1 ? BASE64_ALPHABET[(triple >> 6) & 0x3f]! : "=",
-      has2 ? BASE64_ALPHABET[triple & 0x3f]! : "=",
+      BASE64_ALPHABET.charAt((triple >> 18) & 0x3f),
+      BASE64_ALPHABET.charAt((triple >> 12) & 0x3f),
+      has1 ? BASE64_ALPHABET.charAt((triple >> 6) & 0x3f) : "=",
+      has2 ? BASE64_ALPHABET.charAt(triple & 0x3f) : "=",
     );
   }
   return chunks.join("");
@@ -425,6 +426,21 @@ export interface CushionOptions {
   readonly tiltDegX?: number;
 }
 
+/** A welded cushion vertex, before the cushion is tilted and placed. */
+interface CushionVertex {
+  readonly index: number;
+  readonly position: Vec3;
+  normal: Vec3;
+}
+
+interface FoliageVertex {
+  readonly index: number;
+  /** Direction from the cluster's centre. */
+  readonly unit: Vec3;
+  /** Where the botanical lobes push it to. */
+  readonly point: Vec3;
+}
+
 /**
  * Multi-material procedural mesh builder operating in kernel millimetres (Z-up).
  * Accumulates geometry by material bucket so each material emits one tight glTF primitive.
@@ -560,12 +576,11 @@ export class ProceduralMeshBuilder {
       { uVals: [...ys].reverse(), vVals: zs, evalPt: (u, v) => [-hx, u, v] }, // -X
     ];
 
-    const localPositions: number[] = [];
-    const localNormals: number[] = [];
-    const localIndices: number[] = [];
-    const weldMap = new Map<string, number>();
+    const vertices: CushionVertex[] = [];
+    const triangles: [CushionVertex, CushionVertex, CushionVertex][] = [];
+    const weldMap = new Map<string, CushionVertex>();
 
-    const getOrAddVertex = (px: number, py: number, pz: number): number => {
+    const getOrAddVertex = ([px, py, pz]: Vec3): CushionVertex => {
       const clx = clamp(px, -ix, ix);
       const cly = clamp(py, -iy, iy);
       const clz = clamp(pz, -iz, iz);
@@ -589,90 +604,69 @@ export class ProceduralMeshBuilder {
       const existing = weldMap.get(key);
       if (existing !== undefined) return existing;
 
-      const idx = localPositions.length / 3;
-      weldMap.set(key, idx);
-      localPositions.push(rx, ry, rz);
-      localNormals.push(nx, ny, nz);
-      return idx;
+      const vertex: CushionVertex = { index: vertices.length, position: [rx, ry, rz], normal: [nx, ny, nz] };
+      weldMap.set(key, vertex);
+      vertices.push(vertex);
+      return vertex;
     };
 
-    for (const spec of faceSpecs) {
-      const nu = spec.uVals.length;
-      const nv = spec.vVals.length;
-      const grid: number[] = [];
-      for (let j = 0; j < nv; j++) {
-        const v = spec.vVals[j] ?? 0;
-        for (let i = 0; i < nu; i++) {
-          const u = spec.uVals[i] ?? 0;
-          const [px, py, pz] = spec.evalPt(u, v);
-          grid.push(getOrAddVertex(px, py, pz));
+    for (const { uVals, vVals, evalPt } of faceSpecs) {
+      let below: CushionVertex[] = [];
+      for (const v of vVals) {
+        const row: CushionVertex[] = [];
+        for (const [i, u] of uVals.entries()) {
+          const v11 = getOrAddVertex(evalPt(u, v));
+          row.push(v11);
+          // Each vertex closes the quad behind it; the first row and column have none.
+          const v00 = below[i - 1];
+          const v10 = below[i];
+          const v01 = row[i - 1];
+          if (v00 && v10 && v01) triangles.push([v00, v10, v11], [v00, v11, v01]);
         }
-      }
-      for (let j = 0; j < nv - 1; j++) {
-        for (let i = 0; i < nu - 1; i++) {
-          const v00 = grid[j * nu + i]!;
-          const v10 = grid[j * nu + i + 1]!;
-          const v11 = grid[(j + 1) * nu + i + 1]!;
-          const v01 = grid[(j + 1) * nu + i]!;
-          localIndices.push(v00, v10, v11, v00, v11, v01);
-        }
+        below = row;
       }
     }
 
     // Recompute smooth area-weighted normals when crown deformation is active
-    const vertCount = localPositions.length / 3;
     if (crown > 0) {
-      const accum = new Float64Array(vertCount * 3);
-      for (let t = 0; t < localIndices.length; t += 3) {
-        const i0 = localIndices[t]!;
-        const i1 = localIndices[t + 1]!;
-        const i2 = localIndices[t + 2]!;
-        const ax = localPositions[i0 * 3]!;
-        const ay = localPositions[i0 * 3 + 1]!;
-        const az = localPositions[i0 * 3 + 2]!;
-        const bx = localPositions[i1 * 3]! - ax;
-        const by = localPositions[i1 * 3 + 1]! - ay;
-        const bz = localPositions[i1 * 3 + 2]! - az;
-        const ex = localPositions[i2 * 3]! - ax;
-        const ey = localPositions[i2 * 3 + 1]! - ay;
-        const ez = localPositions[i2 * 3 + 2]! - az;
+      const accum = new Float64Array(vertices.length * 3);
+      for (const triangle of triangles) {
+        const [v0, v1, v2] = triangle;
+        const [ax, ay, az] = v0.position;
+        const bx = v1.position[0] - ax;
+        const by = v1.position[1] - ay;
+        const bz = v1.position[2] - az;
+        const ex = v2.position[0] - ax;
+        const ey = v2.position[1] - ay;
+        const ez = v2.position[2] - az;
         const fnx = by * ez - bz * ey;
         const fny = bz * ex - bx * ez;
         const fnz = bx * ey - by * ex;
-        for (const vi of [i0, i1, i2]) {
+        for (const { index: vi } of triangle) {
           accum[vi * 3] = (accum[vi * 3] ?? 0) + fnx;
           accum[vi * 3 + 1] = (accum[vi * 3 + 1] ?? 0) + fny;
           accum[vi * 3 + 2] = (accum[vi * 3 + 2] ?? 0) + fnz;
         }
       }
-      for (let i = 0; i < vertCount; i++) {
-        const [nx, ny, nz] = normalize3(accum[i * 3] ?? 0, accum[i * 3 + 1] ?? 0, accum[i * 3 + 2] ?? 1);
-        localNormals[i * 3] = nx;
-        localNormals[i * 3 + 1] = ny;
-        localNormals[i * 3 + 2] = nz;
+      for (const vertex of vertices) {
+        const i = vertex.index;
+        vertex.normal = normalize3(accum[i * 3] ?? 0, accum[i * 3 + 1] ?? 0, accum[i * 3 + 2] ?? 1);
       }
     }
 
     // Emit rotated & translated into destination bucket
     const b = this.bucketFor(material);
     const base = b.positions.length / 3;
-    for (let i = 0; i < vertCount; i++) {
-      const lx = localPositions[i * 3]!;
-      const ly = localPositions[i * 3 + 1]!;
-      const lz = localPositions[i * 3 + 2]!;
+    for (const { position: [lx, ly, lz], normal: [lnx, lny, lnz] } of vertices) {
       const ry = ly * cosT - lz * sinT;
       const rz = ly * sinT + lz * cosT;
-
-      const lnx = localNormals[i * 3]!;
-      const lny = localNormals[i * 3 + 1]!;
-      const lnz = localNormals[i * 3 + 2]!;
       const rny = lny * cosT - lnz * sinT;
       const rnz = lny * sinT + lnz * cosT;
 
       this.pushVertex(b, cx + lx, cy + ry, cz + rz, lnx, rny, rnz);
     }
-    for (const idx of localIndices) {
-      b.indices.push(base + idx);
+    for (const [v0, v1, v2] of triangles) {
+      b.indices.push(base + v0.index, base + v1.index, base + v2.index);
     }
     return this;
   }
@@ -689,7 +683,9 @@ export class ProceduralMeshBuilder {
     profile: readonly Vec2[],
     options: LatheOptions = {},
   ): this {
-    if (profile.length < 2) return this;
+    const first = profile[0];
+    const last = profile.at(-1);
+    if (!first || !last || profile.length < 2) return this;
     const b = this.bucketFor(material);
     const seg = Math.max(6, Math.round(options.radialSegments ?? 18));
     const fluteCount = options.fluteCount ?? 0;
@@ -699,17 +695,17 @@ export class ProceduralMeshBuilder {
     const capBottom = options.capBottom ?? true;
     const capTop = options.capTop ?? true;
 
-    const ringCount = profile.length;
-    const ringVerts: number[][] = [];
+    // Where each ring's vertices start; every ring has `seg` of them.
+    const ringStarts: number[] = [];
 
-    for (let j = 0; j < ringCount; j++) {
-      const [rCur, zCur] = profile[j]!;
-      const prev = profile[Math.max(0, j - 1)]!;
-      const next = profile[Math.min(ringCount - 1, j + 1)]!;
+    for (const [j, cur] of profile.entries()) {
+      const [rCur, zCur] = cur;
+      const prev = profile[j - 1] ?? cur;
+      const next = profile[j + 1] ?? cur;
       const dr = next[0] - prev[0];
       const dz = next[1] - prev[1];
       const [nrBase, , nzBase] = normalize3(dz, 0, -dr);
-      const ring: number[] = [];
+      ringStarts.push(b.positions.length / 3);
 
       for (let i = 0; i < seg; i++) {
         const theta = (2 * Math.PI * i) / seg;
@@ -725,25 +721,17 @@ export class ProceduralMeshBuilder {
         const nxRaw = (nrBase * cosT) / Math.max(sx, 0.05);
         const nyRaw = (nrBase * sinT) / Math.max(sy, 0.05);
         const [nx, ny, nz] = normalize3(nxRaw, nyRaw, nzBase);
-        ring.push(this.pushVertex(b, x, y, z, nx, ny, nz));
+        this.pushVertex(b, x, y, z, nx, ny, nz);
       }
-      ringVerts.push(ring);
     }
 
-    for (let j = 0; j < ringCount - 1; j++) {
-      const r0 = ringVerts[j]!;
-      const r1 = ringVerts[j + 1]!;
+    for (const [r0, r1] of consecutivePairs(ringStarts)) {
       for (let i = 0; i < seg; i++) {
         const iNext = (i + 1) % seg;
-        const v00 = r0[i]!;
-        const v10 = r0[iNext]!;
-        const v11 = r1[iNext]!;
-        const v01 = r1[i]!;
-        b.indices.push(v00, v10, v11, v00, v11, v01);
+        b.indices.push(r0 + i, r0 + iNext, r1 + iNext, r0 + i, r1 + iNext, r1 + i);
       }
     }
 
-    const first = profile[0]!;
     if (capBottom && first[0] > 1e-3) {
       const zBot = zBase + first[1];
       const cIdx = this.pushVertex(b, cx, cy, zBot, 0, 0, -1);
@@ -754,12 +742,11 @@ export class ProceduralMeshBuilder {
         const r = Math.max(0, first[0] + fluteDepth * fluteWave);
         capRing.push(this.pushVertex(b, cx + r * Math.cos(theta) * sx, cy + r * Math.sin(theta) * sy, zBot, 0, 0, -1));
       }
-      for (let i = 0; i < seg; i++) {
-        b.indices.push(cIdx, capRing[(i + 1) % seg]!, capRing[i]!);
+      for (const [from, to] of closedEdges(capRing)) {
+        b.indices.push(cIdx, to, from);
       }
     }
 
-    const last = profile[ringCount - 1]!;
     if (capTop && last[0] > 1e-3) {
       const zTop = zBase + last[1];
       const cIdx = this.pushVertex(b, cx, cy, zTop, 0, 0, 1);
@@ -770,8 +757,8 @@ export class ProceduralMeshBuilder {
         const r = Math.max(0, last[0] + fluteDepth * fluteWave);
         capRing.push(this.pushVertex(b, cx + r * Math.cos(theta) * sx, cy + r * Math.sin(theta) * sy, zTop, 0, 0, 1));
       }
-      for (let i = 0; i < seg; i++) {
-        b.indices.push(cIdx, capRing[i]!, capRing[(i + 1) % seg]!);
+      for (const [from, to] of closedEdges(capRing)) {
+        b.indices.push(cIdx, from, to);
       }
     }
 
@@ -809,8 +796,7 @@ export class ProceduralMeshBuilder {
 
     const slope = (r0 - r1) / len;
     const normScale = 1 / Math.hypot(1, slope);
-    const ring0: number[] = [];
-    const ring1: number[] = [];
+    const rails: { readonly start: number; readonly end: number }[] = [];
 
     for (let i = 0; i < seg; i++) {
       const theta = (2 * Math.PI * i) / seg;
@@ -823,13 +809,14 @@ export class ProceduralMeshBuilder {
       const ny = (ry + axis[1] * slope) * normScale;
       const nz = (rz + axis[2] * slope) * normScale;
 
-      ring0.push(this.pushVertex(b, p0[0] + rx * r0, p0[1] + ry * r0, p0[2] + rz * r0, nx, ny, nz));
-      ring1.push(this.pushVertex(b, p1[0] + rx * r1, p1[1] + ry * r1, p1[2] + rz * r1, nx, ny, nz));
+      rails.push({
+        start: this.pushVertex(b, p0[0] + rx * r0, p0[1] + ry * r0, p0[2] + rz * r0, nx, ny, nz),
+        end: this.pushVertex(b, p1[0] + rx * r1, p1[1] + ry * r1, p1[2] + rz * r1, nx, ny, nz),
+      });
     }
 
-    for (let i = 0; i < seg; i++) {
-      const iNext = (i + 1) % seg;
-      b.indices.push(ring0[i]!, ring0[iNext]!, ring1[iNext]!, ring0[i]!, ring1[iNext]!, ring1[i]!);
+    for (const [rail, next] of closedEdges(rails)) {
+      b.indices.push(rail.start, next.start, next.end, rail.start, next.end, rail.end);
     }
 
     if (capped && r0 > 1e-3) {
@@ -844,8 +831,8 @@ export class ProceduralMeshBuilder {
         const rz = u[2] * cosT + v[2] * sinT;
         cap0.push(this.pushVertex(b, p0[0] + rx * r0, p0[1] + ry * r0, p0[2] + rz * r0, -axis[0], -axis[1], -axis[2]));
       }
-      for (let i = 0; i < seg; i++) {
-        b.indices.push(c0, cap0[(i + 1) % seg]!, cap0[i]!);
+      for (const [from, to] of closedEdges(cap0)) {
+        b.indices.push(c0, to, from);
       }
     }
 
@@ -861,8 +848,8 @@ export class ProceduralMeshBuilder {
         const rz = u[2] * cosT + v[2] * sinT;
         cap1.push(this.pushVertex(b, p1[0] + rx * r1, p1[1] + ry * r1, p1[2] + rz * r1, axis[0], axis[1], axis[2]));
       }
-      for (let i = 0; i < seg; i++) {
-        b.indices.push(c1, cap1[i]!, cap1[(i + 1) % seg]!);
+      for (const [from, to] of closedEdges(cap1)) {
+        b.indices.push(c1, from, to);
       }
     }
 
@@ -895,20 +882,17 @@ export class ProceduralMeshBuilder {
     cy /= n;
 
     // Inset polygon toward centroid by bevelMm for upper/lower chamfer ledges
-    const inset: Vec2[] = profile2d.map(([x, y]) => {
+    const insetOf = ([x, y]: Vec2): Vec2 => {
       const vx = x - cx;
       const vy = y - cy;
       const dist = Math.hypot(vx, vy);
-      if (dist <= bv + 1) return [cx, cy] as const;
+      if (dist <= bv + 1) return [cx, cy];
       const scale = (dist - bv) / dist;
-      return [cx + vx * scale, cy + vy * scale] as const;
-    });
+      return [cx + vx * scale, cy + vy * scale];
+    };
 
-    // Smooth vertex radial normals in XY
-    const xyNormals: Vec2[] = profile2d.map((_, i) => {
-      const pPrev = profile2d[(i - 1 + n) % n]!;
-      const pCur = profile2d[i]!;
-      const pNext = profile2d[(i + 1) % n]!;
+    // Each corner with its inset point and smooth radial normal in XY
+    const corners = ringNeighbours(profile2d).map(([pPrev, pCur, pNext]) => {
       const e0x = pCur[0] - pPrev[0];
       const e0y = pCur[1] - pPrev[1];
       const e1x = pNext[0] - pCur[0];
@@ -919,46 +903,34 @@ export class ProceduralMeshBuilder {
       const nx = e0y / l0 + e1y / l1;
       const ny = -e0x / l0 - e1x / l1;
       const nl = Math.hypot(nx, ny) || 1;
-      return [nx / nl, ny / nl] as const;
+      return { outer: pCur, inset: insetOf(pCur), normal: [nx / nl, ny / nl] as const };
     });
 
     const invSqrt2 = Math.SQRT1_2;
-    const rBotIn: number[] = [];
-    const rBotOut: number[] = [];
-    const rTopOut: number[] = [];
-    const rTopIn: number[] = [];
+    const rails = corners.map(({ outer: [ox, oy], inset: [ix, iy], normal: [nx, ny] }) => ({
+      botIn: this.pushVertex(b, ix, iy, zBottom, nx * invSqrt2, ny * invSqrt2, -invSqrt2),
+      botOut: this.pushVertex(b, ox, oy, zBottom + bv, nx, ny, 0),
+      topOut: this.pushVertex(b, ox, oy, zTop - bv, nx, ny, 0),
+      topIn: this.pushVertex(b, ix, iy, zTop, nx * invSqrt2, ny * invSqrt2, invSqrt2),
+    }));
 
-    for (let i = 0; i < n; i++) {
-      const [ox, oy] = profile2d[i]!;
-      const [ix, iy] = inset[i]!;
-      const [nx, ny] = xyNormals[i]!;
-      rBotIn.push(this.pushVertex(b, ix, iy, zBottom, nx * invSqrt2, ny * invSqrt2, -invSqrt2));
-      rBotOut.push(this.pushVertex(b, ox, oy, zBottom + bv, nx, ny, 0));
-      rTopOut.push(this.pushVertex(b, ox, oy, zTop - bv, nx, ny, 0));
-      rTopIn.push(this.pushVertex(b, ix, iy, zTop, nx * invSqrt2, ny * invSqrt2, invSqrt2));
-    }
-
-    const stitch = (lower: readonly number[], upper: readonly number[]): void => {
-      for (let i = 0; i < n; i++) {
-        const j = (i + 1) % n;
-        b.indices.push(lower[i]!, lower[j]!, upper[j]!, lower[i]!, upper[j]!, upper[i]!);
+    for (const [lower, upper] of [["botIn", "botOut"], ["botOut", "topOut"], ["topOut", "topIn"]] as const) {
+      for (const [rail, next] of closedEdges(rails)) {
+        b.indices.push(rail[lower], next[lower], next[upper], rail[lower], next[upper], rail[upper]);
       }
-    };
-    stitch(rBotIn, rBotOut);
-    stitch(rBotOut, rTopOut);
-    stitch(rTopOut, rTopIn);
+    }
 
     // Flat top & bottom caps (separate vertices for crisp vertical normals)
     const cTop = this.pushVertex(b, cx, cy, zTop, 0, 0, 1);
-    const capTop: number[] = inset.map(([ix, iy]) => this.pushVertex(b, ix, iy, zTop, 0, 0, 1));
-    for (let i = 0; i < n; i++) {
-      b.indices.push(cTop, capTop[i]!, capTop[(i + 1) % n]!);
+    const capTop = corners.map(({ inset: [ix, iy] }) => this.pushVertex(b, ix, iy, zTop, 0, 0, 1));
+    for (const [from, to] of closedEdges(capTop)) {
+      b.indices.push(cTop, from, to);
     }
 
     const cBot = this.pushVertex(b, cx, cy, zBottom, 0, 0, -1);
-    const capBot: number[] = inset.map(([ix, iy]) => this.pushVertex(b, ix, iy, zBottom, 0, 0, -1));
-    for (let i = 0; i < n; i++) {
-      b.indices.push(cBot, capBot[(i + 1) % n]!, capBot[i]!);
+    const capBot = corners.map(({ inset: [ix, iy] }) => this.pushVertex(b, ix, iy, zBottom, 0, 0, -1));
+    for (const [from, to] of closedEdges(capBot)) {
+      b.indices.push(cBot, to, from);
     }
 
     return this;
@@ -979,59 +951,72 @@ export class ProceduralMeshBuilder {
     seed: number,
   ): this {
     const phi = (1 + Math.sqrt(5)) / 2;
-    const verts: Vec3[] = [
-      [-1, phi, 0],
-      [1, phi, 0],
-      [-1, -phi, 0],
-      [1, -phi, 0],
-      [0, -1, phi],
-      [0, 1, phi],
-      [0, -1, -phi],
-      [0, 1, -phi],
-      [phi, 0, -1],
-      [phi, 0, 1],
-      [-phi, 0, -1],
-      [-phi, 0, 1],
-    ].map(([x, y, z]) => normalize3(x ?? 0, y ?? 0, z ?? 0));
+    const vertices: FoliageVertex[] = [];
+    const addVertex = (x: number, y: number, z: number): FoliageVertex => {
+      const unit = normalize3(x, y, z);
+      const [ux, uy, uz] = unit;
+      // Deterministic organic botanical lobe displacement
+      const lobe =
+        1 +
+        0.15 * Math.sin(ux * 4.3 + seed) * Math.cos(uy * 4.7 - seed * 0.7) +
+        0.1 * Math.cos(uz * 5.1 + seed * 1.3) +
+        0.06 * Math.sin((ux + uy - uz) * 3.7 + seed * 2.1);
+      const vertex: FoliageVertex = {
+        index: vertices.length,
+        unit,
+        point: [cx + ux * rx * lobe, cy + uy * ry * lobe, cz + uz * rz * lobe],
+      };
+      vertices.push(vertex);
+      return vertex;
+    };
+    const v0 = addVertex(-1, phi, 0);
+    const v1 = addVertex(1, phi, 0);
+    const v2 = addVertex(-1, -phi, 0);
+    const v3 = addVertex(1, -phi, 0);
+    const v4 = addVertex(0, -1, phi);
+    const v5 = addVertex(0, 1, phi);
+    const v6 = addVertex(0, -1, -phi);
+    const v7 = addVertex(0, 1, -phi);
+    const v8 = addVertex(phi, 0, -1);
+    const v9 = addVertex(phi, 0, 1);
+    const v10 = addVertex(-phi, 0, -1);
+    const v11 = addVertex(-phi, 0, 1);
 
-    const baseFaces: ReadonlyArray<readonly [number, number, number]> = [
-      [0, 11, 5],
-      [0, 5, 1],
-      [0, 1, 7],
-      [0, 7, 10],
-      [0, 10, 11],
-      [1, 5, 9],
-      [5, 11, 4],
-      [11, 10, 2],
-      [10, 7, 6],
-      [7, 1, 8],
-      [3, 9, 4],
-      [3, 4, 2],
-      [3, 2, 6],
-      [3, 6, 8],
-      [3, 8, 9],
-      [4, 9, 5],
-      [2, 4, 11],
-      [6, 2, 10],
-      [8, 6, 7],
-      [9, 8, 1],
+    const baseFaces: ReadonlyArray<readonly [FoliageVertex, FoliageVertex, FoliageVertex]> = [
+      [v0, v11, v5],
+      [v0, v5, v1],
+      [v0, v1, v7],
+      [v0, v7, v10],
+      [v0, v10, v11],
+      [v1, v5, v9],
+      [v5, v11, v4],
+      [v11, v10, v2],
+      [v10, v7, v6],
+      [v7, v1, v8],
+      [v3, v9, v4],
+      [v3, v4, v2],
+      [v3, v2, v6],
+      [v3, v6, v8],
+      [v3, v8, v9],
+      [v4, v9, v5],
+      [v2, v4, v11],
+      [v6, v2, v10],
+      [v8, v6, v7],
+      [v9, v8, v1],
     ];
 
     // 1-level geodesic midpoint subdivision (42 vertices, 80 triangles)
-    const midpointCache = new Map<string, number>();
-    const midpoint = (a: number, bIdx: number): number => {
-      const key = a < bIdx ? `${a}:${bIdx}` : `${bIdx}:${a}`;
+    const midpointCache = new Map<string, FoliageVertex>();
+    const midpoint = (a: FoliageVertex, b: FoliageVertex): FoliageVertex => {
+      const key = a.index < b.index ? `${a.index}:${b.index}` : `${b.index}:${a.index}`;
       const cached = midpointCache.get(key);
-      if (cached !== undefined) return cached;
-      const va = verts[a]!;
-      const vb = verts[bIdx]!;
-      const idx = verts.length;
-      verts.push(normalize3(va[0] + vb[0], va[1] + vb[1], va[2] + vb[2]));
-      midpointCache.set(key, idx);
-      return idx;
+      if (cached) return cached;
+      const vertex = addVertex(a.unit[0] + b.unit[0], a.unit[1] + b.unit[1], a.unit[2] + b.unit[2]);
+      midpointCache.set(key, vertex);
+      return vertex;
     };
 
-    const faces: Array<[number, number, number]> = [];
+    const faces: Array<[FoliageVertex, FoliageVertex, FoliageVertex]> = [];
     for (const [i0, i1, i2] of baseFaces) {
       const m01 = midpoint(i0, i1);
       const m12 = midpoint(i1, i2);
@@ -1039,22 +1024,12 @@ export class ProceduralMeshBuilder {
       faces.push([i0, m01, m20], [i1, m12, m01], [i2, m20, m12], [m01, m12, m20]);
     }
 
-    // Apply deterministic organic botanical lobe displacement
-    const displaced: Vec3[] = verts.map(([ux, uy, uz]) => {
-      const lobe =
-        1 +
-        0.15 * Math.sin(ux * 4.3 + seed) * Math.cos(uy * 4.7 - seed * 0.7) +
-        0.1 * Math.cos(uz * 5.1 + seed * 1.3) +
-        0.06 * Math.sin((ux + uy - uz) * 3.7 + seed * 2.1);
-      return [cx + ux * rx * lobe, cy + uy * ry * lobe, cz + uz * rz * lobe] as const;
-    });
-
     // Enforce outward CCW winding and accumulate smooth area-weighted normals
-    const accum = new Float64Array(displaced.length * 3);
+    const accum = new Float64Array(vertices.length * 3);
     for (const f of faces) {
-      const p0 = displaced[f[0]]!;
-      const p1 = displaced[f[1]]!;
-      const p2 = displaced[f[2]]!;
+      const p0 = f[0].point;
+      const p1 = f[1].point;
+      const p2 = f[2].point;
       const e1: Vec3 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
       const e2: Vec3 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
       let fn = cross3(e1, e2);
@@ -1068,7 +1043,7 @@ export class ProceduralMeshBuilder {
         f[2] = tmp;
         fn = [-fn[0], -fn[1], -fn[2]];
       }
-      for (const vi of f) {
+      for (const { index: vi } of f) {
         accum[vi * 3] = (accum[vi * 3] ?? 0) + fn[0];
         accum[vi * 3 + 1] = (accum[vi * 3 + 1] ?? 0) + fn[1];
         accum[vi * 3 + 2] = (accum[vi * 3 + 2] ?? 0) + fn[2];
@@ -1077,13 +1052,12 @@ export class ProceduralMeshBuilder {
 
     const b = this.bucketFor(material);
     const base = b.positions.length / 3;
-    for (let i = 0; i < displaced.length; i++) {
-      const [px, py, pz] = displaced[i]!;
+    for (const { index: i, point: [px, py, pz] } of vertices) {
       const [nx, ny, nz] = normalize3(accum[i * 3] ?? 0, accum[i * 3 + 1] ?? 0, accum[i * 3 + 2] ?? 1);
       this.pushVertex(b, px, py, pz, nx, ny, nz);
     }
     for (const [i0, i1, i2] of faces) {
-      b.indices.push(base + i0, base + i1, base + i2);
+      b.indices.push(base + i0.index, base + i1.index, base + i2.index);
     }
     return this;
   }

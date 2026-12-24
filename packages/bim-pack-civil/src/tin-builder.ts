@@ -1436,6 +1436,12 @@ export const buildGradingSurfaceCommandSchema = z
 
 export type BuildGradingSurfaceCommand = z.output<typeof buildGradingSurfaceCommandSchema>;
 
+declare module "@permitzip/bim-kernel/commands" {
+  interface PackCommandTypes {
+    [BUILD_GRADING_SURFACE]: BuildGradingSurfaceCommand;
+  }
+}
+
 function verifySpotVertices(surface: GradingSurface, named: ReadonlyMap<string, SpotElevation>, composite: boolean): void {
   const matched = new Set<string>();
   for (const point of surface.points) {

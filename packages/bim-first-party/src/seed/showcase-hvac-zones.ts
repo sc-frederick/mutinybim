@@ -90,7 +90,7 @@ function sizingText(sizing: HvacUnitSizing | undefined): string {
 function groupedReasons(unmapped: readonly HvacTopologyEquipmentSummary[]): string[] {
   const byReason = new Map<string, string[]>();
   for (const e of unmapped) {
-    const reason = (e.unmapped ?? "").split(":")[0]!.split(". ")[0]!.trim();
+    const reason = (e.unmapped ?? "").replace(/(:|\. ).*$/s, "").trim();
     const list = byReason.get(reason) ?? [];
     list.push(e.equipmentMark || e.equipmentId);
     byReason.set(reason, list);
@@ -103,11 +103,16 @@ function groupedReasons(unmapped: readonly HvacTopologyEquipmentSummary[]): stri
 
 /** "WDC-5 (15.05 m²): 219A OFFICE 7.52 m², 219B BREAK 7.52 m² (cut to fit)", one line per opening. */
 function openingFitLines(fits: readonly EpJsonOpeningFit[], room: (zone: string) => string): string[] {
-  const byOpening = new Map<string, EpJsonOpeningFit[]>();
-  for (const f of fits) byOpening.set(f.elementId, [...(byOpening.get(f.elementId) ?? []), f]);
+  const byOpening = new Map<string, [EpJsonOpeningFit, ...EpJsonOpeningFit[]]>();
+  for (const f of fits) {
+    const parts = byOpening.get(f.elementId);
+    if (parts) parts.push(f);
+    else byOpening.set(f.elementId, [f]);
+  }
   return [...byOpening.values()].map((parts) => {
+    const [opening] = parts;
     const pieces = parts.map((f) => `${room(f.zoneName)} ${f.fenestrationName ? `${f.exportedAreaM2.toFixed(2)} m²` : "none"}${f.clipped ? " (cut to fit its wall)" : ""}`);
-    return `${parts[0]!.label} (${parts[0]!.openingAreaM2.toFixed(2)} m²): ${pieces.join("; ")}.`;
+    return `${opening.label} (${opening.openingAreaM2.toFixed(2)} m²): ${pieces.join("; ")}.`;
   });
 }
 

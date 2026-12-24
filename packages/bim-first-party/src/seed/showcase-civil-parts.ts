@@ -50,7 +50,11 @@ function study(typeId: string, template: PartTypeDefinition, geometry: PartPrimi
   ];
   if (ref.url) strings.push(["cut_sheet", "Source document", ref.url]);
   if (ref.additional) strings.push(["related_reference", "Companion reference", ref.additional]);
-  if (!template.typeValues.material_id) strings.push(["material_id", "Primary material", geometry[0]!.material!]);
+  if (!template.typeValues.material_id) {
+    const material = geometry[0]?.material;
+    if (!material) throw new Error(`${typeId}: give its first shape a material, the type's primary one`);
+    strings.push(["material_id", "Primary material", material]);
+  }
   const fields: ParamDef[] = strings.map(([name, label]) => ({ name, label, kind: "text" }));
   const dims: ParamDef[] = settings.map(([name, label, , min, max]) => ({ name, label, kind: "length", min, max }));
   const definition: PartTypeDefinition = {
@@ -149,7 +153,7 @@ function fireFixture(hydrant: boolean) {
     cylinder(enamel, 0, 0, grade(638), 145, 32);
     for (let j = 0; j < 5; j++) cylinder(enamel, 0, 0, grade(667 + 26 * j), 132 - 17 * j, 26);
     box(iron, 0, 0, grade(784 + (32 * IN - 784) / 2), 44, 44, 32 * IN - 784);
-    ports.unshift({ ...FIRE_HYDRANT_TYPE.connectors[0]!, role: "load" });
+    ports.unshift(...FIRE_HYDRANT_TYPE.connectors.map((lead): PartConnector => ({ ...lead, role: "load" })));
   } else {
     cylinder(iron, 0, 100, -1067, 60, 200, "y");
     cylinder(plated, 0, 0, grade(15), 125, 30);
@@ -161,7 +165,7 @@ function fireFixture(hydrant: boolean) {
       cylinder(iron, s * 90, -reach + 15, grade(24 * IN - 69), 57, 30, "y");
       ports.push(hose(s < 0 ? "hose_w" : "hose_e", "Fire department inlet", [s * 90, -reach, grade(24 * IN - 69)], [0, -1, 0], 2.5, "in"));
     }
-    ports.unshift({ ...FDC_TYPE.connectors[0]!, role: "source", flowDirection: "out" });
+    ports.unshift(...FDC_TYPE.connectors.map((supply): PartConnector => ({ ...supply, role: "source", flowDirection: "out" })));
   }
   return study(hydrant ? "civil-fire-hydrant" : "civil-fdc", hydrant ? FIRE_HYDRANT_TYPE : FDC_TYPE, geometry, hydrant ? {
     source: "Mueller Super Centurion 250 · A-423 · FH-133 G", url: mueller + "fh-133_rev-g.pdf",

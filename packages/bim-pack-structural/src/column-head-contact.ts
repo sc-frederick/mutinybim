@@ -12,6 +12,13 @@ export const CREATE_COLUMN_HEAD_CONTACT = "struct.create_column_head_contact";
 const id = z.string().trim().min(1).max(200);
 const fields = { id, columnId: id, targetId: id, clearanceMm: z.number().finite().nonnegative().optional() };
 const command = z.object({ type: z.literal(CREATE_COLUMN_HEAD_CONTACT), ...fields }).strict();
+type CreateColumnHeadContactCommand = z.output<typeof command>;
+
+declare module "@permitzip/bim-kernel/commands" {
+  interface PackCommandTypes {
+    [CREATE_COLUMN_HEAD_CONTACT]: CreateColumnHeadContactCommand;
+  }
+}
 // Remember which kind must be present in a partial read before declaring a target missing.
 const record = z.object({ kind: z.literal(COLUMN_HEAD_CONTACT), ...fields, targetKind: id });
 export type ColumnHeadContact = z.output<typeof record>;

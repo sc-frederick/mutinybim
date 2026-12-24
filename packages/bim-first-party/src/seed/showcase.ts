@@ -67,6 +67,7 @@ import {
   viewCamera3d,
 } from "@permitzip/bim-kernel";
 import { openScheduleWithFallback } from "@permitzip/bim-kernel/schedules";
+import type { NonEmpty } from "@permitzip/bim-kernel/sequences";
 import { measure, readDurationText } from "@permitzip/bim-units";
 import { PACK_READ_POINT, PackSet, WHOLE_MODEL_READ_SCOPE, isPackRefusal, withModelStatePacks, type Pack } from "@permitzip/bim-kernel/packs";
 import { requiredFixturesOf, densityLoads, noTablesForCode, pinSpaceUse, pinnedUseForCommand, recordedCodeOutsideNec } from "@permitzip/bim-calc";
@@ -696,14 +697,14 @@ function buildShowcaseCivilLandXml(): string {
     // y = 108 (north campus perimeter buffer edge)
     [-1.28, -1.20, -1.15, -1.10, -1.06, -1.04, -1.12, -1.14, -1.14, -1.16, -1.20, -1.28],
   ];
-  const makeSurface = (name: string, zAt: (ix: number, iy: number, x: number, y: number) => number): string => {
+  const makeSurface = (name: string, zAt: (ix: number, iy: number, x: number, y: number) => number | undefined): string => {
     const pnts: string[] = [];
     let id = 1;
-    for (let iy = 0; iy < ys.length; iy++) {
-      for (let ix = 0; ix < xs.length; ix++) {
-        const x = xs[ix]!;
-        const y = ys[iy]!;
-        pnts.push(`<P id="${id++}">${y} ${x} ${zAt(ix, iy, x, y).toFixed(2)}</P>`);
+    for (const [iy, y] of ys.entries()) {
+      for (const [ix, x] of xs.entries()) {
+        const z = zAt(ix, iy, x, y);
+        if (z === undefined) throw new Error(`showcase: ${name} has no elevation at ${x}, ${y} ft`);
+        pnts.push(`<P id="${id++}">${y} ${x} ${z.toFixed(2)}</P>`);
       }
     }
     const faces: string[] = [];
@@ -719,7 +720,7 @@ function buildShowcaseCivilLandXml(): string {
     }
     return `<Surface name="${name}"><Definition surfType="TIN"><Pnts>${pnts.join("")}</Pnts><Faces>${faces.join("")}</Faces></Definition></Surface>`;
   };
-  return `<?xml version="1.0"?><LandXML version="1.2"><Units><Imperial linearUnit="foot"/></Units><Surfaces>${makeSurface("Existing Grade", (_ix, _iy, x, y) => existingZ(x, y))}${makeSurface("Proposed Pad", (ix, iy) => proposedGrid[iy]![ix]!)}</Surfaces></LandXML>`;
+  return `<?xml version="1.0"?><LandXML version="1.2"><Units><Imperial linearUnit="foot"/></Units><Surfaces>${makeSurface("Existing Grade", (_ix, _iy, x, y) => existingZ(x, y))}${makeSurface("Proposed Pad", (ix, iy) => proposedGrid[iy]?.[ix])}</Surfaces></LandXML>`;
 }
 
 const ARCH_HIDE_MEP = {
@@ -1051,7 +1052,9 @@ function addShowcasePacks(model: ModelState, packs: readonly Pack[]): ModelState
 }
 
 function buildShowcase(modelId: string): ModelState {
-  const halfFlange = to(sectionById("W12x26")!.flangeWidth, "mm") / 2;
+  const w12x26 = sectionById("W12x26");
+  if (!w12x26) throw new Error("showcase: the steel catalogue has no W12x26");
+  const halfFlange = to(w12x26.flangeWidth, "mm") / 2;
   const bayLeft = Math.round(W_MAIN) + halfFlange, bayRight = Math.round(W_ALL) - halfFlange;
   const wall = (
     elementId: string,
@@ -1395,7 +1398,7 @@ function buildShowcase(modelId: string): ModelState {
     { type: "create_element", elementId: "col-l2-3b", levelId: "L2", kind: "column", classId: "struct.column_steel", typeId: "type-col-w8x31", material: "steel", placement: { kind: "point", position: pt(W_MAIN, 14 * FT), rotationDeg: 90 }, size: { widthMm: 203, depthMm: 203 }, topLevelId: "ROOF", topOffsetMm: -Math.round(4 * IN), values: { mark: "C3B-2" } },
     { type: "create_element", elementId: "col-l2-3c", levelId: "L2", kind: "column", classId: "struct.column_steel", typeId: "type-col-w8x31", material: "steel", placement: { kind: "point", position: pt(W_MAIN, D_ALL) }, size: { widthMm: 203, depthMm: 203 }, topLevelId: "ROOF", topOffsetMm: -Math.round(4 * IN), values: { mark: "C3C-2" } },
 
-    { type: CREATE_COLUMN_HEAD_CONTACT, id: "c2b-head", columnId: "col-l2-2b", targetId: "deck-roof-west" } as unknown as Command,
+    { type: CREATE_COLUMN_HEAD_CONTACT, id: "c2b-head", columnId: "col-l2-2b", targetId: "deck-roof-west" },
 
     // Reinforced Concrete Pad Footings (one under every L1 column, top at -8" under ground slab)
     { type: "create_element", elementId: "ftg-1a", levelId: "L1", kind: "component", category: "footing", classId: "struct.footing_pad", typeId: "type-ftg-5x5", placement: { kind: "point", position: pt(0, 0) }, baseOffsetMm: -Math.round(8 * IN), size: { widthMm: Math.round(5 * FT), depthMm: Math.round(5 * FT) }, values: { mark: "F1A" } },
@@ -3409,6 +3412,10 @@ function buildShowcase(modelId: string): ModelState {
   const kitchenDrain = findSeg(m, "san-ks1", (s) => s.start.z < 0 && Math.abs(s.end.x - s.start.x) > 500);
   const kitchenDrainTurn = findSeg(m, "san-ks1", (s) => s.start.z < 0 && Math.abs(s.end.y - s.start.y) > 500);
 
+  // The school example printed on the demand profiles sheet.
+  const [schoolLighting] = densityLoads(SCHOOL_LIGHTING_2020, SPACE_USE_RATE_TARGETS, { areaM2: measure("area", 1000, "ft2").value, occupants: null }).lines;
+  if (!schoolLighting) throw new Error("showcase: no lighting load for the school example");
+
   m = runCmds(m, [
     // ---- First-Class View Templates (Kernel Bedrock — live-bound across discipline plans) ----
     {
@@ -5152,7 +5159,7 @@ function buildShowcase(modelId: string): ModelState {
         { runs: [{ text: "SHOWCASE EXERCISE: A PROJECT PROFILE", bold: true }] },
         { runs: [{ text: "Run the demand-profile example, or read HP-1 with ctx.read(\"electrical.loads\", { panel: \"HP-1\", nec_edition: \"2023\", profile }). Give a profile derived from nec-2023 with one line changed and a reason; the reason prints as that line's citation. Nothing is saved by the read. To keep one, save it as a demand_profile catalog record: its name is what a schedule stores." }] },
         { runs: [{ text: "A panel can also name its own profile with a reason (select the panel; in its Electrical properties, the Demand profile control takes the profile and its reason). Panel LP-1 does: its schedule on E-101 prints the profile and the reason. Without a reason the profile is not used, and the schedule says so. Demand facts typed on a panel feed a profile that reads them. They are written like floor_area=120; laundry_circuits=1 (made-up example values; no Showcase panel sets any)." }] },
-        { runs: [{ text: `Separate school example  /  NEC 2020 Table 220.12  /  1,000 ft² gives ${Math.round(densityLoads(SCHOOL_LIGHTING_2020, SPACE_USE_RATE_TARGETS, { areaM2: measure("area", 1000, "ft2").value, occupants: null }).lines[0]!.value)} VA minimum including continuous loading. Verify the adopted rate. Run school-lighting to check another area.` }] },
+        { runs: [{ text: `Separate school example  /  NEC 2020 Table 220.12  /  1,000 ft² gives ${Math.round(schoolLighting.value)} VA minimum including continuous loading. Verify the adopted rate. Run school-lighting to check another area.` }] },
         { runs: [{ text: "The figures in a project profile are the engineer's decision, not code values. A profile whose values are not yet checked against its source says UNVERIFIED on every schedule that uses it." }] },
       ],
     },
@@ -5842,7 +5849,7 @@ function buildShowcase(modelId: string): ModelState {
   const stormSys = { id: "sys-storm", kind: CIVIL_STORM_SERVICE, name: "Site Storm Drainage" };
 
   m = runCmds(m, [
-    { type: IMPORT_LANDXML_SURFACES, landXml: buildShowcaseCivilLandXml(), levelId: "L1" } as unknown as Command,
+    { type: IMPORT_LANDXML_SURFACES, landXml: buildShowcaseCivilLandXml(), levelId: "L1" },
   ]);
 
   const grading = readGradingSurfaces(m.elements);
@@ -5931,7 +5938,7 @@ function buildShowcase(modelId: string): ModelState {
         { xMm: Math.round(66 * FT), yMm: Math.round(38 * FT), elevationMm: 0, label: "FFE" },
         { xMm: 0, yMm: Math.round(38 * FT), elevationMm: 0, label: "FFE" },
       ],
-    } as unknown as Command,
+    },
     {
       type: CREATE_FEATURE_LINE,
       id: "fl-north-curb",
@@ -5947,7 +5954,7 @@ function buildShowcase(modelId: string): ModelState {
         { xMm: Math.round(6 * FT), yMm: northCurbY, elevationMm: Math.round(-1.22 * FT), label: "TC" },
         { xMm: Math.round(-14 * FT), yMm: northCurbY, elevationMm: Math.round(-0.91 * FT), label: "TC" },
       ],
-    } as unknown as Command,
+    },
     {
       type: CREATE_FEATURE_LINE,
       id: "fl-south-swale",
@@ -5960,7 +5967,7 @@ function buildShowcase(modelId: string): ModelState {
         { xMm: Math.round(40 * FT), yMm: Math.round(-14 * FT), elevationMm: ci1RimMm, label: "LP" },
         { xMm: Math.round(-14 * FT), yMm: Math.round(-14 * FT), elevationMm: smh1RimMm, label: "LP" },
       ],
-    } as unknown as Command,
+    },
     {
       type: CREATE_FEATURE_LINE,
       id: "fl-ada-walk",
@@ -5973,7 +5980,7 @@ function buildShowcase(modelId: string): ModelState {
         { xMm: Math.round(33 * FT), yMm: 0, elevationMm: 0, label: "FFE" },
         { xMm: Math.round(33 * FT), yMm: Math.round(-10 * FT), gradePctFromPrev: -2.0, label: "EP" },
       ],
-    } as unknown as Command,
+    },
     // Check the middle eight feet of the wall's south face against the north curb.
     {
       type: "create_element", elementId: "w-north-lawn", levelId: "L1", kind: "wall",
@@ -5986,7 +5993,7 @@ function buildShowcase(modelId: string): ModelState {
       wallId: "w-north-lawn", wallSide: "right", terrainId: proposedTin.id,
       from: { xMm: Math.round(10 * FT), yMm: lawnWallY }, to: { xMm: Math.round(18 * FT), yMm: lawnWallY },
       gradeLineId: "fl-north-curb",
-    } as unknown as Command,
+    },
   ]);
 
   // Civil spot elevations (idea 83): a design top of curb on the north curb, a design finished grade on the
@@ -6009,7 +6016,7 @@ function buildShowcase(modelId: string): ModelState {
       type: BUILD_GRADING_SURFACE, id: "gs-west-lawn-spots", name: "West Lawn Tie-In (Spots)", role: "proposed", levelId: "L1",
       featureLineIds: [], spotElevationIds: ["spot-c101-me", "spot-c101-fg-w1", "spot-c101-fg-w2"],
     },
-  ] as unknown as Command[]);
+  ]);
 
   const earthwork = cutFillBetween(existingTin, proposedTin);
   const earthworkBal = computeEarthworkBalance(existingTin, proposedTin, {
@@ -6296,21 +6303,23 @@ function buildShowcase(modelId: string): ModelState {
   // west wall into MEP / Electrical Room 101 between pad footings F1A and F1B, passing under storm Line B (st-102) and over
   // the sanitary lateral, 3'-5" south of the buried gas service. Each way is a conduit run bent at the NEC Chapter 9 Table 2 radius for 4" (24"), and way
   // R1C1 is left open under the slab of Room 101 for the building service stub-up; the spares are capped. Conduit routing (Electrical add-on): EMT, RMC, IMC, PVC and FMC trade sizes.
-  const dbCentre = [pt(-44.25 * FT, 13 * FT), pt(-36 * FT, 4.75 * FT), pt(3 * FT, 4.75 * FT)];
+  const dbWest = pt(-44.25 * FT, 13 * FT), dbBend = pt(-36 * FT, 4.75 * FT), dbEast = pt(3 * FT, 4.75 * FT);
   const dbSpacing = 7.5 * IN;
+  // Square to the left of a run, one unit long.
+  const dbLeft = (a: Vec2, b: Vec2) => {
+    const l = Math.hypot(b.x - a.x, b.y - a.y);
+    return { x: -((b.y - a.y) / l), y: (b.x - a.x) / l };
+  };
+  const dbWestLeft = dbLeft(dbWest, dbBend), dbEastLeft = dbLeft(dbBend, dbEast);
   const dbOffset = (by: number) => {
-    const dirs = dbCentre.slice(1).map((b, i) => {
-      const a = dbCentre[i]!;
-      const l = Math.hypot(b.x - a.x, b.y - a.y);
-      return { x: (b.x - a.x) / l, y: (b.y - a.y) / l };
-    });
-    return dbCentre.map((p, i) => {
-      const ns = [dirs[i - 1], dirs[i]].filter((d): d is { x: number; y: number } => d !== undefined).map((d) => ({ x: -d.y, y: d.x }));
-      const m = { x: ns.reduce((t, n) => t + n.x, 0), y: ns.reduce((t, n) => t + n.y, 0) };
+    // Move a point where two runs meet to where the same runs meet once each is shifted left by `by`.
+    const shift = (p: Vec2, before: Vec2, after: Vec2) => {
+      const m = { x: before.x + after.x, y: before.y + after.y };
       const ml = Math.hypot(m.x, m.y);
-      const cos = (m.x * ns[0]!.x + m.y * ns[0]!.y) / ml;
+      const cos = (m.x * before.x + m.y * before.y) / ml;
       return { x: Math.round((p.x + (m.x / ml) * (by / cos)) * 1000) / 1000, y: Math.round((p.y + (m.y / ml) * (by / cos)) * 1000) / 1000 };
-    });
+    };
+    return [shift(dbWest, dbWestLeft, dbWestLeft), shift(dbBend, dbWestLeft, dbEastLeft), shift(dbEast, dbEastLeft, dbEastLeft)];
   };
   const sitePowerSys = { id: "sys-site-power", kind: UTILITY_SERVICE.electricSite, name: "Site Power" } as const;
   const dbWays = [1, 2, 3].map((col) => ({ row: 1, col, across: (2 - col) * dbSpacing, up: 0 }));
@@ -7189,7 +7198,7 @@ function buildShowcase(modelId: string): ModelState {
         { xMm: Math.round(254 * FT), yMm: Math.round(-34 * FT), elevationMm: 0 },
         { xMm: Math.round(254 * FT), yMm: Math.round(102 * FT), elevationMm: 0 },
       ],
-    } as unknown as Command,
+    },
     {
       type: CREATE_FEATURE_LINE,
       id: "fl-esc-ssf-west",
@@ -7202,7 +7211,7 @@ function buildShowcase(modelId: string): ModelState {
         { xMm: Math.round(-42 * FT), yMm: Math.round(-20 * FT), elevationMm: 0 },
         { xMm: Math.round(-42 * FT), yMm: Math.round(58 * FT), elevationMm: 0 },
       ],
-    } as unknown as Command,
+    },
     {
       type: CREATE_FEATURE_LINE,
       id: "fl-esc-dd-north",
@@ -7215,7 +7224,7 @@ function buildShowcase(modelId: string): ModelState {
         { xMm: Math.round(-38 * FT), yMm: Math.round(58 * FT), elevationMm: 0 },
         { xMm: Math.round(64 * FT), yMm: Math.round(58 * FT), elevationMm: 0 },
       ],
-    } as unknown as Command,
+    },
     { type: "place_part", partId: "esc-ce-1", typeId: "civil-esc-ce", levelId: "L1", discipline: "civil", position: pt(44 * FT, -28 * FT), offsetMm: 0, rotationDeg: 90, mark: "CE-1" },
     { type: "place_part", partId: "esc-ip-1", typeId: "civil-esc-ip", levelId: "L1", discipline: "civil", position: pt(40 * FT, -14 * FT), offsetMm: 0, rotationDeg: 0, mark: "IP-1" },
     { type: "place_part", partId: "esc-ip-2", typeId: "civil-esc-ip", levelId: "L1", discipline: "civil", position: pt(-14 * FT, 38 * FT), offsetMm: 0, rotationDeg: 0, mark: "IP-2" },
@@ -7338,7 +7347,7 @@ function buildShowcase(modelId: string): ModelState {
         { xMm: Math.round(-24 * FT), yMm: Math.round(16 * FT), elevationMm: 0 },
         { xMm: Math.round(-24 * FT), yMm: Math.round(32 * FT), elevationMm: 0 },
       ],
-    } as unknown as Command,
+    },
 
     // Exterior Full-Cutoff LED Site Lighting Poles & Entry Bollards (BUG U0 Dark-Sky Compliant, ≤ 0.50 fc at PL)
     // Placed at offsetMm: 0 so poles & bollards sit solidly on the site paving/islands (18' / 3.5' height is in part geometry!).
@@ -9592,7 +9601,8 @@ function buildShowcase(modelId: string): ModelState {
 /** The Showcase presentation flythrough: shots framed by the saved realistic views, captions, title cards and a soundtrack. */
 export const SHOWCASE_FLYTHROUGH_VIEW_ID = "view-3d-flythrough-campus";
 
-const SHOWCASE_FLYTHROUGH_SHOTS: readonly { readonly viewId: string; readonly label: string; readonly caption: string; readonly holdSec?: number }[] = [
+type ShotSource = { readonly viewId: string; readonly label: string; readonly caption: string; readonly holdSec?: number };
+const SHOWCASE_FLYTHROUGH_SHOTS: NonEmpty<ShotSource> = [
   { viewId: "view-3d-hero", label: "Campus aerial", caption: "Showcase Campus: Building A studios and offices, Building B data center" },
   { viewId: "view-3d-realistic-exterior", label: "Building A entry", caption: "Building A at golden hour: the entry facade and plaza", holdSec: 2 },
   { viewId: "view-3d-walkthrough-reception", label: "Reception", caption: "Reception and lounge, warm evening light", holdSec: 2 },
@@ -9606,7 +9616,7 @@ export const SHOWCASE_FLYTHROUGH_SOUNDTRACK_URI = "/media/showcase-flythrough-th
 
 function addPresentationFlythrough(model: ModelState): ModelState {
   // The same storyboard rendering.saveFlythrough saves: each shot is a saved realistic view's camera and light.
-  const shots = SHOWCASE_FLYTHROUGH_SHOTS.map((shot, i) => {
+  const shotOf = (shot: ShotSource, i: number) => {
     const view = model.elements[shot.viewId];
     if (view?.kind !== "view") throw new Error(`showcase: missing ${shot.viewId}`);
     const cam = viewCamera3d(model, view);
@@ -9622,7 +9632,10 @@ function addPresentationFlythrough(model: ModelState): ModelState {
       ...(shot.holdSec ? { holdSec: shot.holdSec } : {}),
       ...(view.props?.atmosphere ? { atmosphere: view.props.atmosphere } : {}),
     };
-  });
+  };
+  const [opening, ...later] = SHOWCASE_FLYTHROUGH_SHOTS;
+  const first = shotOf(opening, 0);
+  const shots = [first, ...later.map((shot, i) => shotOf(shot, i + 1))];
   const flythrough = flythroughSchema.parse({
     fps: 30,
     shots,
@@ -9639,7 +9652,6 @@ function addPresentationFlythrough(model: ModelState): ModelState {
       fadeOutSec: 2.5,
     },
   });
-  const first = flythrough.shots[0]!;
   const hero = model.elements["view-3d-hero"];
   if (hero?.kind !== "view") throw new Error("showcase: missing view-3d-hero");
   const shotLines = SHOWCASE_FLYTHROUGH_SHOTS.map((shot, i) => ({ runs: [{ text: `${i + 1}. ${shot.label}${shot.holdSec ? ` (hold ${shot.holdSec} s)` : ""}: "${shot.caption}"` }] }));
