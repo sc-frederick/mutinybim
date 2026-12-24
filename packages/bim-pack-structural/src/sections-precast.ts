@@ -280,7 +280,7 @@ export function doubleTeeWidthRange(sec: PrecastSection): { readonly minMm: numb
 /** A section at a stored flange width (a number of mm, as `struct.flange_width` holds it): the sized tee, else the section as it is (no width, not a double tee, or a width it can't have). */
 export function withFlangeWidth<S extends object>(sec: S, widthMm: unknown): S | PrecastSection {
   if (!("family" in sec) || sec.family !== "double_tee" || typeof widthMm !== "number") return sec;
-  const sized = doubleTeeOfWidth(sec as unknown as PrecastSection, widthMm);
+  const sized = doubleTeeOfWidth(sec as S & PrecastSection, widthMm);
   return typeof sized === "string" ? sec : sized;
 }
 

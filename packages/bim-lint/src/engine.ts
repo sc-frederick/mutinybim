@@ -711,7 +711,9 @@ export class LintEngine {
           const ev = evaluateDiagram(model.elements, el, unitSystemOf(model));
           if (ev?.reads.some((r) => changed.has(r))) targets.add(el.id);
         } catch (err) {
+          // not skipped: what it reads is unknown, so the document rules run on it and say what they can't check
           console.error("[bim-lint] a diagram could not be evaluated for scope", { viewId: el.id, err });
+          targets.add(el.id);
         }
       }
     }
@@ -792,6 +794,7 @@ export class LintEngine {
         return out;
       },
       systemMembers: (id) => state.systemMembers(id),
+      unbuiltBodies: () => state.unbuiltBodies(),
       measured: (a, b, far) => state.pair(a, b, far),
       remember: (a, b, far, m) => state.setPair(a, b, far, m),
       nativeCeilings: () => state.nativeCeilings(),

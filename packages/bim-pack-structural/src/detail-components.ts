@@ -71,8 +71,9 @@ export function standardHook(bar: string, hook: "90" | "180"): StandardHook {
 /** Seven-wire strand nominal diameters, inches. */
 const STRAND_DIAMETER_IN: Readonly<Record<string, number>> = { "3/8": 0.375, "1/2": 0.5, "0.6": 0.6 };
 
+interface StudSize { readonly shank: number; readonly head: number; readonly headT: number }
 /** Headed stud: head diameter and thickness, inches, by shank diameter. */
-const STUD_IN: Readonly<Record<string, { readonly shank: number; readonly head: number; readonly headT: number }>> = {
+const STUD_IN: Readonly<Record<string, StudSize>> & { readonly "3/4": StudSize } = {
   "1/2": { shank: 0.5, head: 1.0, headT: 0.3125 },
   "5/8": { shank: 0.625, head: 1.25, headT: 0.3125 },
   "3/4": { shank: 0.75, head: 1.25, headT: 0.375 },
@@ -350,7 +351,7 @@ const STEP_SYMBOL: StructuralComponent = {
 };
 
 function drawStud(k: Sketch, cx: number, top: number, length: number, dia: string): void {
-  const st = STUD_IN[dia] ?? STUD_IN["3/4"]!;
+  const st = STUD_IN[dia] ?? STUD_IN["3/4"];
   const ds = st.shank * IN;
   const hd = st.head * IN;
   const ht = Math.min(st.headT * IN, length / 4);
@@ -365,7 +366,7 @@ const HEADED_STUD: StructuralComponent = {
   sym: { id: "structural.headed_stud", name: "Headed shear stud anchor (elevation)", category: "anchors", widthMm: 1.25 * IN, heightMm: 4 * IN },
   form: {
     options: [{ name: "diameter", label: "Shank diameter", kind: "choice", values: Object.keys(STUD_IN), default: "3/4", help: "Nominal shank diameter, inches; sets the head size. Height is the stud length." }],
-    size: (o, g) => given(g, (STUD_IN[str(o, "diameter")] ?? STUD_IN["3/4"]!).head * IN, 4 * IN),
+    size: (o, g) => given(g, (STUD_IN[str(o, "diameter")] ?? STUD_IN["3/4"]).head * IN, 4 * IN),
     draw: (o, s) => {
       const k = new Sketch(s.widthMm, s.heightMm);
       drawStud(k, s.widthMm / 2, s.heightMm, s.heightMm, str(o, "diameter"));
@@ -625,7 +626,7 @@ const SEALANT_BACKER_ROD: StructuralComponent = {
       // Sealant: from the top-left, along the tooled face, down the right joint face to the rod, around the rod top, back up.
       const bead: [number, number][] = [...top, [w, h - depth + sag], ...arcPts(w / 2, cy, r, 0, 180, 12), [0, h - depth + sag]];
       k.fill(bead, 0.55);
-      k.line([...bead, top[0]!], "medium");
+      k.line(closed(bead), "medium");
       if (str(o, "rod") === "closed_cell") {
         k.dot(w / 2, cy, r, 0.9, 24);
         k.circle(w / 2, cy, r, "medium");
@@ -636,6 +637,9 @@ const SEALANT_BACKER_ROD: StructuralComponent = {
     },
   },
 };
+
+/** A ring drawn back to its first point. */
+const closed = (ring: readonly [number, number][]): [number, number][] => [...ring, ...ring.slice(0, 1)];
 
 /** Points along a shallow circular-ish sag from (x0,y0) to (x1,y1); `sag` < 0 dips down. */
 function arcCurve(x0: number, y0: number, x1: number, y1: number, sag: number, steps: number): [number, number][] {
@@ -661,9 +665,9 @@ const HSS_SECTION: StructuralComponent = {
       const ri = Math.max(ro - t, 0);
       const outer = roundedRect(0, 0, w, h, ro);
       const inner = roundedRect(t, t, w - 2 * t, h - 2 * t, ri).reverse();
-      if (str(o, "poche") === "solid") k.fill([...outer, outer[0]!, inner[inner.length - 1]!, ...inner], 0);
-      k.line([...outer, outer[0]!], "wide");
-      k.line([...inner, inner[0]!], "wide");
+      if (str(o, "poche") === "solid") k.fill([...closed(outer), ...inner.slice(-1), ...inner], 0);
+      k.line(closed(outer), "wide");
+      k.line(closed(inner), "wide");
       return k.draft();
     },
   },

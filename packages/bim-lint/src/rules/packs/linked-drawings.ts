@@ -1,5 +1,6 @@
 import { canonicalBytes, elementLevel, payloadDigest, elementsOfKind, prepareUnderlayAlignment, underlayHostLevelId, fineLengthText, isCalibrated, unitSystemOf, type DrawingUnderlay } from "@permitzip/bim-kernel";
 import { clip, feet } from "../format";
+import { emitNotChecked } from "../not-checked";
 import type { RuleContext, RuleDef } from "../registry";
 
 /**
@@ -66,8 +67,8 @@ function drawingChecks(ctx: RuleContext) {
     let query: ReturnType<typeof prepareUnderlayAlignment>;
     try {
       query = prepareUnderlayAlignment(ctx.model, underlay.id);
-    } catch {
-      // Its host plane is gone or no layer is visible: nothing to compare against.
+    } catch (err) {
+      emitNotChecked(ctx, "off-linked-drawing", underlay.id, `Linked drawing ${clip(typeof underlay.source?.name === "string" ? underlay.source.name : underlay.id, 60)} not checked`, err);
       continue;
     }
     const { frame, measure } = query;

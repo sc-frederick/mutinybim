@@ -4,7 +4,7 @@
  * Simple-polygon rules and the exact union behind footing outlines and the footing join.
  */
 import { computeButt } from "../src/footing-butt";
-import { stepsProblem, outlineProblem, outlineText, readFootingOutline, FOOTING_OUTLINE_KEY } from "../src/footing-outline";
+import { stepsProblem, outlineProblem, outlineText, readFootingOutline, readFootingSteps, FOOTING_OUTLINE_KEY, FOOTING_STEPS_KEY } from "../src/footing-outline";
 
 const rect = (x0: number, y0: number, x1: number, y1: number) => [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
 
@@ -29,6 +29,22 @@ describe("outline validation", () => {
     expect(readFootingOutline({ [FOOTING_OUTLINE_KEY]: "{" })).toMatchObject({ kind: "invalid" });
     expect(readFootingOutline({ [FOOTING_OUTLINE_KEY]: "[[0,0],[1,1],[2,2]]" })).toMatchObject({ kind: "invalid", reason: expect.stringMatching(/no area|fold back|touch/) });
     expect(() => outlineText([{ x: 0, y: 0 }, { x: 1, y: 1 }])).toThrow(/can't be used/);
+  });
+  it("tells corners of the wrong shape from corners that can't be used", () => {
+    for (const bad of ["null", "{}", "[[0,0],[1]]", "[[0,0],[1,1,1]]", '[[0,0],[1,"1"]]', "[[0,0],null]"]) {
+      expect(readFootingOutline({ [FOOTING_OUTLINE_KEY]: bad })).toEqual({ kind: "invalid", reason: "the stored outline is not a list of [x, y] corners" });
+    }
+    // Too large for a number: still a corner, and the outline check says what is wrong with it.
+    expect(readFootingOutline({ [FOOTING_OUTLINE_KEY]: "[[0,0],[1e999,0],[5,5]]" })).toMatchObject({ kind: "invalid", reason: expect.stringMatching(/not a number/) });
+  });
+  it("reads stored steps, with fields it doesn't know, and refuses ones of the wrong shape", () => {
+    const step = (thicknessMm: unknown, x1: number, more = {}) => ({ thicknessMm, outlines: [[[0, 0], [x1, 0], [x1, 1000], [0, 1000]]], ...more });
+    const read = (steps: unknown) => readFootingSteps({ [FOOTING_STEPS_KEY]: JSON.stringify(steps) });
+    expect(read([step(300, 2000, { note: "poured first" }), step(600, 900)])).toEqual({ kind: "ok", steps: [{ thicknessMm: 300, outlines: [rect(0, 0, 2000, 1000)] }, { thicknessMm: 600, outlines: [rect(0, 0, 900, 1000)] }] });
+    for (const bad of [null, {}, [null], [step("300", 2000)], [{ thicknessMm: 300 }], [{ thicknessMm: 300, outlines: [[[0]]] }]]) {
+      expect(read(bad)).toEqual({ kind: "invalid", reason: "the stored steps are not a list of { thicknessMm, outlines }" });
+    }
+    expect(read([step(300, 2000)])).toMatchObject({ kind: "invalid", reason: expect.stringMatching(/at least two depths/) });
   });
 });
 

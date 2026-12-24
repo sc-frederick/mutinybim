@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { z } from "zod";
 import { isPedestal, pedestalIsRound } from "./frame";
 import { fineLengthText, type UnitSystem, type BimElement, type Vec2 } from "@permitzip/bim-kernel";
 
@@ -183,16 +184,26 @@ export function encodePattern(pattern: RodPattern): string {
   return JSON.stringify(pattern.kind === "custom" ? { kind: "custom" } : { kind: "rectangular", nx: pattern.nx, ny: pattern.ny, spacingX: pattern.spacingXMm === null ? null : r3(pattern.spacingXMm), spacingY: pattern.spacingYMm === null ? null : r3(pattern.spacingYMm) });
 }
 
+/** A spacing that isn't a finite number reads as not given. */
+const storedSpacing = z.number().nullable().catch(null);
+const storedPattern = z.discriminatedUnion("kind", [
+  z.looseObject({ kind: z.literal("custom") }),
+  z.looseObject({ kind: z.literal("rectangular"), nx: z.number(), ny: z.number(), spacingX: storedSpacing, spacingY: storedSpacing }),
+]);
+
 export function parsePattern(value: unknown): RodPattern | null {
   if (typeof value !== "string") return null;
+  let raw: unknown;
   try {
-    const raw = JSON.parse(value) as { kind?: unknown; nx?: unknown; ny?: unknown; spacingX?: unknown; spacingY?: unknown };
-    if (raw.kind === "custom") return { kind: "custom" };
-    if (raw.kind === "rectangular" && finite(raw.nx) && finite(raw.ny)) return { kind: "rectangular", nx: raw.nx, ny: raw.ny, spacingXMm: finite(raw.spacingX) ? raw.spacingX : null, spacingYMm: finite(raw.spacingY) ? raw.spacingY : null };
+    raw = JSON.parse(value);
   } catch {
     return null;
   }
-  return null;
+  const pattern = storedPattern.safeParse(raw);
+  if (!pattern.success) return null;
+  if (pattern.data.kind === "custom") return { kind: "custom" };
+  const { kind, nx, ny, spacingX, spacingY } = pattern.data;
+  return { kind, nx, ny, spacingXMm: spacingX, spacingYMm: spacingY };
 }
 
 /** The assembly's own stored values, as the validator and every reader take them; null for any other element. */
@@ -293,12 +304,12 @@ export function anchorAssemblyFindings(a: AnchorAssemblyInput, units: UnitSystem
   });
 
   const minSep = Math.max(rd ? (a.rodDiameterMm as number) : 0, hole);
-  for (let i = 0; i < rods.length; i++) {
-    for (let j = i + 1; j < rods.length; j++) {
-      if (!sound[i] || !sound[j]) continue;
-      const s = Math.hypot(rods[i]!.x - rods[j]!.x, rods[i]!.y - rods[j]!.y);
+  for (const [i, p] of rods.entries()) {
+    for (const [j, q] of rods.entries()) {
+      if (j <= i || !sound[i] || !sound[j]) continue;
+      const s = Math.hypot(p.x - q.x, p.y - q.y);
       if (s <= TOL) {
-        err("duplicate-rod", `Rods ${i + 1} and ${j + 1} are at the same coordinate, (${n(rods[i]!.x)}, ${n(rods[i]!.y)}).`, [i, j]);
+        err("duplicate-rod", `Rods ${i + 1} and ${j + 1} are at the same coordinate, (${n(p.x)}, ${n(p.y)}).`, [i, j]);
       } else if (rd && s < (a.rodDiameterMm as number) - EPS) {
         err("rods-overlap", `Rods ${i + 1} and ${j + 1} are ${n(s)} apart, closer than one ${n(a.rodDiameterMm as number)} rod diameter, so they overlap.`, [i, j]);
       } else if (minSep > 0 && s < minSep - EPS) {
@@ -318,7 +329,8 @@ export function footprintOf(el: BimElement | undefined): Footprint | null {
   const p = rec.position;
   const s = rec.size;
   if (!p || !s || !finite(p.x) || !finite(p.y) || !positive(s.x) || !positive(s.y)) return null;
-  const rot = finite(rec.rotationDeg) ? rec.rotationDeg : finite(rec.placement?.rotationDeg) ? rec.placement!.rotationDeg! : 0;
+  const placed = rec.placement?.rotationDeg;
+  const rot = finite(rec.rotationDeg) ? rec.rotationDeg : finite(placed) ? placed : 0;
   return { cx: p.x, cy: p.y, hx: s.x / 2, hy: s.y / 2, rotationDeg: rot };
 }
 

@@ -7,15 +7,27 @@ const dot = (p: P3, n: P3) => p.x * n.x + p.y * n.y + p.z * n.z;
 // Slices supply immutable occurrence arrays. Validate the whole occurrence
 // once, including triangles outside this particular candidate run.
 const usable = new WeakMap<readonly number[], boolean>();
+
+/** The point whose x is at `i` in flat coordinates, or undefined past their end. */
+function pointAt(xyz: readonly number[], i: number): P3 | undefined {
+  const x = xyz[i], y = xyz[i + 1], z = xyz[i + 2];
+  return x === undefined || y === undefined || z === undefined ? undefined : p3(x, y, z);
+}
+
 function validFaces(xyz: readonly number[]): boolean {
   const known = usable.get(xyz);
   if (known !== undefined) return known;
-  const point = (i: number) => p3(xyz[i]!, xyz[i + 1]!, xyz[i + 2]!);
+  const face: P3[] = []; // Refilled for each triangle: linked meshes can have hundreds of thousands.
   for (let i = 0; i < xyz.length; i += 9) {
-    if (!isReferenceTriangle([point(i), point(i + 3), point(i + 6)])) {
-      usable.set(xyz, false);
-      return false;
+    const a = pointAt(xyz, i), b = pointAt(xyz, i + 3), c = pointAt(xyz, i + 6);
+    if (a && b && c) {
+      face[0] = a;
+      face[1] = b;
+      face[2] = c;
+      if (isReferenceTriangle(face)) continue;
     }
+    usable.set(xyz, false);
+    return false;
   }
   usable.set(xyz, true);
   return true;
@@ -61,17 +73,20 @@ const closedBounds = new WeakMap<readonly number[], Aabb | null>();
 function shellBounds(xyz: readonly number[]): Aabb | null {
   const edges = new Map<string, P3>();
   const points: P3[] = [];
-  const point = (i: number) => p3(xyz[i]!, xyz[i + 1]!, xyz[i + 2]!);
   const vertex = (p: P3) => `${p.x},${p.y},${p.z}`;
+  /** False when another face already runs along this edge the same way. */
+  const addEdge = (from: P3, to: P3, normal: P3): boolean => {
+    const edge = `${vertex(from)}|${vertex(to)}`;
+    if (edges.has(edge)) return false;
+    edges.set(edge, normal);
+    return true;
+  };
   for (let i = 0; i < xyz.length; i += 9) {
-    const a = point(i), b = point(i + 3), c = point(i + 6);
+    const a = pointAt(xyz, i), b = pointAt(xyz, i + 3), c = pointAt(xyz, i + 6);
+    if (!a || !b || !c) return null;
     const normal = triangleNormal(a, b, c);
     if (!normal) return null;
-    for (const [from, to] of [[a, b], [b, c], [c, a]] as const) {
-      const edge = `${vertex(from)}|${vertex(to)}`;
-      if (edges.has(edge)) return null;
-      edges.set(edge, normal);
-    }
+    if (!addEdge(a, b, normal) || !addEdge(b, c, normal) || !addEdge(c, a, normal)) return null;
     points.push(a, b, c);
   }
   for (const [edge, normal] of edges) {

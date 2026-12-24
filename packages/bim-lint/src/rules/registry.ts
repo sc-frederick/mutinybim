@@ -61,6 +61,8 @@ export interface RuleContext {
   surfacesAt(x: number, y: number): Surface[];
   /** Surfaces whose box meets `box`. */
   surfacesNear(box: Aabb): Surface[];
+  /** Our elements with no body because building it failed, with the error. No clash check sees them. */
+  unbuiltBodies?(): ReadonlyMap<string, unknown>;
   /** Run elements (segments, fittings) of a system, and the parts they connect. */
   systemMembers(systemId: string): readonly string[];
   /** Clash measurements already made for this pair (to this far distance), kept until either element changes. */

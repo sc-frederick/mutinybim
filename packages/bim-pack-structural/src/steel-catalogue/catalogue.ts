@@ -82,8 +82,8 @@ export class SteelCatalogue {
   /** A migrated v1 file-wide note, retained for history but never used to authorize a value. */
   readonly legacyVerificationNote?: string;
   private readonly shapesById = new Map<string, { shape: SteelShape; record: SteelCatalogueShape }>();
-  private readonly aliases = new Map<string, Set<string>>();
-  private readonly manualLabels = new Map<string, string>();
+  private readonly aliases = new Map<string, Set<SteelShape>>();
+  private readonly manualLabels = new Map<string, SteelShape>();
 
   constructor(file: SteelCatalogueFile) {
     const parsed = steelCatalogueFileSchema.parse(file);
@@ -109,13 +109,13 @@ export class SteelCatalogue {
       this.shapesById.set(id, { shape, record });
       const manualKey = normalizeDesignation(id);
       const clash = this.manualLabels.get(manualKey);
-      if (clash) throw new Error(`The steel catalogue lists "${clash}" and "${id}", which are the same designation once case and spacing are ignored.`);
-      this.manualLabels.set(manualKey, id);
+      if (clash) throw new Error(`The steel catalogue lists "${clash.id}" and "${id}", which are the same designation once case and spacing are ignored.`);
+      this.manualLabels.set(manualKey, shape);
       for (const name of [record.manual, record.edi, record.metricManual, record.metricEdi]) {
         const key = normalizeDesignation(name);
         let owners = this.aliases.get(key);
         if (!owners) this.aliases.set(key, (owners = new Set()));
-        owners.add(id);
+        owners.add(shape);
       }
     }
   }
@@ -132,7 +132,7 @@ export class SteelCatalogue {
 
   /** Manual labels a name could mean, sorted; more than one means the name is ambiguous. */
   aliasesOf(name: string): readonly string[] {
-    return [...(this.aliases.get(normalizeDesignation(name)) ?? [])].sort();
+    return [...(this.aliases.get(normalizeDesignation(name)) ?? [])].map((shape) => shape.id).sort();
   }
 
   /**
@@ -144,13 +144,14 @@ export class SteelCatalogue {
   find(name: string): ShapeLookup {
     // A manual label names exactly one shape, so it beats an alias another shape also answers to.
     const exact = this.manualLabels.get(normalizeDesignation(name));
-    if (exact) return { ok: true, shape: this.shapesById.get(exact)!.shape };
-    const candidates = this.aliasesOf(name);
-    if (candidates.length === 0) return { ok: false, reason: "not_found", candidates: [], message: `No steel shape is named "${name}".` };
-    if (candidates.length > 1) {
+    if (exact) return { ok: true, shape: exact };
+    const [only, ...others] = this.aliases.get(normalizeDesignation(name)) ?? [];
+    if (!only) return { ok: false, reason: "not_found", candidates: [], message: `No steel shape is named "${name}".` };
+    if (others.length > 0) {
+      const candidates = this.aliasesOf(name);
       return { ok: false, reason: "ambiguous", candidates, message: `"${name}" names more than one shape (${candidates.join(", ")}); use the manual label of the one you mean.` };
     }
-    return { ok: true, shape: this.shapesById.get(candidates[0] as string)!.shape };
+    return { ok: true, shape: only };
   }
 
   /** The shape by exact manual label only (the form stored on a model). */

@@ -376,6 +376,9 @@ describe("storage", () => {
     expect(a.rotationDeg).toBe(30);
     expect(parseRods(encodeRods(a.rods!))).toEqual(a.rods);
     expect(parsePattern(encodePattern({ kind: "custom" }))).toEqual({ kind: "custom" });
+    expect(parsePattern('{"kind":"rectangular","nx":2,"ny":3,"spacingX":250,"spacingY":"wide","made":"by hand"}')).toEqual({ kind: "rectangular", nx: 2, ny: 3, spacingXMm: 250, spacingYMm: null });
+    expect(parsePattern('{"kind":"rectangular","nx":2,"ny":3,"spacingY":1e999}')).toEqual({ kind: "rectangular", nx: 2, ny: 3, spacingXMm: null, spacingYMm: null });
+    for (const bad of ["not json", "null", "[]", "{}", '{"kind":"round"}', '{"kind":"rectangular","nx":2}', '{"kind":"rectangular","nx":2,"ny":1e999}']) expect(parsePattern(bad)).toBeNull();
     expect(parseRods("not json")).toBeNull();
     expect(parseRods("[[1,2],[3]]")).toBeNull();
   });

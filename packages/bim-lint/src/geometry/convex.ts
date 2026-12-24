@@ -150,18 +150,19 @@ export function hullConvex(points: readonly P3[], indices: ArrayLike<number>): C
 export function pointsInBand(piece: Convex, depth: (p: P3) => number, half: number, contactMm: number): readonly P3[] {
   const { points, topology } = piece;
   let lo = Infinity, hi = -Infinity;
-  const depths = points.map((p) => {
+  for (const p of points) {
     const d = depth(p);
     lo = Math.min(lo, d);
     hi = Math.max(hi, d);
-    return d;
-  });
+  }
   if (hi <= -half + contactMm || lo >= half - contactMm) return [];
   if (!topology || (lo >= -half && hi <= half)) return points;
-  const out = points.filter((_, i) => Math.abs(depths[i]!) <= half);
-  const cut = (i: number, j: number) => {
-    const a = depths[i]!, b = depths[j]!;
-    const at = (d: number) => add(points[i]!, scale(sub(points[j]!, points[i]!), (d - a) / (b - a)));
+  const out = points.filter((p) => Math.abs(depth(p)) <= half);
+  // Rings of different lengths leave corners with no partner, so no edge to cut.
+  const cut = (p: P3 | undefined, q: P3 | undefined) => {
+    if (!p || !q) return;
+    const a = depth(p), b = depth(q);
+    const at = (d: number) => add(p, scale(sub(q, p), (d - a) / (b - a)));
     if (Math.min(a, b) < -half && Math.max(a, b) > -half) out.push(at(-half));
     if (Math.min(a, b) < half && Math.max(a, b) > half) out.push(at(half));
   };
@@ -169,14 +170,18 @@ export function pointsInBand(piece: Convex, depth: (p: P3) => number, half: numb
     const n = points.length / 2;
     for (let i = 0; i < n; i++) {
       const j = (i + 1) % n;
-      cut(i, j);
-      cut(i + n, j + n);
-      cut(i, i + n);
+      cut(points[i], points[j]);
+      cut(points[i + n], points[j + n]);
+      cut(points[i], points[i + n]);
     }
   } else {
+    const corner = (i: number) => {
+      const index = topology[i];
+      return index === undefined ? undefined : points[index];
+    };
     for (let i = 0; i + 2 < topology.length; i += 3) {
-      const a = topology[i]!, b = topology[i + 1]!, c = topology[i + 2]!;
-      if (!points[a] || !points[b] || !points[c]) return points;
+      const a = corner(i), b = corner(i + 1), c = corner(i + 2);
+      if (!a || !b || !c) return points;
       cut(a, b);
       cut(b, c);
       cut(c, a);
@@ -314,22 +319,18 @@ export function penetration(a: Convex, b: Convex, mode: DepthMode = "intersectio
   const ap = a.points;
   const bp = b.points;
   let least = Infinity;
-  for (let i = 0; i < a.normals.length; i++) {
-    const n = a.normals[i]!;
+  for (const n of a.normals) {
     const overlap = axisOverlap(ap, bp, n.x, n.y, n.z, mode);
     if (overlap < least) least = overlap;
     if (!(overlap > 0)) return least;
   }
-  for (let i = 0; i < b.normals.length; i++) {
-    const n = b.normals[i]!;
+  for (const n of b.normals) {
     const overlap = axisOverlap(ap, bp, n.x, n.y, n.z, mode);
     if (overlap < least) least = overlap;
     if (!(overlap > 0)) return least;
   }
-  for (let i = 0; i < a.edges.length; i++) {
-    const ea = a.edges[i]!;
-    for (let j = 0; j < b.edges.length; j++) {
-      const eb = b.edges[j]!;
+  for (const ea of a.edges) {
+    for (const eb of b.edges) {
       let cx = ea.y * eb.z - ea.z * eb.y;
       let cy = ea.z * eb.x - ea.x * eb.z;
       let cz = ea.x * eb.y - ea.y * eb.x;
@@ -360,16 +361,14 @@ export function penetration(a: Convex, b: Convex, mode: DepthMode = "intersectio
 function axisOverlap(ap: readonly P3[], bp: readonly P3[], x: number, y: number, z: number, mode: DepthMode): number {
   let a0 = Infinity;
   let a1 = -Infinity;
-  for (let i = 0; i < ap.length; i++) {
-    const p = ap[i]!;
+  for (const p of ap) {
     const d = p.x * x + p.y * y + p.z * z;
     if (d < a0) a0 = d;
     if (d > a1) a1 = d;
   }
   let b0 = Infinity;
   let b1 = -Infinity;
-  for (let i = 0; i < bp.length; i++) {
-    const p = bp[i]!;
+  for (const p of bp) {
     const d = p.x * x + p.y * y + p.z * z;
     if (d < b0) b0 = d;
     if (d > b1) b1 = d;
