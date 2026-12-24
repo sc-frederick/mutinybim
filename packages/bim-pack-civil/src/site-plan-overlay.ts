@@ -1079,7 +1079,7 @@ function drawCivilSiteOverlay(ctx: ViewGraphicsContext, rawHints: unknown): void
         if (!line.sweptPathTerrain) continue;
         const checked = evaluateTerrainLine(ctx.model, line);
         if (!checked) continue;
-        const { start, plan, terrain } = checked;
+        const { plan, terrain } = checked;
         const first = terrain.conflicts[0];
         const witness = first ? plan.poses.find(p => p.stationMm === first.stationMm) : plan.poses.at(-1);
         drawClosedPoly(prims, ctx, plan.bodyEnvelopeMm, { pen: "medium" });
@@ -1097,7 +1097,8 @@ function drawCivilSiteOverlay(ctx: ViewGraphicsContext, rawHints: unknown): void
           }
           if (witness.trailerCorners) drawClosedPoly(prims, ctx, witness.trailerCorners, { pen: "wide" });
         }
-        const label = ctx.toPaper(start);
+        const [{ xMm: x, yMm: y }] = line.vertices;
+        const label = ctx.toPaper({ x, y });
         const grade = terrain.limits.maxGradePct === undefined || terrain.peakGradePct === null ? "" : `  /  ${terrain.peakGradePct.toFixed(1)}% peak`;
         const status = terrain.status === "NOT_EVALUATED" ? "NOT EVALUATED" : terrain.status;
         const offset = plan.vehicle.widthFt * FT_MM / (2 * ctx.scale) + 9;

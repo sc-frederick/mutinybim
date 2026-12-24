@@ -19,7 +19,7 @@ import {
   evaluateSweptPathTerrain, SWEPT_PATH_TRACK_RATIO, sweptPathLimitsSchema, sweptPathTerrainSchema,
   type SweptPathLimits, type SweptPathTerrainConflict,
 } from "./swept-path-terrain";
-import { decodeFeatureLineRecord, readFeatureLines, resolveFeatureLinePoints, type FeatureLine, type StoredFeatureLine } from "./feature-lines";
+import { decodeFeatureLineRecord, readFeatureLines, resolveFeatureLinePoints, type FeatureLine } from "./feature-lines";
 import { CIVIL_PACK_ID } from "./ids";
 import { SITE_LAYOUT_CLASS, SITE_LAYOUT_PARAM } from "./site-layout";
 import {
@@ -929,13 +929,12 @@ function vehicleIdOfFeatureLine(el: BimElement, fl: FeatureLine): DesignVehicleI
 }
 
 /** Grading plans and lint must follow the same saved vehicle, path and limits. */
-export function evaluateTerrainLine(model: Pick<ModelState, "elements">, fl: StoredFeatureLine) {
+export function evaluateTerrainLine(model: Pick<ModelState, "elements">, fl: FeatureLine) {
   const el = model.elements[fl.id];
   if (!el || !fl.sweptPathTerrain) return null;
-  const [{ xMm: x, yMm: y }] = fl.vertices;
   const points = sweptCenterline(fl);
   const plan = solveVehicleSweptPath(points, DESIGN_VEHICLES[vehicleIdOfFeatureLine(el, fl)]);
-  return { start: { x, y }, plan, terrain: evaluateSweptPathTerrain(plan, model.elements, fl.sweptPathTerrain) };
+  return { plan, terrain: evaluateSweptPathTerrain(plan, model.elements, fl.sweptPathTerrain) };
 }
 
 export const SWEPT_PATH_LINT_RULES: readonly RuleDef[] = [
@@ -995,10 +994,11 @@ export const SWEPT_PATH_LINT_RULES: readonly RuleDef[] = [
       const fl = line.featureLine;
       const checked = evaluateTerrainLine(ctx.model, fl);
       if (!checked || checked.terrain.pass) return;
-      const { start, plan, terrain } = checked;
+      const { plan, terrain } = checked;
+      const [{ xMm: x, yMm: y }] = fl.vertices;
       const causes = terrainSummary(terrain.conflicts);
       for (const c of causes.length ? causes : [null]) {
-        const p = plan.poses.find(pose => pose.stationMm === c?.stationMm)?.frontAxle ?? start;
+        const p = plan.poses.find(pose => pose.stationMm === c?.stationMm)?.frontAxle ?? { x, y };
         ctx.emit({
           rule: "civil.swept_path_terrain", severity: "error", elementIds: [el.id, terrain.surfaceId],
           subject: c ? `${c.body}:${c.kind}` : "not_evaluated",
