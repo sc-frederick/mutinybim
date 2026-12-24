@@ -24,6 +24,7 @@
       "@permitzip/bim-kernel": ["./bim-kernel/src/index.ts"],
       "@permitzip/bim-kernel/types": ["./bim-kernel/src/types.ts"],
       "@permitzip/bim-kernel/geometry": ["./bim-kernel/src/geometry.ts"],
+      "@permitzip/bim-kernel/sequences": ["./bim-kernel/src/sequences.ts"],
       "@permitzip/bim-kernel/linked-authoring-tool": ["./bim-kernel/src/linked-authoring-tool.ts"],
       "@permitzip/bim-kernel/registry": ["./bim-kernel/src/registry/index.ts"],
       "@permitzip/bim-kernel/spaces": ["./bim-kernel/src/spaces/index.ts"],
