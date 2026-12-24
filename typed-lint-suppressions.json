@@ -133,9 +133,6 @@
     }
   },
   "packages/bim-pack-civil/src/utility-calcs.ts": {
-    "@typescript-eslint/no-unsafe-assignment": {
-      "count": 2
-    },
     "@typescript-eslint/no-unsafe-member-access": {
       "count": 4
     }
@@ -209,11 +206,6 @@
     }
   },
   "packages/bim-pack/src/points.ts": {
-    "@typescript-eslint/no-unsafe-assignment": {
-      "count": 1
-    }
-  },
-  "packages/bim-schedules-ui/src/apply-patch.ts": {
     "@typescript-eslint/no-unsafe-assignment": {
       "count": 1
     }

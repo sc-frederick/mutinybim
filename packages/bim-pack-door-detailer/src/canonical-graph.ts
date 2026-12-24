@@ -49,6 +49,9 @@ function fail(message: string): never {
   throw new Error(`canonical graph: ${message}`);
 }
 
+/** A variable's value, read back from its JSON text. */
+const valueSchema: z.ZodType<Value> = z.union([z.boolean(), z.number(), z.string()]);
+
 /** The core: states by id, labelled transitions by id, and the initial state's id. */
 export function canonicalize(records: ReadonlyMap<string, State>, transitions: readonly (readonly [string, string, string])[], initial: readonly string[]): Canonicalized {
   const [start] = initial;
@@ -70,9 +73,9 @@ export function canonicalize(records: ReadonlyMap<string, State>, transitions: r
   // Column by column, so each state's codes come out in the variables' order.
   const columns = variables.map((_, i) => {
     const holders = Map.groupBy(nodes, (n) => JSON.stringify(n.tuple[i]));
-    return [...holders].sort(([a], [b]) => byCodeUnits(a, b)).map(([text, group], code): Value => {
+    return [...holders].sort(([a], [b]) => byCodeUnits(a, b)).map(([text, group], code) => {
       for (const n of group) n.codes.push(code);
-      return JSON.parse(text);
+      return valueSchema.parse(JSON.parse(text));
     });
   });
   const steps = new Map<string, [from: number, to: number][]>();
