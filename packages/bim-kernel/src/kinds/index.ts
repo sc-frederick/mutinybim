@@ -3,6 +3,7 @@ import { registerSchemaStep, schemaSteps } from "../schema-version/registry";
 import { KINDS_ADDON_OWNED_FEATURE, elementKindTable, type ElementKindItem, type ElementKindTable, type ElementKindValue } from "../registry/element-kind-point";
 import { withStoredFields } from "../stored-record";
 import type { BimElement, ParamValue } from "../types";
+import { asAnyRecord, storedField, type AnyRecord } from "./stored-field";
 
 /**
  * Reading and writing the values add-on-owned kinds keep (`ELEMENT_KIND_POINT`),
@@ -19,17 +20,7 @@ import type { BimElement, ParamValue } from "../types";
  * upgrade moves it.
  */
 
-/** Any stored record, read by field name without assuming its kind's shape. */
-type AnyRecord = { readonly [field: string]: unknown };
-
-function asAnyRecord(el: object): AnyRecord {
-  return el as AnyRecord;
-}
-
-/** A record's own field, as stored, without assuming its shape. Records are plain parsed objects, so a plain read is an own read (a hot path: no `hasOwnProperty`). */
-export function storedField(el: object, name: string): unknown {
-  return asAnyRecord(el)[name];
-}
+export { storedField };
 
 /** `field` on `el` as stored when `el`'s kind row marks that shape field authored (`KindShapeField.authored`); undefined otherwise, so the caller's other fields answer. */
 export function authoredShapeField(el: BimElement, field: string, table: ElementKindTable = elementKindTable()): unknown {

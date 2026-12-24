@@ -1,4 +1,4 @@
-import { storedField } from "../kinds";
+import { storedField } from "../kinds/stored-field";
 import type { PartCategory } from "../parts";
 import { readonlyElementValues, recordsOfKinds } from "../store";
 import type { BimElement, ElementId, ElementKind, ModelState, ParamValue, PartInstance, PartTypeElement } from "../types";

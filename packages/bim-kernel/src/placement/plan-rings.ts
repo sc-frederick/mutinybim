@@ -1,7 +1,7 @@
 import { pointInOutline, roundVec } from "../geometry";
 import { areaHolesProblem, segmentsTouch } from "./area-holes";
 import { polygonAreaAndCentroid } from "./geometric-math";
-import { storedField } from "../kinds";
+import { storedField } from "../kinds/stored-field";
 import type { BimElement, Vec2 } from "../types";
 
 /** An element's plan outline and the holes cut through it, mm. */
