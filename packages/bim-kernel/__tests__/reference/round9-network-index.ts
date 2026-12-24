@@ -59,7 +59,6 @@ export const DOWNSTREAM_ENDS: Record<(typeof ELEMENT_KINDS)[number], readonly Co
   construction_stage: [],
   space_separator: [],
   reference_plane: [],
-  mesh_file: [],
 };
 
 const MAX_DOWNSTREAM_ENDS = Math.max(...Object.values(DOWNSTREAM_ENDS).map((ends) => ends.length));
