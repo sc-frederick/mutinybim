@@ -36,8 +36,7 @@ export function inkGreyTextOnFills(prims: readonly Primitive[]): Primitive[] {
   const fills = new OutlineGrid<{ outline: readonly Vec2[]; luminance: number }>(10, (outline, at) => pointInPolygon(at, outline));
   const out = prims.slice();
   let darkest = 1;
-  for (let i = 0; i < prims.length; i++) {
-    const p = prims[i]!;
+  for (const [i, p] of prims.entries()) {
     if (p.kind === "fill") {
       const luminance = fillLuminance(p);
       darkest = Math.min(darkest, luminance);

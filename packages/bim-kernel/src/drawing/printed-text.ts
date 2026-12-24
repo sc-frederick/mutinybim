@@ -56,7 +56,7 @@ export function printedTextOverlap(scene: SheetScene): Overlap {
     const y1 = Math.min(clip?.max.y ?? scene.paper.y, Math.max(...poly.map(p => p.y)));
     if (!(x0 < x1 && y0 < y1)) return;
     const b = { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad };
-    for (let i = band(b.y0); i <= band(b.y1); i++) bands[i]!.push(b);
+    for (const list of bands.slice(band(b.y0), band(b.y1) + 1)) list.push(b);
   }
   for (const p of scene.primitives) {
     if (p.kind === "text" && p.text.trim()) store(estimatedTextBox(p), 0.5 + p.size * 0.3, p.clipId);
@@ -69,8 +69,8 @@ export function printedTextOverlap(scene: SheetScene): Overlap {
     }
   }
   const overlaps = (r: Box) => {
-    for (let i = band(r.y0); i <= band(r.y1); i++) {
-      for (const b of bands[i]!) {
+    for (const list of bands.slice(band(r.y0), band(r.y1) + 1)) {
+      for (const b of list) {
         if (r.x0 < b.x1 && b.x0 < r.x1 && r.y0 < b.y1 && b.y0 < r.y1) return true;
       }
     }

@@ -10,6 +10,7 @@ import { resolveSegmentFlowDirection } from "../routing/flow-direction";
 import { pipeBranchStyle, type PipeBranchStyle } from "../routing/pipe/families";
 import { drawnWidth, hostedHalfLength } from "../routing/pipe/geometry";
 import { sizeLabel, sizeWidth } from "../routing/rules";
+import { closedEdges, consecutivePairs, polylineEdges } from "../sequences";
 import type { BimElement, ModelState, PartInstance, RunFitting, RunSegment, Vec2 } from "../types";
 import { elementsOfKind } from "../store";
 import type { Pen } from "./sheet";
@@ -362,8 +363,9 @@ export function classifyRiseDrop(model: ModelState, f: RunFitting): { readonly k
   const hostSeg = f.host ? model.elements[f.host.segmentId] : undefined;
   const hasHostTrunk = hostSeg?.kind === "run_segment" && !vertical(hostSeg);
   let axis: Vec2 = { x: 1, y: 0 };
-  if (flatPorts.length > 0) {
-    axis = unit(plan(flatPorts[0]!.direction));
+  const [firstFlat] = flatPorts;
+  if (firstFlat) {
+    axis = unit(plan(firstFlat.direction));
   } else if (hasHostTrunk && hostSeg.kind === "run_segment") {
     axis = unit(sub(plan(hostSeg.end), plan(hostSeg.start)));
   }
@@ -1250,19 +1252,19 @@ function drawSchematicFitting(
             break;
           }
         }
-        for (let i = 0; i < flatPorts.length; i++) {
-          const pt = flatPorts[i]!;
+        for (const [i, pt] of flatPorts.entries()) {
           const pp = displayOffset ? add(plan(pt.position), displayOffset) : plan(pt.position);
           if (i !== branchIdx && Math.hypot(pp.x - p.x, pp.y - p.y) > 1) line(p, pp, pen);
           jointTick(pp, unit(plan(pt.direction)), i === branchIdx ? sweepLen : offset, tickHalf, line);
         }
+        const branchPort = flatPorts[branchIdx];
         const bd = dirs[branchIdx];
         const md = dirs[(branchIdx + 1) % dirs.length];
-        if (bd && md) {
+        if (branchPort && bd && md) {
           const branchPt = add(p, scale(bd, sweepLen));
           const trunkPt = add(p, scale(md, sweepLen));
           line(branchPt, trunkPt, pen);
-          const bp = flatPorts[branchIdx] ? (displayOffset ? add(plan(flatPorts[branchIdx]!.position), displayOffset) : plan(flatPorts[branchIdx]!.position)) : p;
+          const bp = displayOffset ? add(plan(branchPort.position), displayOffset) : plan(branchPort.position);
           if (Math.hypot(bp.x - p.x, bp.y - p.y) > 1) line(branchPt, bp, pen);
         }
       } else if (pa) {
@@ -1518,34 +1520,20 @@ function drawPartModelPlan(model: ModelState, part: PartInstance, line: LineFn):
 const MARK_SIZE_MM = 2.5;
 const CLEARANCE_TEXT_MM = 1.8;
 
-const UNIT_CIRCLE_CACHE = new Map<number, { readonly cos: Float64Array; readonly sin: Float64Array }>();
+const UNIT_CIRCLE_CACHE = new Map<number, readonly Vec2[]>();
 
-function unitCircle(steps: number): { readonly cos: Float64Array; readonly sin: Float64Array } {
-  let entry = UNIT_CIRCLE_CACHE.get(steps);
-  if (!entry) {
-    const cos = new Float64Array(steps);
-    const sin = new Float64Array(steps);
+function unitCircle(steps: number): readonly Vec2[] {
+  let points = UNIT_CIRCLE_CACHE.get(steps);
+  if (!points) {
     const step = (Math.PI * 2) / steps;
-    for (let i = 0; i < steps; i++) {
-      const a = i * step;
-      cos[i] = Math.cos(a);
-      sin[i] = Math.sin(a);
-    }
-    entry = { cos, sin };
-    UNIT_CIRCLE_CACHE.set(steps, entry);
+    points = Array.from({ length: steps }, (_, i) => ({ x: Math.cos(i * step), y: Math.sin(i * step) }));
+    UNIT_CIRCLE_CACHE.set(steps, points);
   }
-  return entry;
+  return points;
 }
 
 function circlePolygon(center: Vec2, r: number, steps = 20): Vec2[] {
-  const { cos, sin } = unitCircle(steps);
-  const cx = center.x;
-  const cy = center.y;
-  const out = new Array<Vec2>(steps);
-  for (let i = 0; i < steps; i++) {
-    out[i] = { x: cx + r * cos[i]!, y: cy + r * sin[i]! };
-  }
-  return out;
+  return unitCircle(steps).map((u) => ({ x: center.x + r * u.x, y: center.y + r * u.y }));
 }
 
 function boxesOverlap(a: PartLabelBox, b: PartLabelBox): boolean {
@@ -1739,8 +1727,7 @@ export function drawPartSymbol(
     return pts;
   };
   if (fill) {
-    for (let idx = 0; idx < symbols.length; idx++) {
-      const s = symbols[idx]!;
+    for (const [idx, s] of symbols.entries()) {
       if (s.kind === "rect" && s.fill === "mask") {
         const hx = s.size.x / 2;
         const hy = s.size.y / 2;
@@ -1753,8 +1740,7 @@ export function drawPartSymbol(
       }
     }
     // Pass 2: solid black fills (half-filled indicators, shaded symbols).
-    for (let idx = 0; idx < symbols.length; idx++) {
-      const s = symbols[idx]!;
+    for (const [idx, s] of symbols.entries()) {
       if (s.kind === "rect" && s.fill === "solid") {
         const hx = s.size.x / 2;
         const hy = s.size.y / 2;
@@ -1769,8 +1755,7 @@ export function drawPartSymbol(
   }
 
   // Pass 3: symbol strokes and embedded text.
-  for (let idx = 0; idx < symbols.length; idx++) {
-    const s = symbols[idx]!;
+  for (const [idx, s] of symbols.entries()) {
     switch (s.kind) {
       case "rect": {
         const hx = s.size.x / 2;
@@ -1792,8 +1777,7 @@ export function drawPartSymbol(
         if (opts.circle) {
           opts.circle(c, s.radius, pen);
         } else {
-          const pts = ringFor(idx, c, s.radius);
-          for (let i = 0; i < pts.length; i++) line(pts[i]!, pts[(i + 1) % pts.length]!, pen);
+          for (const [a, b] of closedEdges(ringFor(idx, c, s.radius))) line(a, b, pen);
         }
         growBox(bb, { x: c.x - s.radius, y: c.y - s.radius });
         growBox(bb, { x: c.x + s.radius, y: c.y + s.radius });
@@ -1802,10 +1786,10 @@ export function drawPartSymbol(
       case "arc": {
         const pts = arcPolyline(s.center, s.radius, s.startDeg, s.sweepDeg).map(w);
         const pen = s.pen ?? "medium";
-        for (let i = 0; i + 1 < pts.length; i++) {
-          line(pts[i]!, pts[i + 1]!, pen);
-          growBox(bb, pts[i]!);
-          growBox(bb, pts[i + 1]!);
+        for (const [a, b] of consecutivePairs(pts)) {
+          line(a, b, pen);
+          growBox(bb, a);
+          growBox(bb, b);
         }
         break;
       }
@@ -1819,12 +1803,11 @@ export function drawPartSymbol(
       case "polyline": {
         const pts = s.points.map(w);
         const pen = s.pen ?? "medium";
-        for (let i = 0; i + 1 < pts.length; i++) {
-          line(pts[i]!, pts[i + 1]!, pen);
-          growBox(bb, pts[i]!);
-          growBox(bb, pts[i + 1]!);
+        for (const [a, b] of polylineEdges(pts, s.closed && pts.length > 2)) {
+          line(a, b, pen);
+          growBox(bb, a);
+          growBox(bb, b);
         }
-        if (s.closed && pts.length > 2) line(pts[pts.length - 1]!, pts[0]!, pen);
         break;
       }
       case "text": {
@@ -2005,9 +1988,9 @@ function drawClearanceLabel(
       const fullBox = boxAt(mid);
 
       const baselineShift = fontMm * 0.35 * viewScale;
-      for (let i = 0; i < lines.length; i++) {
+      for (const [i, words] of lines.entries()) {
         const p: Vec2 = { x: mid.x, y: mid.y + totalH / 2 - i * stepWorld - baselineShift };
-        text(p, lines[i]!, fontMm, "middle");
+        text(p, words, fontMm, "middle");
       }
       addLabelBox(takenBoxes, asWords(fullBox));
       return;
@@ -2075,26 +2058,22 @@ export function drawPartClearancesBatch(
 
   for (const list of byBucket.values()) {
     // Connected components of overlapping or touching boxes (within MERGE_TOL_MM).
-    const visited = new Array<boolean>(list.length).fill(false);
-    for (let start = 0; start < list.length; start++) {
-      if (visited[start]) continue;
+    const visited = new Set<LocalBox>();
+    for (const rep of list) {
+      if (visited.has(rep)) continue;
       const cluster: LocalBox[] = [];
-      const stack = [start];
-      visited[start] = true;
-      while (stack.length > 0) {
-        const idx = stack.pop()!;
-        const cur = list[idx]!;
+      const stack = [rep];
+      visited.add(rep);
+      for (let cur = stack.pop(); cur; cur = stack.pop()) {
         cluster.push(cur);
-        for (let j = 0; j < list.length; j++) {
-          if (visited[j]) continue;
-          const o = list[j]!;
+        for (const o of list) {
+          if (visited.has(o)) continue;
           if (cur.minU <= o.maxU + MERGE_TOL_MM && cur.maxU >= o.minU - MERGE_TOL_MM && cur.minV <= o.maxV + MERGE_TOL_MM && cur.maxV >= o.minV - MERGE_TOL_MM) {
-            visited[j] = true;
-            stack.push(j);
+            visited.add(o);
+            stack.push(o);
           }
         }
       }
-      const rep = cluster[0]!;
       if (cluster.length === 1) {
         const c = rep.zone.corners;
         for (let i = 0; i < 4; i++) rep.zone.line(c[i] ?? c[0], c[(i + 1) % 4] ?? c[0], "thin", [...CLEARANCE_DASH]);
@@ -2112,57 +2091,52 @@ export function drawPartClearancesBatch(
         raw.sort((a, b) => a - b);
         const out: number[] = [];
         for (const v of raw) {
-          if (out.length === 0 || v - out[out.length - 1]! > 1e-3) out.push(v);
+          const prev = out.at(-1);
+          if (prev === undefined || v - prev > 1e-3) out.push(v);
         }
         return out;
       };
       const us = dedupeCoords(cluster.flatMap((b) => [b.minU, b.maxU]));
       const vs = dedupeCoords(cluster.flatMap((b) => [b.minV, b.maxV]));
-      const cols = us.length - 1;
-      const rows = vs.length - 1;
-      const filled = Array.from({ length: cols }, () => new Array<boolean>(rows).fill(false));
+      const rows = consecutivePairs(vs);
       const pad = MERGE_TOL_MM / 2;
-      for (let ci = 0; ci < cols; ci++) {
-        const mu = ((us[ci]! + us[ci + 1]!) / 2);
-        for (let ri = 0; ri < rows; ri++) {
-          const mv = ((vs[ri]! + vs[ri + 1]!) / 2);
+      const covered = (mu: number, mv: number, padU: number, padV: number) =>
+        cluster.some((b) => mu >= b.minU - padU && mu <= b.maxU + padU && mv >= b.minV - padV && mv <= b.maxV + padV);
+      const filled = consecutivePairs(us).map(([u0, u1]) => {
+        const mu = (u0 + u1) / 2;
+        return rows.map(([v0, v1]) => {
+          const mv = (v0 + v1) / 2;
           // Fill cell if covered by any rectangle, or if it bridges a tiny gap (<= MERGE_TOL_MM) between two touching boxes along one axis.
-          if (cluster.some((b) => mu >= b.minU - 1e-3 && mu <= b.maxU + 1e-3 && mv >= b.minV - 1e-3 && mv <= b.maxV + 1e-3)) {
-            filled[ci]![ri] = true;
-          } else if (us[ci + 1]! - us[ci]! <= MERGE_TOL_MM && cluster.some((b) => mu >= b.minU - pad && mu <= b.maxU + pad && mv >= b.minV - 1e-3 && mv <= b.maxV + 1e-3)) {
-            filled[ci]![ri] = true;
-          } else if (vs[ri + 1]! - vs[ri]! <= MERGE_TOL_MM && cluster.some((b) => mv >= b.minV - pad && mv <= b.maxV + pad && mu >= b.minU - 1e-3 && mu <= b.maxU + 1e-3)) {
-            filled[ci]![ri] = true;
-          }
-        }
-      }
+          return covered(mu, mv, 1e-3, 1e-3) || (u1 - u0 <= MERGE_TOL_MM && covered(mu, mv, pad, 1e-3)) || (v1 - v0 <= MERGE_TOL_MM && covered(mu, mv, 1e-3, pad));
+        });
+      });
+      // Cells past the grid's edge are empty, so every run of boundary ends there.
+      const isFilled = (ci: number, ri: number) => filled[ci]?.[ri] === true;
       const cos = Math.cos(rep.angle);
       const sin = Math.sin(rep.angle);
       const toWorld = (u: number, v: number): Vec2 => ({ x: u * cos - v * sin, y: u * sin + v * cos });
+      const columnLines = [...us.entries()];
+      const rowLines = [...vs.entries()];
       // Emit merged horizontal boundary segments.
-      for (let ri = 0; ri <= rows; ri++) {
+      for (const [ri, v] of rowLines) {
         let runStart: number | null = null;
-        for (let ci = 0; ci <= cols; ci++) {
-          const below = ci < cols && ri > 0 ? filled[ci]![ri - 1]! : false;
-          const above = ci < cols && ri < rows ? filled[ci]![ri]! : false;
-          const isEdge = ci < cols && below !== above;
-          if (isEdge && runStart === null) runStart = ci;
+        for (const [ci, u] of columnLines) {
+          const isEdge = isFilled(ci, ri - 1) !== isFilled(ci, ri);
+          if (isEdge && runStart === null) runStart = u;
           else if (!isEdge && runStart !== null) {
-            rep.zone.line(toWorld(us[runStart]!, vs[ri]!), toWorld(us[ci]!, vs[ri]!), "thin", [...CLEARANCE_DASH]);
+            rep.zone.line(toWorld(runStart, v), toWorld(u, v), "thin", [...CLEARANCE_DASH]);
             runStart = null;
           }
         }
       }
       // Emit merged vertical boundary segments.
-      for (let ci = 0; ci <= cols; ci++) {
+      for (const [ci, u] of columnLines) {
         let runStart: number | null = null;
-        for (let ri = 0; ri <= rows; ri++) {
-          const left = ri < rows && ci > 0 ? filled[ci - 1]![ri]! : false;
-          const right = ri < rows && ci < cols ? filled[ci]![ri]! : false;
-          const isEdge = ri < rows && left !== right;
-          if (isEdge && runStart === null) runStart = ri;
+        for (const [ri, v] of rowLines) {
+          const isEdge = isFilled(ci - 1, ri) !== isFilled(ci, ri);
+          if (isEdge && runStart === null) runStart = v;
           else if (!isEdge && runStart !== null) {
-            rep.zone.line(toWorld(us[ci]!, vs[runStart]!), toWorld(us[ci]!, vs[ri]!), "thin", [...CLEARANCE_DASH]);
+            rep.zone.line(toWorld(u, runStart), toWorld(u, v), "thin", [...CLEARANCE_DASH]);
             runStart = null;
           }
         }

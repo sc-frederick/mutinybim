@@ -3,6 +3,9 @@ import type { HollowPrism } from "../part-model/engine";
 import type { Vec2 } from "../types";
 import { triangulateSimplePolygon } from "./polygon-clip";
 
+/** Three corners of a ring, by index. */
+type Triangle = readonly [number, number, number];
+
 /**
  * A simple outline pushed up from z0 to z1 as a closed mesh, faces turned out: its top and bottom triangulated, one
  * quad per side. Null when the triangles don't cover it exactly from its own corners (then the caller draws its hull).
@@ -13,12 +16,12 @@ export function prismMesh(outline: readonly Vec2[], z0: number, z1: number): { p
   const at = new Map(ring.map((p, i) => [`${p.x},${p.y}`, i]));
   const tris = triangulateSimplePolygon(ring, true);
   if (tris.length !== n - 2) return null;
-  const caps: number[] = [];
+  const caps: Triangle[] = [];
   let covered = 0;
   for (const tri of tris) {
-    const ids = tri.map((p) => at.get(`${p.x},${p.y}`));
-    if (ids.some((i) => i === undefined)) return null;
-    caps.push(...(ids as number[]));
+    const [a, b, c] = tri.map((p) => at.get(`${p.x},${p.y}`));
+    if (a === undefined || b === undefined || c === undefined) return null;
+    caps.push([a, b, c]);
     covered += signedPolygonArea(tri);
   }
   const area = signedPolygonArea(ring);
@@ -36,28 +39,22 @@ export function prismMesh(outline: readonly Vec2[], z0: number, z1: number): { p
 export function convexPrismMesh([a, b]: HollowPrism): { positions: Float64Array; indices: Uint32Array } {
   const n = a.length;
   const positions = new Float64Array(6 * n);
-  const caps: number[] = [];
   // Orient the first ring toward the other end, including reflected features.
-  const [x, y, z] = a[0]!;
-  const [ux, uy, uz] = a[1]!;
-  const [vx, vy, vz] = a[2]!;
-  const [dx, dy, dz] = b[0]!;
+  const [[x, y, z], [ux, uy, uz], [vx, vy, vz]] = a;
+  const [[dx, dy, dz]] = b;
   const span = (dx - x) * ((uy - y) * (vz - z) - (uz - z) * (vy - y))
     + (dy - y) * ((uz - z) * (vx - x) - (ux - x) * (vz - z))
     + (dz - z) * ((ux - x) * (vy - y) - (uy - y) * (vx - x));
-  for (let i = 0; i < n; i++) {
-    const j = span < 0 ? n - 1 - i : i;
-    positions.set(a[j]!, i * 3);
-    positions.set(b[j]!, (n + i) * 3);
-    if (i >= 2) caps.push(0, i - 1, i);
-  }
+  const [bottom, top] = span < 0 ? [[...a].reverse(), [...b].reverse()] : [a, b];
+  bottom.forEach((p, i) => positions.set(p, i * 3));
+  top.forEach((p, i) => positions.set(p, (n + i) * 3));
+  const caps = Array.from({ length: n - 2 }, (_, i): Triangle => [0, i + 1, i + 2]);
   return { positions, indices: prismIndices(n, caps) };
 }
 
-function prismIndices(n: number, caps: readonly number[]): Uint32Array {
+function prismIndices(n: number, caps: readonly Triangle[]): Uint32Array {
   const indices: number[] = [];
-  for (let t = 0; t < caps.length; t += 3) {
-    const [a, b, c] = [caps[t]!, caps[t + 1]!, caps[t + 2]!];
+  for (const [a, b, c] of caps) {
     indices.push(a, c, b, n + a, n + b, n + c);
   }
   for (let i = 0; i < n; i++) {

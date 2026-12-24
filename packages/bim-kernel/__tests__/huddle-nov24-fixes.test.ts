@@ -240,6 +240,26 @@ describe("Nov 24 huddle kernel fixes", () => {
     expect(labels.filter((l) => l.includes("WORKING"))).toHaveLength(1);
   });
 
+  it("outlines an L of two merged clearances, notch included", () => {
+    const segs: number[][] = [];
+    const line = (a: Vec2, b: Vec2) => segs.push([a.x, a.y, b.x, b.y]);
+    const zone = (x0: number, x1: number, depth: number) => ({
+      name: "Working space",
+      corners: [{ x: x0, y: 0 }, { x: x1, y: 0 }, { x: x1, y: depth }, { x: x0, y: depth }] as const,
+      line,
+      text: () => {},
+    });
+    drawPartClearancesBatch([zone(0, 800, 1000), zone(800, 1600, 400)]);
+    expect(segs).toEqual([
+      [0, 0, 1600, 0],
+      [800, 400, 1600, 400],
+      [0, 1000, 800, 1000],
+      [0, 0, 0, 1000],
+      [800, 400, 800, 1000],
+      [1600, 0, 1600, 400],
+    ]);
+  });
+
   it("auto-shifts a 30-inch working space away from a perpendicular corner wall while covering the full 20-inch panel", () => {
     withUpgradePolicy(() => true, () => {
       let model = emptyModel("m-corner");

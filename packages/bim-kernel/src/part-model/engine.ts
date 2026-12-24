@@ -6,7 +6,7 @@ import { effectiveImportedBody } from "./bodies";
 import { meshFileBodyOf } from "./mesh-file";
 import { bodiesMeshKey, modelMeshKey, partMeshProvider as provider, registerPartMeshProvider, type PartMeshProvider } from "./mesh-provider";
 import { areaRingsProblem } from "../placement/area-holes";
-import { areaConvexPieces, isConvexRing, signedPolygonArea } from "../placement/area-pieces";
+import { areaConvexPieces, isConvexRing, isRing3, mapRing3, signedPolygonArea, type Ring3 } from "../placement/area-pieces";
 import { featureMaterials, inFrame, resolvePartModel, type ResolvedBody } from "./resolve";
 import { apply } from "./resolve-2";
 import { posePreparedPartModel3, preparePartModel3 } from "./resolve-3";
@@ -445,7 +445,7 @@ function joinedMesh(meshes: readonly TriangleMesh[]): TriangleMesh {
 }
 
 /** Matched local end rings of a convex piece of extruded material, in mm. */
-export type HollowPrism = readonly [Vec3Tuple[], Vec3Tuple[]];
+export type HollowPrism = readonly [Ring3<Vec3Tuple>, Ring3<Vec3Tuple>];
 
 const throughRings = new WeakMap<readonly HollowPrism[], readonly HollowPrism[]>();
 
@@ -550,7 +550,7 @@ function loftEnvelopes(steps: readonly SolidStep[]): HollowPrism[] | null {
     if ([start, end].some(([l, r, lo, hi]) => !(l < r && lo < hi))) return null;
     const slopes = ([0, 1, 2, 3] as const).map(i => Math.abs(start[i] - end[i]) / span);
     const pad = 2 * drift * Math.max(...slopes);
-    const cap = (section: typeof a, [l, r, lo, hi]: typeof start, offset: number) => [
+    const cap = (section: typeof a, [l, r, lo, hi]: typeof start, offset: number): Ring3<Vec3Tuple> => [
       inFrame(section.frame, l - pad, lo - pad, offset), inFrame(section.frame, r + pad, lo - pad, offset),
       inFrame(section.frame, r + pad, hi + pad, offset), inFrame(section.frame, l - pad, hi + pad, offset),
     ];
@@ -607,7 +607,7 @@ function assemblyPrisms(bodies: readonly { program: SolidProgram; transform: Mat
 function translatedPrism(step: SolidStep, pose: Mat4Tuple): HollowPrism[] | null {
   if (step.op.kind !== "loft" || step.op.sections.length !== 2) return null;
   const [a, b] = step.op.sections;
-  if (!a || !b || a.loop.length !== b.loop.length || !a.loop[0] || !b.loop[0]) return null;
+  if (!a || !b || a.loop.length !== b.loop.length || !isRing3(a.loop) || !isRing3(b.loop)) return null;
   // Sketch planes use a fixed UV frame per axis. Distinct planes give the solid depth.
   if (a.frame.normal.some((v, i) => v !== b.frame.normal[i]) ||
       a.frame.origin.every((v, i) => v === b.frame.origin[i])) return null;
@@ -632,12 +632,12 @@ function translatedPrism(step: SolidStep, pose: Mat4Tuple): HollowPrism[] | null
     const ring = section.loop.map(([x, y]) => ({ x, y }));
     if (areaRingsProblem(ring, []) || !isConvexRing(ring) || Math.abs(signedPolygonArea(ring.slice(0, 3))) <= 1e-9) return null;
   }
-  const cap = (section: NonNullable<typeof a>) => section.loop.map(([u, v]) => {
-    const point = inFrame(section.frame, u, v, 0);
+  const cap = (frame: typeof a.frame, loop: Readonly<Ring3<typeof a.loop[number]>>) => mapRing3(loop, ([u, v]) => {
+    const point = inFrame(frame, u, v, 0);
     const placed = step.transform ? apply(step.transform, point) : point;
     return pose === IDENTITY_MOVE ? placed : apply(pose, placed);
   });
-  return [[cap(a), cap(b)]];
+  return [[cap(a.frame, a.loop), cap(b.frame, b.loop)]];
 }
 
 function featurePrisms(first: SolidStep, cuts: readonly SolidStep[], pose: Mat4Tuple): HollowPrism[] | null {
@@ -645,8 +645,8 @@ function featurePrisms(first: SolidStep, cuts: readonly SolidStep[], pose: Mat4T
   if (first.op.kind === "loft" && !cuts.length) return translatedPrism(first, pose);
   if (first.op.kind !== "extrude") return null;
   const { frame, start, end, loops } = first.op;
-  if (!(end > start) || !loops.length) return null;
-  const rings = loops.map((loop) => loop.map(([x, y]) => ({ x, y })));
+  if (!(end > start) || !loops.length || !loops.every((loop) => isRing3(loop))) return null;
+  const rings = loops.map((loop) => mapRing3(loop, ([x, y]) => ({ x, y })));
   // Sketch order doesn't imply containment. The leftmost vertex must
   // belong to the outer ring of a valid single connected profile.
   let outer = 0;
@@ -687,6 +687,7 @@ function featurePrisms(first: SolidStep, cuts: readonly SolidStep[], pose: Mat4T
           Math.min(h(a), h(b)) > start + eps || Math.max(h(a), h(b)) < end - eps) return null;
         ring.push({ x: u(a), y: v(a) });
       }
+      if (!isRing3(ring)) return null;
       holes.push(ring);
     }
   }
@@ -695,8 +696,8 @@ function featurePrisms(first: SolidStep, cuts: readonly SolidStep[], pose: Mat4T
   const onePiece = !holes.length && isConvexRing(outline) && Math.abs(signedPolygonArea(outline.slice(0, 3))) > 1e-9;
   const pieces = onePiece ? [outline] : areaConvexPieces(outline, holes);
   if (!pieces.length) return null;
-  const prism = (piece: readonly { x: number; y: number }[]): HollowPrism => {
-    const cap = (z: number) => piece.map(({ x, y }) => {
+  const prism = (piece: Readonly<Ring3<{ x: number; y: number }>>): HollowPrism => {
+    const cap = (z: number) => mapRing3(piece, ({ x, y }) => {
       const point = place(x, y, z);
       return pose === IDENTITY_MOVE ? point : apply(pose, point);
     });

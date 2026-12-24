@@ -67,13 +67,14 @@ export function parseStructuredBlockTable(rawText: string, explicitTitle?: strin
     .split("\n")
     .map((l) => l.trim())
     .filter((l) => l.length > 0);
-  if (rawLines.length < 2) return null;
+  const [first, second] = rawLines;
+  if (first === undefined || second === undefined) return null;
 
-  const headerIdx = rawLines.findIndex((l) => hasDelimiter(l));
-  if (headerIdx < 0 || headerIdx > 1) return null;
+  const headerFirst = hasDelimiter(first);
+  if (!headerFirst && !hasDelimiter(second)) return null;
 
-  const title = explicitTitle?.trim() || (headerIdx === 1 ? rawLines[0]! : null);
-  const headers = splitRowCells(rawLines[headerIdx]!);
+  const title = explicitTitle?.trim() || (headerFirst ? null : first);
+  const headers = splitRowCells(headerFirst ? first : second);
   if (headers.length < 2 || headers.every((h) => h.length === 0)) return null;
 
   const rows: string[][] = [];
@@ -83,8 +84,7 @@ export function parseStructuredBlockTable(rawText: string, explicitTitle?: strin
   const statusLines: Array<{ readonly status: "PASS" | "FAIL" | "INFO"; readonly text: string }> = [];
   const footnotes: string[] = [];
 
-  for (let i = headerIdx + 1; i < rawLines.length; i++) {
-    const line = rawLines[i]!;
+  for (const line of rawLines.slice(headerFirst ? 1 : 2)) {
     if (/^Section:\s+/i.test(line) && summaryLines.length === 0 && statusLines.length === 0 && footnotes.length === 0) {
       activeSection = { title: line.replace(/^Section:\s+/i, "").trim(), headers: [], rows: [] };
       sections.push(activeSection);
@@ -145,7 +145,7 @@ export function estimateTextWidthMm(text: string, capHeightMm: number, bold = fa
   const boldFactor = bold ? 1.07 : 1.0;
   let units = 0;
   for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
+    const ch = text.charAt(i);
     if (ch === " ") units += 0.30;
     else if ("ilI|!.,;:'`".includes(ch)) units += 0.28;
     else if ("fjrt()[]/\\-".includes(ch)) units += 0.36;
@@ -224,66 +224,91 @@ export function wrapTextToWidth(text: string, widthMm: number, textSizeMm: numbe
  * Widths are unchanged when every header word already fits or the donors have
  * nothing to give.
  */
-function withHeaderWordRoom(widths: readonly number[], headers: readonly string[], textSizeMm: number, padXMm: number, donors: readonly number[]): number[] {
-  const need = headers.map((h) => Math.max(0, ...h.split(/\s+/).map((w) => estimateTextWidthMm(w, textSizeMm, true))) + padXMm * 2 + 0.05);
-  const short = widths.map((w, i) => (donors.includes(i) ? 0 : Math.max(0, need[i]! - w)));
-  const shortfall = short.reduce((a, b) => a + b, 0);
-  if (shortfall <= 0) return [...widths];
-  const spare = widths.map((w, i) => (donors.includes(i) ? Math.max(0, w - need[i]!) : 0));
-  const spareSum = spare.reduce((a, b) => a + b, 0);
-  if (spareSum < shortfall) return [...widths];
-  return widths.map((w, i) => w + short[i]! - (shortfall * spare[i]!) / spareSum);
+function withHeaderWordRoom(columns: ReadonlyArray<{ readonly header: string; readonly width: number; readonly donor?: true }>, textSizeMm: number, padXMm: number): number[] {
+  const sized = columns.map(({ header, width, donor }) => {
+    const need = Math.max(0, ...header.split(/\s+/).map((w) => estimateTextWidthMm(w, textSizeMm, true))) + padXMm * 2 + 0.05;
+    return { width, short: donor ? 0 : Math.max(0, need - width), spare: donor ? Math.max(0, width - need) : 0 };
+  });
+  const shortfall = sized.reduce((sum, c) => sum + c.short, 0);
+  const spareSum = sized.reduce((sum, c) => sum + c.spare, 0);
+  if (shortfall <= 0 || spareSum < shortfall) return sized.map((c) => c.width);
+  return sized.map(({ width, short, spare }) => width + short - (shortfall * spare) / spareSum);
+}
+
+/** The standard 4-column calculation layout: Line / Value / Unit / How. */
+function isCalcHeaders(headers: readonly string[]): headers is readonly [string, string, string, string] {
+  return headers.length === 4 && /^line$/i.test(headers[0] ?? "") && /^how$/i.test(headers[3] ?? "");
 }
 
 function computeColumnWidths(headers: readonly string[], rows: ReadonlyArray<readonly string[]>, totalWidthMm: number, textSizeMm = 1.9, padXMm = 1.6): number[] {
   const cols = headers.length;
-  if (cols === 4 && /^line$/i.test(headers[0] ?? "") && /^how$/i.test(headers[3] ?? "")) {
-    // Standard 4-column calculation layout: Line / Value / Unit / Basis (extra room for explicit basis evidence).
+  if (isCalcHeaders(headers)) {
+    const [line, value, unit, how] = headers;
+    // Extra room for explicit basis evidence under How.
     // A narrow block still keeps each header word whole: Line and How give up the room.
     return withHeaderWordRoom([
-      totalWidthMm * 0.34,
-      totalWidthMm * 0.13,
-      totalWidthMm * 0.09,
-      totalWidthMm * 0.44,
-    ], headers, textSizeMm, padXMm, [0, 3]);
+      { header: line, width: totalWidthMm * 0.34, donor: true },
+      { header: value, width: totalWidthMm * 0.13 },
+      { header: unit, width: totalWidthMm * 0.09 },
+      { header: how, width: totalWidthMm * 0.44, donor: true },
+    ], textSizeMm, padXMm);
   }
-  const weights = headers.map((h, ci) => {
-    const longestHeaderWord = Math.max(...h.split(/\s+/).map((w) => w.length), 0);
-    const maxLen = Math.max(h.length, longestHeaderWord + 3, ...rows.map((r) => (r[ci] ?? "").length));
-    return Math.max(8, Math.min(36, maxLen));
+  const weighted = headers.map((header, ci) => {
+    const longestHeaderWord = Math.max(...header.split(/\s+/).map((w) => w.length), 0);
+    const maxLen = Math.max(header.length, longestHeaderWord + 3, ...rows.map((r) => (r[ci] ?? "").length));
+    return { header, weight: Math.max(8, Math.min(36, maxLen)) };
   });
-  const sum = weights.reduce((a, b) => a + b, 0) || cols;
-  const raw = weights.map((w) => (totalWidthMm * w) / sum);
-  if (cols < 6) return raw;
+  const sum = weighted.reduce((total, c) => total + c.weight, 0) || cols;
+  const raw = weighted.map(({ header, weight }) => ({ header, width: (totalWidthMm * weight) / sum }));
+  if (cols < 6) return raw.map((c) => c.width);
   const padX = 1.6;
-  const minWidths = headers.map((h, ci) => {
+  const sized = raw.map(({ header, width }, ci) => {
     const isNum = looksNumericColumn(rows, ci);
     const longestToken = Math.max(
-      ...h.split(/\s+/).map((w) => estimateTextWidthMm(w, textSizeMm, true)),
+      ...header.split(/\s+/).map((w) => estimateTextWidthMm(w, textSizeMm, true)),
       ...(isNum
         ? rows.map((r) => estimateTextWidthMm((r[ci] ?? "").trim(), textSizeMm, false))
         : rows.flatMap((r) => (r[ci] ?? "").split(/\s+/).map((w) => estimateTextWidthMm(w, textSizeMm, false)))),
       6,
     );
-    return Math.min(totalWidthMm * 0.35, longestToken + padX * 2.4);
+    const min = Math.min(totalWidthMm * 0.35, longestToken + padX * 2.4);
+    return { min, excess: Math.max(0, width - min) };
   });
-  const minSum = minWidths.reduce((a, b) => a + b, 0);
+  const minSum = sized.reduce((total, c) => total + c.min, 0);
   if (minSum <= totalWidthMm) {
     const spare = totalWidthMm - minSum;
-    const excess = raw.map((w, i) => Math.max(0, w - minWidths[i]!));
-    const excessSum = excess.reduce((a, b) => a + b, 0);
+    const excessSum = sized.reduce((total, c) => total + c.excess, 0);
     if (excessSum > 0) {
-      return minWidths.map((mw, i) => mw + (spare * excess[i]!) / excessSum);
+      return sized.map(({ min, excess }) => min + (spare * excess) / excessSum);
     }
-    return minWidths.map((mw) => mw + spare / cols);
+    return sized.map(({ min }) => min + spare / cols);
   }
-  return minWidths.map((mw) => (totalWidthMm * mw) / minSum);
+  return sized.map(({ min }) => (totalWidthMm * min) / minSum);
 }
 
 function looksNumericColumn(rows: ReadonlyArray<readonly string[]>, colIndex: number): boolean {
   const nonEmpty = rows.map((r) => (r[colIndex] ?? "").trim()).filter((v) => v.length > 0 && v !== "—");
   if (nonEmpty.length === 0) return false;
   return nonEmpty.every((v) => /^[-+]?[\d,]+(?:\.\d+)?%?$/.test(v));
+}
+
+interface TableColumn {
+  readonly left: number;
+  readonly width: number;
+  readonly anchor: "start" | "middle" | "end";
+  /** Where text in the column is anchored. */
+  readonly textX: number;
+}
+
+/** Columns side by side from `leftX`. */
+function placeColumns(widths: readonly number[], leftX: number, padX: number, anchorOf: (column: number) => TableColumn["anchor"]): TableColumn[] {
+  let left = leftX;
+  return widths.map((width, c) => {
+    const anchor = anchorOf(c);
+    const column = { left, width, anchor, textX: anchor === "end" ? left + width - padX : anchor === "middle" ? left + width / 2 : left + padX };
+    left += width;
+    return column;
+  });
 }
 
 export interface StructuredTableRenderOptions {
@@ -331,17 +356,15 @@ export function renderStructuredTablePrimitives(
   // Measure and wrap exactly what we print. A case change can change the unit.
   const headings = (row: readonly string[]) => opts.preserveHeaderCase ? row : row.map((h) => h.toUpperCase());
   const headers = headings(table.headers);
-  const colWidths = computeColumnWidths(headers, table.rows, widthMm, baseTextSize, Math.max(0.6, Math.min(6, g?.cellPaddingMm ?? 1.6)));
-  const colLefts: number[] = [];
-  let accX = origin.x;
-  for (const w of colWidths) {
-    colLefts.push(accX);
-    accX += w;
-  }
-
-  const numericCols = table.headers.map((_, i) => looksNumericColumn(table.rows, i));
   const unitCols = table.headers.map((h) => /^unit$/i.test(h.trim()));
   const padX = Math.max(0.6, Math.min(6, g?.cellPaddingMm ?? 1.6));
+  const columns = placeColumns(computeColumnWidths(headers, table.rows, widthMm, baseTextSize, padX), origin.x, padX, (c) => (looksNumericColumn(table.rows, c) ? "end" : unitCols[c] ? "middle" : "start"));
+  /** A row's cells wrapped to their columns. A cell past the last column isn't drawn, but counts towards the row's height with a line per word. */
+  const wrapRow = (cols: readonly TableColumn[], row: readonly string[], size: number, bold = false) =>
+    row.map((text, c) => {
+      const col = cols[c];
+      return col ? wrapTextToWidth(text, Math.max(8, col.width - padX * 2), size, bold) : text.trim().split(/\s+/);
+    });
   const padY = Math.max(0.6, padX * 0.75);
   const lineStep = baseTextSize * 1.48;
   const prims: Primitive[] = [];
@@ -382,24 +405,19 @@ export function renderStructuredTablePrimitives(
 
   // 2. Column Header Row (wrapped to column width so wide schedules never collide across headers)
   const headerTopY = curY;
-  const headerWrapped = headers.map((h, c) => wrapTextToWidth(h, Math.max(8, colWidths[c]! - padX * 2), baseTextSize, true));
-  const headerMaxLines = Math.max(1, ...headerWrapped.map((ls) => ls.length));
+  const headerCells = wrapRow(columns, headers, baseTextSize, true);
+  const headerMaxLines = Math.max(1, ...headerCells.map((lines) => lines.length));
   const headerH = headerMaxLines * lineStep + padY * 1.8;
   if (hdrGrey !== null) rectFill(origin.x, curY, widthMm, headerH, hdrGrey);
-  for (let c = 0; c < table.headers.length; c++) {
-    const colW = colWidths[c]!;
-    const left = colLefts[c]!;
-    const anchor = numericCols[c] ? "end" : unitCols[c] ? "middle" : "start";
-    const tx = anchor === "end" ? left + colW - padX : anchor === "middle" ? left + colW / 2 : left + padX;
-    const lines = headerWrapped[c] ?? [""];
+  for (const [c, { textX, anchor }] of columns.entries()) {
+    const lines = headerCells[c] ?? [""];
     const blockH = lines.length * lineStep;
     const startBaselineY = curY + (headerH - blockH) / 2 + baseTextSize;
-    for (let li = 0; li < lines.length; li++) {
-      const text = lines[li]!;
+    for (const [li, text] of lines.entries()) {
       if (!text) continue;
       prims.push({
         kind: "text",
-        at: { x: tx, y: startBaselineY + li * lineStep },
+        at: { x: textX, y: startBaselineY + li * lineStep },
         text,
         size: baseTextSize,
         anchor,
@@ -415,24 +433,18 @@ export function renderStructuredTablePrimitives(
   }
 
   // 3. Body Data Rows
-  for (let r = 0; r < table.rows.length; r++) {
-    const row = table.rows[r]!;
-    const wrappedCells = row.map((cell, c) => wrapTextToWidth(cell, Math.max(8, colWidths[c]! - padX * 2), baseTextSize));
-    const maxLines = Math.max(1, ...wrappedCells.map((ls) => ls.length));
+  for (const [r, row] of table.rows.entries()) {
+    const cells = wrapRow(columns, row, baseTextSize);
+    const maxLines = Math.max(1, ...cells.map((lines) => lines.length));
     const rowH = maxLines * lineStep + padY * 1.6;
     if (zebraStripe && r % 2 === 1) rectFill(origin.x, curY, widthMm, rowH, 0.985);
-    for (let c = 0; c < table.headers.length; c++) {
-      const colW = colWidths[c]!;
-      const left = colLefts[c]!;
-      const lines = wrappedCells[c] ?? [""];
-      const anchor = numericCols[c] ? "end" : unitCols[c] ? "middle" : "start";
-      const tx = anchor === "end" ? left + colW - padX : anchor === "middle" ? left + colW / 2 : left + padX;
-      for (let li = 0; li < lines.length; li++) {
-        const text = lines[li]!;
+    for (const [c, { textX, anchor }] of columns.entries()) {
+      const lines = cells[c] ?? [""];
+      for (const [li, text] of lines.entries()) {
         if (!text) continue;
         prims.push({
           kind: "text",
-          at: { x: tx, y: curY + padY + baseTextSize + li * lineStep },
+          at: { x: textX, y: curY + padY + baseTextSize + li * lineStep },
           text,
           size: baseTextSize,
           anchor,
@@ -449,8 +461,7 @@ export function renderStructuredTablePrimitives(
   // Vertical column dividers spanning header + data rows
   const gridBottomY = curY;
   if (colPen) {
-    for (let c = 1; c < colLefts.length; c++) {
-      const xLine = colLefts[c]!;
+    for (const { left: xLine } of columns.slice(1)) {
       prims.push({ kind: "line", a: { x: xLine, y: headerTopY }, b: { x: xLine, y: gridBottomY }, pen: colPen, ...owner });
     }
   }
@@ -477,30 +488,19 @@ export function renderStructuredTablePrimitives(
     }
 
     const subHeaders = headings(sec.headers);
-    const sColWidths = computeColumnWidths(subHeaders, sec.rows, widthMm);
-    const sColLefts: number[] = [];
-    let sx = origin.x;
-    for (const w of sColWidths) {
-      sColLefts.push(sx);
-      sx += w;
-    }
-    const sNumeric = sec.headers.map((_, i) => looksNumericColumn(sec.rows, i));
+    const sColumns = placeColumns(computeColumnWidths(subHeaders, sec.rows, widthMm), origin.x, padX, (c) => (looksNumericColumn(sec.rows, c) ? "end" : "start"));
     const sHeaderTopY = curY;
-    const sHeaderWrapped = subHeaders.map((h, c) => wrapTextToWidth(h, Math.max(8, sColWidths[c]! - padX * 2), subTextSize, true));
-    const sHeaderMaxLines = Math.max(1, ...sHeaderWrapped.map((ls) => ls.length));
+    const sHeaderCells = wrapRow(sColumns, subHeaders, subTextSize, true);
+    const sHeaderMaxLines = Math.max(1, ...sHeaderCells.map((lines) => lines.length));
     const sHeaderH = sHeaderMaxLines * subStep + padY * 1.6;
     if (hdrGrey !== null) rectFill(origin.x, curY, widthMm, sHeaderH, hdrGrey);
-    for (let c = 0; c < sec.headers.length; c++) {
-      const colW = sColWidths[c]!;
-      const left = sColLefts[c]!;
-      const anchor = sNumeric[c] ? "end" : "start";
-      const tx = anchor === "end" ? left + colW - padX : left + padX;
-      const lines = sHeaderWrapped[c] ?? [""];
-      for (let li = 0; li < lines.length; li++) {
+    for (const [c, { textX, anchor }] of sColumns.entries()) {
+      const lines = sHeaderCells[c] ?? [""];
+      for (const [li, text] of lines.entries()) {
         prims.push({
           kind: "text",
-          at: { x: tx, y: curY + padY + subTextSize + li * subStep },
-          text: lines[li]!,
+          at: { x: textX, y: curY + padY + subTextSize + li * subStep },
+          text,
           size: subTextSize,
           anchor,
           bold: true,
@@ -513,24 +513,18 @@ export function renderStructuredTablePrimitives(
       prims.push({ kind: "line", a: { x: origin.x, y: curY }, b: { x: origin.x + widthMm, y: curY }, pen: rowPen, ...owner });
     }
 
-    for (let r = 0; r < sec.rows.length; r++) {
-      const row = sec.rows[r]!;
-      const wrappedCells = row.map((cell, c) => wrapTextToWidth(cell, Math.max(8, sColWidths[c]! - padX * 2), subTextSize));
-      const maxLines = Math.max(1, ...wrappedCells.map((ls) => ls.length));
+    for (const [r, row] of sec.rows.entries()) {
+      const cells = wrapRow(sColumns, row, subTextSize);
+      const maxLines = Math.max(1, ...cells.map((lines) => lines.length));
       const rowH = maxLines * subStep + padY * 1.5;
       if (zebraStripe && r % 2 === 1) rectFill(origin.x, curY, widthMm, rowH, 0.985);
-      for (let c = 0; c < sec.headers.length; c++) {
-        const colW = sColWidths[c]!;
-        const left = sColLefts[c]!;
-        const anchor = sNumeric[c] ? "end" : "start";
-        const tx = anchor === "end" ? left + colW - padX : left + padX;
-        const lines = wrappedCells[c] ?? [""];
-        for (let li = 0; li < lines.length; li++) {
-          const text = lines[li]!;
+      for (const [c, { textX, anchor }] of sColumns.entries()) {
+        const lines = cells[c] ?? [""];
+        for (const [li, text] of lines.entries()) {
           if (!text) continue;
           prims.push({
             kind: "text",
-            at: { x: tx, y: curY + padY + subTextSize + li * subStep },
+            at: { x: textX, y: curY + padY + subTextSize + li * subStep },
             text,
             size: subTextSize,
             anchor,
@@ -544,8 +538,7 @@ export function renderStructuredTablePrimitives(
       }
     }
     if (colPen) {
-      for (let c = 1; c < sColLefts.length; c++) {
-        const xLine = sColLefts[c]!;
+      for (const { left: xLine } of sColumns.slice(1)) {
         prims.push({ kind: "line", a: { x: xLine, y: sHeaderTopY }, b: { x: xLine, y: curY }, pen: colPen, ...owner });
       }
     }
@@ -647,9 +640,10 @@ function textBlockRawLines(block: TextBlock): { readonly firstBoldTitle: string 
   const ordered = Array.from(paraLines.entries())
     .sort((a, b) => a[0] - b[0])
     .map(([, parts]) => parts.join(" ").replace(/\s+/g, " ").trim());
-  if (ordered.length === 0) return { firstBoldTitle: null, text: "" };
-  const firstBoldTitle = firstParaBold && !hasDelimiter(ordered[0]!) ? ordered[0]! : null;
-  const body = firstBoldTitle ? ordered.slice(1) : ordered;
+  const [heading, ...rest] = ordered;
+  if (heading === undefined) return { firstBoldTitle: null, text: "" };
+  const firstBoldTitle = firstParaBold && !hasDelimiter(heading) ? heading : null;
+  const body = firstBoldTitle ? rest : ordered;
   return { firstBoldTitle, text: body.join("\n") };
 }
 

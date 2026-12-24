@@ -25,6 +25,19 @@ export interface PlanPoint {
   readonly y: number;
 }
 
+/** A ring with the three corners a polygon needs. */
+export type Ring3<T> = [T, T, T, ...T[]];
+
+export function isRing3<T>(ring: T[]): ring is Ring3<T>;
+export function isRing3<T>(ring: readonly T[]): ring is Readonly<Ring3<T>>;
+export function isRing3(ring: readonly unknown[]): boolean {
+  return ring.length >= 3;
+}
+
+export function mapRing3<T, U>([a, b, c, ...rest]: Readonly<Ring3<T>>, to: (corner: T) => U): Ring3<U> {
+  return [to(a), to(b), to(c), ...rest.map(to)];
+}
+
 /** Signed area, positive counter-clockwise. Work from one corner so survey
  * coordinates never bury a small profile in the differences of large products. */
 export function signedPolygonArea(points: readonly PlanPoint[]): number {
@@ -142,7 +155,7 @@ export function isConvexRing(ring: readonly PlanPoint[]): boolean {
  * Rings must be simple. A hosted void may cross the outline or another
  * void. Split at those intersections so edge order stays fixed in each band.
  */
-export function areaConvexPieces(outline: readonly PlanPoint[], holes: ReadonlyArray<readonly PlanPoint[]> = []): PlanPoint[][] {
+export function areaConvexPieces(outline: readonly PlanPoint[], holes: ReadonlyArray<readonly PlanPoint[]> = []): Ring3<PlanPoint>[] {
   if (outline.length < 3) return [];
   const edges: Edge[] = [];
   ringEdges(outline, 0, edges);
@@ -155,7 +168,7 @@ export function areaConvexPieces(outline: readonly PlanPoint[], holes: ReadonlyA
   for (const e of edges) lines.push(e.y0, e.y1);
   lines.sort((a, b) => a - b);
 
-  const pieces: PlanPoint[][] = [];
+  const pieces: Ring3<PlanPoint>[] = [];
   const close = (o: Open, top: number): void => {
     // Clamped so the piece stays convex even where a broken ring's edges cross inside a band.
     const l0 = xAt(o.left, o.from);
@@ -166,7 +179,7 @@ export function areaConvexPieces(outline: readonly PlanPoint[], holes: ReadonlyA
     if (r0 - l0 > SAME_LINE_MM) piece.push({ x: r0, y: o.from });
     piece.push({ x: r1, y: top });
     if (r1 - l1 > SAME_LINE_MM) piece.push({ x: l1, y: top });
-    if (piece.length >= 3) pieces.push(piece);
+    if (isRing3(piece)) pieces.push(piece);
   };
 
   const active: Edge[] = [];

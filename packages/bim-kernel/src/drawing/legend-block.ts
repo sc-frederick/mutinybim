@@ -8,6 +8,7 @@ import { activeClassRegistry } from "../registry/index";
 import { systemLineCode, systemStyle, type SystemStyle } from "../routing/system-graphics";
 import type { MepSystem, RunSegment } from "../routing/types";
 import { activeServiceRegistry, serviceById } from "../services/registry";
+import { polylineEdges } from "../sequences";
 import { DEFAULT_SETTINGS, asRevision, type BimElement, type ElementId, type ModelState, type PartInstance, type Vec2 } from "../types";
 import { arcPolyline, resolvePartPlan } from "./part-outline";
 import { classifyRiseDrop, drawRiseDropSymbol, isSingleLineRun, type RiseDropKind } from "./runs";
@@ -715,11 +716,8 @@ function renderPartSymbolInCell(
       case "poly": {
         const pts = lp.pts.map(mapPt);
         const pen = legendPen(lp.pen);
-        for (let i = 0; i + 1 < pts.length; i++) {
-          prims.push({ kind: "line", a: pts[i]!, b: pts[i + 1]!, pen, ...owner });
-        }
-        if (lp.closed && pts.length > 2) {
-          prims.push({ kind: "line", a: pts[pts.length - 1]!, b: pts[0]!, pen, ...owner });
+        for (const [a, b] of polylineEdges(pts, lp.closed && pts.length > 2)) {
+          prims.push({ kind: "line", a, b, pen, ...owner });
         }
         break;
       }
@@ -919,6 +917,22 @@ export function renderLegendBlockPrimitives(
     });
   };
 
+  /** An entry's label, centred on `midY`. Two lines print slightly smaller than one. */
+  const pushLabel = (lines: readonly string[], x: number, midY: number) => {
+    const step = baseSize * 1.35;
+    lines.forEach((text, li) => {
+      prims.push({
+        kind: "text",
+        at: { x, y: midY + (li - (lines.length - 1) / 2) * step },
+        text,
+        size: lines.length === 1 ? baseSize : baseSize * 0.94,
+        anchor: "start",
+        vAlign: "middle",
+        ...owner,
+      });
+    });
+  };
+
   const drawRowSep = (x0: number, y: number, w: number) => {
     if (!sepPen) return;
     prims.push({ kind: "line", a: { x: x0, y }, b: { x: x0 + w, y }, pen: sepPen, ...owner });
@@ -1043,31 +1057,7 @@ export function renderLegendBlockPrimitives(
       }
 
       const displayText = showDescriptions ? sys.name : (sys.lineCode ?? sys.name);
-      const descLines = wrapLegendText(displayText, labelW, baseSize);
-      if (descLines.length === 1) {
-        prims.push({
-          kind: "text",
-          at: { x: labelX, y: midY },
-          text: descLines[0]!,
-          size: baseSize,
-          anchor: "start",
-          vAlign: "middle",
-          ...owner,
-        });
-      } else {
-        const step = baseSize * 1.35;
-        descLines.forEach((ln, li) => {
-          prims.push({
-            kind: "text",
-            at: { x: labelX, y: midY + (li - (descLines.length - 1) / 2) * step },
-            text: ln,
-            size: baseSize * 0.94,
-            anchor: "start",
-            vAlign: "middle",
-            ...owner,
-          });
-        });
-      }
+      pushLabel(wrapLegendText(displayText, labelW, baseSize), labelX, midY);
 
       y += sysRowH;
       drawRowSep(colX, y, colW);
@@ -1090,31 +1080,7 @@ export function renderLegendBlockPrimitives(
       const midY = y + rowH / 2;
       renderRiseDropSample(entry, sampleX0, sampleX1, midY, prims, owner);
 
-      const descLines = wrapLegendText(entry.label, labelW, baseSize);
-      if (descLines.length === 1) {
-        prims.push({
-          kind: "text",
-          at: { x: labelX, y: midY },
-          text: descLines[0]!,
-          size: baseSize,
-          anchor: "start",
-          vAlign: "middle",
-          ...owner,
-        });
-      } else {
-        const step = baseSize * 1.35;
-        descLines.forEach((ln, li) => {
-          prims.push({
-            kind: "text",
-            at: { x: labelX, y: midY + (li - (descLines.length - 1) / 2) * step },
-            text: ln,
-            size: baseSize * 0.94,
-            anchor: "start",
-            vAlign: "middle",
-            ...owner,
-          });
-        });
-      }
+      pushLabel(wrapLegendText(entry.label, labelW, baseSize), labelX, midY);
       if (showQuantities && entry.count > 0) {
         prims.push({
           kind: "text",
@@ -1176,31 +1142,7 @@ export function renderLegendBlockPrimitives(
       renderPartSymbolInCell(fullModel, entry, { x: symCx, y: midY }, cellW, cellH, prims, owner);
 
       const label = formatPartLabel(entry, showDescriptions);
-      const descLines = wrapLegendText(label, descW, baseSize);
-      if (descLines.length === 1) {
-        prims.push({
-          kind: "text",
-          at: { x: descX, y: midY },
-          text: descLines[0]!,
-          size: baseSize,
-          anchor: "start",
-          vAlign: "middle",
-          ...owner,
-        });
-      } else {
-        const step = baseSize * 1.35;
-        descLines.forEach((ln, li) => {
-          prims.push({
-            kind: "text",
-            at: { x: descX, y: midY + (li - (descLines.length - 1) / 2) * step },
-            text: ln,
-            size: baseSize * 0.94,
-            anchor: "start",
-            vAlign: "middle",
-            ...owner,
-          });
-        });
-      }
+      pushLabel(wrapLegendText(label, descW, baseSize), descX, midY);
 
       if (showQuantities) {
         prims.push({
