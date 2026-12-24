@@ -13,8 +13,7 @@ import { memberCategoryOf } from "../annotation/members";
 import { linkedAnchorModelsOf, withLinkedReferenceModels } from "../reference-geometry/linked-anchors";
 import { siteImageryCorners, siteOf } from "../site";
 import { OVERHANG_TOLERANCE_MM, frameOverhang, sheetDrawingArea, type ViewportOverhang } from "../layout/sheet-layout";
-import { estimatedTextBox } from "./printed-text";
-import { drawNorthArrow, viewRotationDeg, viewportNorthArrow } from "./north";
+import { viewRotationDeg } from "./north";
 import { drawTitleBlock } from "./title-block";
 import { columnSectionHolePlan, columnSectionPlan } from "../elements/member-section";
 import { TITLE_BLOCK_MIN_CAP_MM, fitTitleBlockText, type TitleBlockFitRecord } from "./title-block-fit";
@@ -25,13 +24,9 @@ import {
   DEFAULT_RCP_CUT_HEIGHT_MM,
   DEFAULT_DETAIL_SCALE,
   DEFAULT_PLAN_SCALE,
-  dualScaleLabel,
   profileStationStyle,
   resolveViewElement,
   sheetPaperSize,
-  scaleLabel,
-  viewportHasTitle,
-  viewportTitleShows,
   type CutPattern,
   type DetailLevel,
   type DrawingItem,
@@ -123,7 +118,7 @@ import type { LinkedSurfaceSource } from "../surfaces/surfaces-at";
 import { linkedContextSolids } from "./linked-3d";
 import { drawViewGraphics } from "../layout/view-graphics-point";
 import { GRID_HEAD_STUB_MM, gridHeadKey, layoutGridHeads, type GridHeadLayout, type GridHeadInput } from "../annotation/grid-heads";
-import { drawCallout, drawElevationMark, drawSectionMark, drawViewTitleBubble, gridBubbleEndpoints, planReferenceClip, planReferenceViews, referencingSheet, viewportTitleLayout } from "../annotation/callouts";
+import { drawCallout, drawElevationMark, drawSectionMark, gridBubbleEndpoints, planReferenceClip, planReferenceViews, referencingSheet, viewTitleInk } from "../annotation/callouts";
 import { clipPolygonToPieces, clipSegmentToPolygon, pointInPolygon } from "./polygon-clip";
 import { proofViewports, type ProofViewports, type ProofViewport } from "./proof-viewports";
 import { inkGreyTextOnFills } from "./text-ground";
@@ -3806,53 +3801,7 @@ export function sheetViewports(model: ModelState, sheet: Sheet): Array<{ viewpor
 export function viewportPrintBoxes(model: ModelState, viewport: Viewport, view: ViewElement, number: number, frame: ViewFrame, prims: Primitive[] = []): readonly [ViewportPrintBox, ...ViewportPrintBox[]] {
   const boxes: [ViewportPrintBox, ...ViewportPrintBox[]] = [{ ...grown({ min: frame.center, max: frame.center }, frame.size.x / 2, frame.size.y / 2), part: "frame" }];
   if (view.viewType === "schedule") return boxes;
-  const start = prims.length;
-  const shown = viewportTitleShows(viewport.title);
-  const scaleText =
-    view.viewType === "three_d"
-      ? view.props?.camera3d
-        ? "3D VIEW, NOT TO SCALE"
-        : "NOT TO SCALE (ISOMETRIC)"
-      : view.viewType === "chart"
-      ? ""
-      : view.viewType === "profile" && view.props?.profile
-        ? `SCALE: ${dualScaleLabel(view.props.profile.horizontalScale, view.props.profile.verticalScale, unitSystemOf(model))}`
-        : view.viewType === "detail" && (viewport.scale === 1 || view.props?.diagram)
-          ? "SCALE: NONE"
-          : `SCALE: ${scaleLabel(viewport.scale, unitSystemOf(model))}`;
-  const backRef = referencingSheet(model, view);
-  const bubble = !!backRef && shown.number;
-  const tl = viewportTitleLayout(frame, viewport, view.name, !!backRef);
-  if (viewportHasTitle(viewport.title)) {
-    if (bubble && backRef) {
-      // NCS / Revit back-referenced view title: split circle (detail# / referencing sheet) + rule + title/scale.
-      drawViewTitleBubble(tl.bubbleCenter, String(number), backRef.sheetNumber, prims);
-    }
-    if (shown.rule) prims.push({ kind: "line", a: { x: tl.ruleStartX, y: tl.ruleY }, b: { x: tl.ruleEndX, y: tl.ruleY }, pen: "wide" });
-    if (bubble) {
-      if (shown.name) prims.push({ kind: "text", at: { x: tl.textX, y: tl.ruleY - 1.5 }, text: view.name.toUpperCase(), size: 3.5, anchor: "start", bold: true });
-      if (shown.scale && scaleText) prims.push({ kind: "text", at: { x: tl.textX, y: tl.ruleY + 4.0 }, text: scaleText, size: 2.2, anchor: "start" });
-    } else {
-      const heading = [shown.number ? String(number) : "", shown.name ? view.name.toUpperCase() : ""].filter((part) => part.length > 0).join("  ");
-      if (heading) prims.push({ kind: "text", at: { x: tl.textX, y: tl.titleY }, text: heading, size: 3.5, anchor: "start", bold: true });
-      if (shown.scale && scaleText) prims.push({ kind: "text", at: { x: tl.textX, y: tl.titleY + 5.5 }, text: scaleText, size: 2.2, anchor: "start" });
-    }
-  }
-  const titleEnd = prims.length;
-  const arrow = viewportNorthArrow(model, viewport, view);
-  if (arrow) drawNorthArrow(prims, tl.northArrowCenter, arrow.deg);
-  for (const [from, to, part] of [[start, titleEnd, "title"], [titleEnd, prims.length, "north arrow"]] as const) {
-    const points: Vec2[] = [];
-    for (let i = from; i < to; i++) {
-      const p = prims[i];
-      if (!p) continue;
-      if (p.kind === "line") points.push(p.a, p.b);
-      else if (p.kind === "text") points.push(...estimatedTextBox(p));
-      else if (p.kind === "fill" || p.kind === "stroke") points.push(...p.points);
-      else if (p.kind === "circle") points.push({ x: p.at.x - p.r, y: p.at.y - p.r }, { x: p.at.x + p.r, y: p.at.y + p.r });
-    }
-    if (points.length) boxes.push({ ...boundsOfPoints(points), part });
-  }
+  boxes.push(...viewTitleInk(model, viewport, view, number, frame, prims));
   return boxes;
 }
 

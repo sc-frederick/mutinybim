@@ -77,7 +77,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`documents.tagStyle`](#documentstagstyle): Creates a project tag style either from a starter `preset` (e.g. `{ preset: "mechanical.terminal_pill_mark_cfm" }` or `{ preset: "general.space_occupancy", defaultFor: ["space"] }` from `documents.tagStylePresets(ctx)`, with optional overrides) or custom `name` + `lines` (or side-by-side `columns: ["{mark}", "{cfm}"]` with a full-height vertical divider), `box` (`"box" | "none" | "rounded" | "pill" | "circle" | "hexagon" | "diamond"`), orientation, `appliesTo`, `defaultFor`, and `arrow`; returns its id.
 - [`documents.setTagStyle`](#documentssettagstyle): Changes a tag style's look: lines, box, orientation, applies-to, mask, textStyleId or its arrow (`arrow: "none"` removes it).
 - [`documents.deleteTagStyle`](#documentsdeletetagstyle): Deletes an unused project tag style by id.
-- [`documents.textStyle`](#documentstextstyle): Creates a model-wide Text Type (font family, paper cap height, bold/italic/uppercase, opaque or transparent background mask, default drawing roles) so part marks, circuit labels, tags, dimensions and room labels stay unified and readable over crossing lines.
+- [`documents.textStyle`](#documentstextstyle): Creates a model-wide Text Type (font family, paper cap height, bold/italic/uppercase, opaque or transparent background mask, default drawing roles) so part marks, circuit labels, tags, dimensions, room labels and view titles on sheets stay unified and readable over crossing lines.
 - [`documents.setTextStyle`](#documentssettextstyle): Updates an existing model-wide Text Type (size, font family, bold/italic/uppercase, opaque background mask, color, or default drawing roles).
 - [`documents.deleteTextStyle`](#documentsdeletetextstyle): Deletes a model-wide Text Type by id.
 - [`documents.flipWireArc`](#documentsflipwirearc): Flips (or explicitly sets) which side an automatic circuit or switch-leg arc bows toward on a plan view.
@@ -2650,7 +2650,7 @@ export default defineScript({
 
 ## documents.textStyle
 
-Creates a model-wide Text Type (font family, paper cap height, bold/italic/uppercase, opaque or transparent background mask, default drawing roles) so part marks, circuit labels, tags, dimensions and room labels stay unified and readable over crossing lines.
+Creates a model-wide Text Type (font family, paper cap height, bold/italic/uppercase, opaque or transparent background mask, default drawing roles) so part marks, circuit labels, tags, dimensions, room labels and view titles on sheets stay unified and readable over crossing lines.
 
 ```ts
 textStyle(ctx: ScriptContext, spec: { name: string; textSizeMm?: number; fontFamily?: string; bold?: boolean; italic?: boolean; uppercase?: boolean; background?: "opaque" | "transparent"; color?: string; defaultFor?: readonly TextStyleRole[]; id?: string }): string

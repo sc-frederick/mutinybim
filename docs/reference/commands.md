@@ -773,7 +773,7 @@ Every single edit a script may send with `ctx.edit`, read from the kernel's own 
 - uppercase?: boolean
 - background?: "transparent"|"opaque"
 - color?: string
-- defaultFor?: "part_mark"|"link_label"|"tag"|"dimension"|"note"|"space_label"[]
+- defaultFor?: "part_mark"|"link_label"|"tag"|"dimension"|"note"|"space_label"|"view_title"[]
 
 ## create_view
 
@@ -2303,7 +2303,7 @@ Every single edit a script may send with `ctx.edit`, read from the kernel's own 
 - uppercase?: boolean
 - background?: "transparent"|"opaque"
 - color?: string | ""
-- defaultFor?: "part_mark"|"link_label"|"tag"|"dimension"|"note"|"space_label"[]
+- defaultFor?: "part_mark"|"link_label"|"tag"|"dimension"|"note"|"space_label"|"view_title"[]
 
 ## update_view_template
 

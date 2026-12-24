@@ -3457,7 +3457,7 @@ export default defineScript({
   },
   {
     name: "documents.textStyle",
-    summary: "Creates a model-wide Text Type (font family, paper cap height, bold/italic/uppercase, opaque or transparent background mask, default drawing roles) so part marks, circuit labels, tags, dimensions and room labels stay unified and readable over crossing lines.",
+    summary: "Creates a model-wide Text Type (font family, paper cap height, bold/italic/uppercase, opaque or transparent background mask, default drawing roles) so part marks, circuit labels, tags, dimensions, room labels and view titles on sheets stay unified and readable over crossing lines.",
     signature: "textStyle(ctx: ScriptContext, spec: { name: string; textSizeMm?: number; fontFamily?: string; bold?: boolean; italic?: boolean; uppercase?: boolean; background?: \"opaque\" | \"transparent\"; color?: string; defaultFor?: readonly TextStyleRole[]; id?: string }): string",
     example: layout(`    const ts = documents.textStyle(ctx, { name: "3/32\\" Crisp Opaque", textSizeMm: 2.4, background: "opaque", defaultFor: ["part_mark", "link_label", "tag"] });\n    documents.setTextStyle(ctx, ts, { bold: true });`, "{}"),
     topics: ["text type", "text style", "font", "opaque background", "text mask", "wipeout", "typography"],
