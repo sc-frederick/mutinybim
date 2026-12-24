@@ -348,11 +348,6 @@ function discoverRoutedHydronicEdges(
       }
     }
 
-    if (compPartNodes.length === 0) {
-      if (orphanRunElementId === null) orphanRunElementId = startId;
-      continue;
-    }
-
     // Score candidate roots and identify ALL parallel source/plant roots in this component
     const annotated = compPartNodes.map((entry) => {
       const part = elements[entry.partId];
@@ -375,6 +370,11 @@ function discoverRoutedHydronicEdges(
       return { entry, conn, tier, score };
     });
     annotated.sort((a, b) => b.score - a.score || cmp(a.entry.node, b.entry.node));
+    const best = annotated[0];
+    if (!best) {
+      if (orphanRunElementId === null) orphanRunElementId = startId;
+      continue;
+    }
 
     const isReturn = isHydronicReturnKind(system.systemKind);
     let sources: Array<{ readonly node: RunGraphNode; readonly partId: ElementId; readonly connId: string }>;
@@ -389,7 +389,7 @@ function discoverRoutedHydronicEdges(
         sources = plantNotOut.map((a) => a.entry).sort((a, b) => cmp(a.node, b.node));
         reverseForReturn = true;
       } else {
-        sources = [annotated[0]!.entry];
+        sources = [best.entry];
       }
     } else {
       const explicitOuts = annotated.filter((a) => a.conn?.flowDirection === "out");
@@ -400,7 +400,7 @@ function discoverRoutedHydronicEdges(
         if (plantNodes.length > 0 && plantNodes.length < annotated.length) {
           sources = plantNodes.map((a) => a.entry).sort((a, b) => cmp(a.node, b.node));
         } else {
-          sources = [annotated[0]!.entry];
+          sources = [best.entry];
         }
       }
     }
@@ -412,8 +412,7 @@ function discoverRoutedHydronicEdges(
       // BFS tree from each source root within this component
       const parent = new Map<RunGraphNode, RunGraphNode | null>([[bfsRoot.node, null]]);
       const queue: RunGraphNode[] = [bfsRoot.node];
-      for (let i = 0; i < queue.length; i++) {
-        const cur = queue[i]!;
+      for (const cur of queue) {
         if (cur !== bfsRoot.node && cur.includes("#")) continue;
         for (const nxt of runNeighbours(elements, cur).sort(cmp)) {
           if (parent.has(nxt)) continue;
@@ -788,7 +787,7 @@ export function layoutHydronicSchematic(input: DiagramGraphLayoutInput): Diagram
   }
 
   // Group into main tiers (plant, distribution, terminal) + top control band
-  const byTier: Record<HydronicTier, DiagramNode[]> = {
+  const byTier: Record<HydronicTier, (DiagramNode & { readonly size: ReturnType<typeof measureNode> })[]> = {
     plant: [],
     distribution: [],
     terminal: [],
@@ -797,32 +796,29 @@ export function layoutHydronicSchematic(input: DiagramGraphLayoutInput): Diagram
   for (const r of roots) {
     const k = r.kind === "plant" || r.kind === "distribution" || r.kind === "controls" ? r.kind : "terminal";
     if (k === "controls" && !showControls) continue;
-    byTier[k].push(r);
+    byTier[k].push({ ...r, size: measureNode(elements, r, showInternalSections) });
   }
-
-  const measured = new Map<string, ReturnType<typeof measureNode>>();
-  for (const r of roots) measured.set(r.id, measureNode(elements, r, showInternalSections));
 
   const mainTiers: readonly HydronicTier[] = (["plant", "distribution", "terminal"] as const).filter((t) => byTier[t].length > 0);
   const colCenterX = new Map<HydronicTier, number>();
   let cursorX = 0;
   for (const tier of mainTiers) {
-    const colW = Math.max(...byTier[tier].map((n) => measured.get(n.id)?.widthMm ?? 30), 28);
+    const colW = Math.max(...byTier[tier].map((n) => n.size.widthMm), 28);
     colCenterX.set(tier, r2(cursorX + colW / 2));
     cursorX += colW + COL_GAP_X;
   }
 
-  const composedById = new Map<string, ComposedPartSchematic>();
+  const composedById = new Map<string, ComposedPartSchematic & { readonly center: Vec2 }>();
   const centerById = new Map<string, Vec2>();
   let highestTopY = 0;
   let lowestBotY = 0;
 
   const placeColumn = (tier: HydronicTier, cx: number) => {
     const list = byTier[tier];
-    const totalH = list.reduce((s, n) => s + (measured.get(n.id)?.heightMm ?? 14), 0) + ROW_GAP_Y * Math.max(0, list.length - 1);
+    const totalH = list.reduce((s, n) => s + n.size.heightMm, 0) + ROW_GAP_Y * Math.max(0, list.length - 1);
     let topCursor = totalH / 2;
     list.forEach((node) => {
-      const m = measured.get(node.id)!;
+      const m = node.size;
       const cy = r2(topCursor - m.heightMm / 2);
       topCursor -= m.heightMm + ROW_GAP_Y;
       const center = pt(cx, cy);
@@ -841,7 +837,7 @@ export function layoutHydronicSchematic(input: DiagramGraphLayoutInput): Diagram
     const ctrlY = r2(highestTopY + 34);
     let ctrlX = 0;
     for (const node of byTier.controls) {
-      const m = measured.get(node.id)!;
+      const m = node.size;
       const center = pt(ctrlX + m.widthMm / 2, ctrlY);
       centerById.set(node.id, center);
       ctrlX += m.widthMm + 28;
@@ -854,7 +850,7 @@ export function layoutHydronicSchematic(input: DiagramGraphLayoutInput): Diagram
     for (const node of byTier[tier]) {
       const center = centerById.get(node.id);
       if (!center) continue;
-      const m = measured.get(node.id)!;
+      const m = node.size;
       const startIdx = items.length;
       const composed = m.def
         ? composePartSchematic(m.def, {
@@ -865,7 +861,7 @@ export function layoutHydronicSchematic(input: DiagramGraphLayoutInput): Diagram
             showInternalSections,
           })
         : fallbackBox(center, m.widthMm, m.heightMm, node);
-      composedById.set(node.id, composed);
+      composedById.set(node.id, { ...composed, center });
 
       // Summary metrics line cleanly below the cabinet enclosure. It is pushed before the cabinet so
       // the evaluator's warning triangle (drawn under a node's first equipment text) lands below it.
@@ -904,8 +900,8 @@ export function layoutHydronicSchematic(input: DiagramGraphLayoutInput): Diagram
     const kind = edge.kind ?? "flow";
     if ((kind === "control" || kind === "signal") && !showControls) continue;
 
-    const fromCenter = centerById.get(edge.fromNodeId)!;
-    const toCenter = centerById.get(edge.toNodeId)!;
+    const fromCenter = fromComp.center;
+    const toCenter = toComp.center;
     const leftToRight = toCenter.x >= fromCenter.x;
 
     const startPt = portTip(fromComp, edge.fromPortId, kind === "control" || kind === "signal" ? "top" : leftToRight ? "right" : "left");

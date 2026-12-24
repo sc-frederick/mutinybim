@@ -1,5 +1,6 @@
 import { nominalInOf, PIPE_DESIGN_DEFAULTS, pipeSegmentOf, pipeSpec, runLabel, specOfSize, type ElementId, type MepSystem, type ModelState, type RunSegment } from "@permitzip/bim-kernel";
 import { evaluateCalcSheet, type CalcSheetBuildRequest, type CalcSheetCitation, type CalcSheetContext, type CalcSheetEvaluation, type CalcSheetSpec, type CalcSheetTemplateRow, type CalcTable, type CalcTableSource, type GoverningCell } from "@permitzip/bim-kernel/calc-sheets";
+import { last, type NonEmpty } from "@permitzip/bim-kernel/sequences";
 import { highPressureCfh, lowPressureCfh, nominalLabel, usesHighPressure } from "@permitzip/bim-calc";
 import { GAS_FUEL_LABEL } from "../routing/pipe/gas-fuel";
 import { gasNetwork, IN_WC_PER_PSI, pressureLabel, segmentBranchLengthFt, type GasNetwork, type GasZone } from "../routing/pipe/gas-zones";
@@ -24,7 +25,7 @@ export const GAS_SIZING_TABLE_SLOT = "gas_sizing_table";
 const MM_PER_IN = 25.4;
 
 /** Standard IFGC developed length rows (ft) used for the built-in equation fallback table. */
-export const IFGC_FALLBACK_LENGTHS_FT: readonly number[] = [
+export const IFGC_FALLBACK_LENGTHS_FT: NonEmpty<number> = [
   10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 125, 150, 175, 200, 250, 300, 350, 400, 450, 500, 550, 600, 700, 800, 900, 1000,
 ];
 
@@ -208,8 +209,7 @@ export function gasSizingSpec(model: Pick<ModelState, "elements">, request: Calc
 
   // Build explicit Per-Zone Sizing Breakdown subtable (e.g. Zone 1: 2 PSI upstream of GR-1 vs. Zone 2: 7" W.C. downstream of GR-1)
   const zoneRows: string[][] = [];
-  for (let zi = 0; zi < network.zones.length; zi++) {
-    const z = network.zones[zi]!;
+  for (const [zi, z] of network.zones.entries()) {
     const zDemandCfh = Math.round(((z.totalMbh * 1000) / network.heatingValueBtuPerCf) * 10) / 10;
     const zLenFt = Math.max(1, Math.round(z.longestFt * 10) / 10);
     // Find governing drawn header segment in this zone (largest pipe diameter in zone, tie-broken by carried MBH)
@@ -233,7 +233,7 @@ export function gasSizingSpec(model: Pick<ModelState, "elements">, request: Calc
     const zInletPsi = z.inletInWc / IN_WC_PER_PSI;
     const zDropPsi = z.allowableDropInWc / IN_WC_PER_PSI;
     const zHighP = usesHighPressure({ value: zInletPsi, unit: "psi", lessThan: false });
-    const zTableLen = IFGC_FALLBACK_LENGTHS_FT.find((l) => l >= zLenFt) ?? IFGC_FALLBACK_LENGTHS_FT[IFGC_FALLBACK_LENGTHS_FT.length - 1]!;
+    const zTableLen = IFGC_FALLBACK_LENGTHS_FT.find((l) => l >= zLenFt) ?? last(IFGC_FALLBACK_LENGTHS_FT);
     const capCfh = drawnEntry
       ? Math.max(
           0,

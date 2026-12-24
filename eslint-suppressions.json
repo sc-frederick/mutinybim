@@ -1430,41 +1430,6 @@
       "count": 1
     }
   },
-  "packages/bim-pack-mechanical/src/connections/adapter.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-mechanical/src/diagrams/air-schematic.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-pack-mechanical/src/diagrams/edge-labels.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-pack-mechanical/src/diagrams/hvac-plan-overlay.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 13
-    }
-  },
-  "packages/bim-pack-mechanical/src/diagrams/hvac-system-schematic.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 12
-    }
-  },
-  "packages/bim-pack-mechanical/src/diagrams/hydronic-schematic.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 8
-    }
-  },
-  "packages/bim-pack-mechanical/src/lint/tap-rim.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
   "packages/bim-pack-openings/src/door-facts.ts": {
     "permitzip-mutinybim-lint-rules/no-silent-catch": {
       "count": 1
@@ -1528,96 +1493,6 @@
   "packages/bim-pack-openings/src/units.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 2
-    }
-  },
-  "packages/bim-pack-plumbing/src/calc-sheets/gas-sizing.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-pack-plumbing/src/calc-sheets/outfall-audit.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-plumbing/src/calc-sheets/water-pressure-loss.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
-  "packages/bim-pack-plumbing/src/calc/plumbing/friction-chart.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-plumbing/src/calc/plumbing/service-demand.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-plumbing/src/checks/venting.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
-    }
-  },
-  "packages/bim-pack-plumbing/src/diagrams/crossing-breaks.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 18
-    }
-  },
-  "packages/bim-pack-plumbing/src/diagrams/dwv-riser-layout.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 18
-    }
-  },
-  "packages/bim-pack-plumbing/src/diagrams/gas-riser-layout.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 7
-    }
-  },
-  "packages/bim-pack-plumbing/src/diagrams/isometric-layout.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 10
-    }
-  },
-  "packages/bim-pack-plumbing/src/diagrams/plumbing-graph.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-pack-plumbing/src/diagrams/water-riser-layout.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 38
-    }
-  },
-  "packages/bim-pack-plumbing/src/drainage/outfall.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-pack-plumbing/src/library/commercial-heaters.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-plumbing/src/library/fixture-products.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-plumbing/src/library/service-regulator.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
-  "packages/bim-pack-plumbing/src/load-points/engine.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-plumbing/src/routing/pipe/hydraulics.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
     }
   },
   "packages/bim-pack-structural/src/anchorage-views.ts": {

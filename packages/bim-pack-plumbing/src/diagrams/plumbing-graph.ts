@@ -1,5 +1,6 @@
 import { systemRules, elementsOfKind, drainSystemKinds } from "@permitzip/bim-kernel";
 import type { DiagramBuildContext, MepSystem, BimElement, ElementId, DiagramHints, DiagramGraph, DiagramNode, DiagramPipe } from "@permitzip/bim-kernel";
+import { consecutivePairs } from "@permitzip/bim-kernel/sequences";
 import { copyPlumbingNodeMeta, plumbingTrees } from "./plumbing-topology";
 
 /**
@@ -57,13 +58,11 @@ function rerootAt(root: DiagramNode, targetElementId: string): DiagramNode | nul
   if (!find(root) || path.length < 2) return null;
   // Walk upward from the fixture leaf back to the original root (VTR / roof terminal).
   let prevChild: DiagramNode | null = null;
-  for (let i = 0; i < path.length - 1; i++) {
-    const parent = path[i]!;
-    const nextInPath = path[i + 1]!;
+  for (const [parent, nextInPath] of consecutivePairs(path)) {
     const siblings = parent.children.filter((c) => c !== nextInPath);
     const rebuilt: DiagramNode = copyPlumbingNodeMeta(parent, {
       ...parent,
-      role: i === 0 ? "terminal" : parent.role === "source" ? "branch" : parent.role,
+      role: !prevChild ? "terminal" : parent.role === "source" ? "branch" : parent.role,
       feed: nextInPath.feed,
       children: prevChild ? [...siblings, prevChild] : siblings,
     });

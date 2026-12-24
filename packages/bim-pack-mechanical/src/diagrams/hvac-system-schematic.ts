@@ -358,11 +358,6 @@ function discoverRoutedSystemEdges(
       }
     }
 
-    if (compPartNodes.length === 0) {
-      if (orphanRunElementId === null) orphanRunElementId = startId;
-      continue;
-    }
-
     const isReturn = isHydronicReturnKind(system.systemKind) || isReturnAirStream(system.systemKind);
     // Score candidate roots and identify ALL parallel source/plant roots in this component
     const annotated = compPartNodes.map((entry) => {
@@ -378,6 +373,11 @@ function discoverRoutedSystemEdges(
       return { entry, conn, band, score };
     });
     annotated.sort((a, b) => b.score - a.score || cmp(a.entry.node, b.entry.node));
+    const best = annotated[0];
+    if (!best) {
+      if (orphanRunElementId === null) orphanRunElementId = startId;
+      continue;
+    }
 
     let sources: Array<{ readonly node: RunGraphNode; readonly partId: ElementId; readonly connId: string }>;
     if (isReturn) {
@@ -394,7 +394,7 @@ function discoverRoutedSystemEdges(
       if (centralNotOut.length > 0) {
         sources = centralNotOut.map((a) => a.entry).sort((a, b) => cmp(a.node, b.node));
       } else {
-        sources = [annotated[0]!.entry];
+        sources = [best.entry];
       }
     } else {
       const explicitOuts = annotated.filter((a) => a.conn?.flowDirection === "out");
@@ -405,7 +405,7 @@ function discoverRoutedSystemEdges(
         if (centralNodes.length > 0 && centralNodes.length < annotated.length) {
           sources = centralNodes.map((a) => a.entry).sort((a, b) => cmp(a.node, b.node));
         } else {
-          sources = [annotated[0]!.entry];
+          sources = [best.entry];
         }
       }
     }
@@ -426,8 +426,7 @@ function discoverRoutedSystemEdges(
 
       const parent = new Map<RunGraphNode, RunGraphNode | null>([[bfsRoot.node, null]]);
       const queue: RunGraphNode[] = [bfsRoot.node];
-      for (let i = 0; i < queue.length; i++) {
-        const cur = queue[i]!;
+      for (const cur of queue) {
         if (cur !== bfsRoot.node && cur.includes("#")) continue;
         for (const nxt of runNeighbours(elements, cur).sort(cmp)) {
           if (parent.has(nxt)) continue;
@@ -464,13 +463,7 @@ function discoverRoutedSystemEdges(
 
         // The segment closest to the leaf/terminal carries the branch's actual flow, while `peakFlow`
         // is the trunk flow at the central air handler or plant equipment.
-        let branchFlow = 0;
-        for (let s = segments.length - 1; s >= 0; s--) {
-          if (segments[s]!.flow > 0) {
-            branchFlow = segments[s]!.flow;
-            break;
-          }
-        }
+        let branchFlow = segments.findLast((s) => s.flow > 0)?.flow ?? 0;
         if (branchFlow <= 0) {
           const targetPart = elements[target.partId];
           if (targetPart?.kind === "part") {
@@ -734,14 +727,9 @@ export function hvacSystemSchematicGraph(elements: Elements, hints: DiagramHints
         toList.push(fromId);
       }
       const focused = new Set<ElementId>(seeds);
-      const queue: ElementId[] = [...seeds];
-      for (let qi = 0; qi < queue.length; qi += 1) {
-        const cur = queue[qi]!;
-        for (const nxt of adj.get(cur) ?? []) {
-          if (focused.has(nxt)) continue;
-          focused.add(nxt);
-          queue.push(nxt);
-        }
+      // The walk reaches parts added along the way.
+      for (const cur of focused) {
+        for (const nxt of adj.get(cur) ?? []) focused.add(nxt);
       }
       includedPartIds = focused;
     }
@@ -945,6 +933,9 @@ interface MeasuredHvacNode {
   readonly belowMm?: number;
 }
 
+/** A node with the room its cutaway takes. */
+type MeasuredNode = DiagramNode & { readonly size: MeasuredHvacNode };
+
 /** Room from a unit's cutaway to its air state table: its summary line, below any port tags on the cutaway's bottom. */
 const airStatesGap = (composed: ComposedPartSchematic): number => ([...composed.ports.values()].some((p) => p.side === "bottom") ? 15.5 : 9);
 
@@ -1006,7 +997,7 @@ export function layoutHvacSystemSchematic(input: DiagramGraphLayoutInput): Diagr
     return { items, extent: { min: pt(0, 0), max: pt(0, 0) }, nodes, ranges, entries, pieces };
   }
 
-  const byBand: Record<HvacBandKind, DiagramNode[]> = {
+  const byBand: Record<HvacBandKind, MeasuredNode[]> = {
     air_handler: [],
     air_zone: [],
     air_terminal: [],
@@ -1025,17 +1016,15 @@ export function layoutHvacSystemSchematic(input: DiagramGraphLayoutInput): Diagr
         ? r.kind
         : "air_handler";
     if (k === "controls" && !showControls) continue;
-    byBand[k].push(r);
+    byBand[k].push({ ...r, size: measureHvacNode(elements, r, showInternalSections, input.units ?? "imperial") });
   }
 
-  const measured = new Map<string, MeasuredHvacNode>();
-  for (const r of roots) measured.set(r.id, measureHvacNode(elements, r, showInternalSections, input.units ?? "imperial"));
-
   // Control point tags hang under a node: they widen its column and push what stands below it down.
-  const shownIds = new Set(Object.values(byBand).flatMap((list) => list.map((n) => n.id)));
-  const rails: ReadonlyMap<string, TagRail> = showControls ? tagRailsOf(elements, shownIds, (id) => measured.get(id)?.probe ?? null) : new Map();
-  const nodeWidth = (n: DiagramNode): number => {
-    const [w, rail] = [measured.get(n.id)?.widthMm ?? 30, rails.get(n.id)];
+  const probeById = new Map(Object.values(byBand).flatMap((list) => list.map((n) => [n.id, n.size.probe] as const)));
+  const shownIds = new Set(probeById.keys());
+  const rails: ReadonlyMap<string, TagRail> = showControls ? tagRailsOf(elements, shownIds, (id) => probeById.get(id) ?? null) : new Map();
+  const nodeWidth = (n: MeasuredNode): number => {
+    const [w, rail] = [n.size.widthMm, rails.get(n.id)];
     return rail ? Math.max(w, 2 * rail.leftMm, 2 * rail.rightMm) : w;
   };
   const railBelow = (n: DiagramNode): number => {
@@ -1043,10 +1032,10 @@ export function layoutHvacSystemSchematic(input: DiagramGraphLayoutInput): Diagr
     return rail ? r2(rail.heightMm + railNotesHeight(rail)) : 0;
   };
   /** What hangs under a node: its control point tags, then its air state table. */
-  const roomBelow = (n: DiagramNode): number => railBelow(n) + (measured.get(n.id)?.belowMm ?? 0);
+  const roomBelow = (n: MeasuredNode): number => railBelow(n) + (n.size.belowMm ?? 0);
 
   const centerById = new Map<string, Vec2>();
-  const composedById = new Map<string, ComposedPartSchematic>();
+  const composedById = new Map<string, ComposedPartSchematic & { readonly center: Vec2 }>();
 
   // --- Middle band (Air-Side): air_handler | air_zone | air_terminal
   const airCols: readonly HvacBandKind[] = (["air_handler", "air_zone", "air_terminal"] as const).filter(
@@ -1062,10 +1051,10 @@ export function layoutHvacSystemSchematic(input: DiagramGraphLayoutInput): Diagr
     const cx = r2(airCursorX + colW / 2);
     colBoundsX.set(col, { minX: r2(airCursorX), maxX: r2(airCursorX + colW) });
     airCursorX += colW + COL_GAP_X;
-    const totalH = list.reduce((s, n) => s + (measured.get(n.id)?.heightMm ?? 14) + roomBelow(n), 0) + ROW_GAP_Y * Math.max(0, list.length - 1);
+    const totalH = list.reduce((s, n) => s + n.size.heightMm + roomBelow(n), 0) + ROW_GAP_Y * Math.max(0, list.length - 1);
     let topY = totalH / 2;
     for (const node of list) {
-      const m = measured.get(node.id)!;
+      const m = node.size;
       const cy = r2(topY - m.heightMm / 2);
       topY -= m.heightMm + roomBelow(node) + ROW_GAP_Y;
       centerById.set(node.id, pt(cx, cy));
@@ -1095,7 +1084,7 @@ export function layoutHvacSystemSchematic(input: DiagramGraphLayoutInput): Diagr
     const targets = downstream.get(n.id) ?? [];
     const destination = source && downstream.has(source) && targets.length === 1 ? targets[0] : source;
     const y = destination ? centerById.get(destination)?.y : undefined;
-    return { id: n.id, y, half: (measured.get(n.id)?.heightMm ?? 14) / 2, below: roomBelow(n) };
+    return { id: n.id, y, half: n.size.heightMm / 2, below: roomBelow(n) };
   }).sort((a, b) => (a.y ?? 0) - (b.y ?? 0));
   // Control point tags hang under a damper, so the one below it starts under them.
   const separated = aligned.every((n, i) => {
@@ -1120,7 +1109,7 @@ export function layoutHvacSystemSchematic(input: DiagramGraphLayoutInput): Diagr
   if (hydroCols.length > 0) {
     const hydroColHeights = hydroCols.map((col) => {
       const list = byBand[col];
-      return list.reduce((s, n) => s + (measured.get(n.id)?.heightMm ?? 14) + roomBelow(n), 0) + ROW_GAP_Y * Math.max(0, list.length - 1);
+      return list.reduce((s, n) => s + n.size.heightMm + roomBelow(n), 0) + ROW_GAP_Y * Math.max(0, list.length - 1);
     });
     const maxHydroH = Math.max(...hydroColHeights, 16);
     const hydroBandTopY = airCols.length > 0 ? r2(airBotY - BAND_GAP_Y) : r2(maxHydroH / 2);
@@ -1132,7 +1121,7 @@ export function layoutHvacSystemSchematic(input: DiagramGraphLayoutInput): Diagr
       hydroCursorX += colW + COL_GAP_X;
       let topY = hydroBandTopY;
       for (const node of list) {
-        const m = measured.get(node.id)!;
+        const m = node.size;
         const cy = r2(topY - m.heightMm / 2);
         topY -= m.heightMm + roomBelow(node) + ROW_GAP_Y;
         centerById.set(node.id, pt(cx, cy));
@@ -1151,7 +1140,7 @@ export function layoutHvacSystemSchematic(input: DiagramGraphLayoutInput): Diagr
   const railed = byBand.controls.some((n) => rails.has(n.id));
   const bandWidth = byBand.controls.reduce((w, n) => w + nodeWidth(n) + CONTROL_LABEL_REACH, 0);
   const overUnits = railed && bandWidth <= handlerRight && [...rails.keys()].every((id) => handlers.has(id) || byBand.controls.some((n) => n.id === id));
-  const bandFloorY = overUnits ? Math.max(...byBand.air_handler.map((n) => (centerById.get(n.id)?.y ?? 0) + (measured.get(n.id)?.heightMm ?? 0) / 2)) : airTopY;
+  const bandFloorY = overUnits ? Math.max(...byBand.air_handler.map((n) => (centerById.get(n.id)?.y ?? 0) + n.size.heightMm / 2)) : airTopY;
   const laneBaseY = r2(bandFloorY + 12 + 3 * Math.max(0, ...overTop.values()));
   if (byBand.controls.length > 0) {
     // Devices with tags hang them under the box, so the band's boxes share a bottom edge; without tags they share a centre, as before.
@@ -1159,7 +1148,7 @@ export function layoutHvacSystemSchematic(input: DiagramGraphLayoutInput): Diagr
     const ctrlBotY = r2(laneBaseY + laneSpace(rails) + bandRail + 3);
     let ctrlX = 0;
     for (const node of byBand.controls) {
-      const m = measured.get(node.id)!;
+      const m = node.size;
       const w = nodeWidth(node);
       const cx = r2(ctrlX + w / 2);
       const ctrlY = railed ? r2(ctrlBotY + m.heightMm / 2) : r2(airTopY + BAND_GAP_Y);
@@ -1174,7 +1163,7 @@ export function layoutHvacSystemSchematic(input: DiagramGraphLayoutInput): Diagr
     for (const node of byBand[band]) {
       const center = centerById.get(node.id);
       if (!center) continue;
-      const m = measured.get(node.id)!;
+      const m = node.size;
       const startIdx = items.length;
       let composed: ComposedPartSchematic;
       if (m.useTerminalSymbol) {
@@ -1213,7 +1202,7 @@ export function layoutHvacSystemSchematic(input: DiagramGraphLayoutInput): Diagr
         };
       }
 
-      composedById.set(node.id, composed);
+      composedById.set(node.id, { ...composed, center });
 
       // Summary first, so the evaluator's warning (drawn under a node's first equipment text) lands below it.
       if (!m.useTerminalSymbol) {
@@ -1287,8 +1276,8 @@ export function layoutHvacSystemSchematic(input: DiagramGraphLayoutInput): Diagr
     const kind = edge.kind ?? "flow";
     if ((kind === "control" || kind === "signal") && !showControls) continue;
 
-    const fromCenter = centerById.get(edge.fromNodeId)!;
-    const toCenter = centerById.get(edge.toNodeId)!;
+    const fromCenter = fromComp.center;
+    const toCenter = toComp.center;
     const isCtrl = kind === "control" || kind === "signal";
     const verticalJump = Math.abs(toCenter.y - fromCenter.y) > 22 && Math.abs(toCenter.x - fromCenter.x) < 40;
     const leftToRight = toCenter.x >= fromCenter.x;

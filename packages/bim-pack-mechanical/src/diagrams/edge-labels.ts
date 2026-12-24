@@ -40,18 +40,17 @@ export function fitEdgeLabel(text: string, maxWidthMm: number): string[] {
 /** Joins a size (a token with an inch mark) to the words after it up to a number: 6" Sch 40. */
 function sizePhrases(words: readonly string[]): string[] {
   const out: string[] = [];
-  for (let i = 0; i < words.length; i++) {
-    let w = words[i]!;
-    if (/["″]/.test(w)) {
-      if (i + 2 < words.length && /^\d+$/.test(words[i + 2]!)) {
-        w = `${w} ${words[i + 1]} ${words[i + 2]}`;
-        i += 2;
-      } else if (i + 1 < words.length) {
-        w = `${w} ${words[i + 1]}`;
-        i += 1;
-      }
+  let skip = 0;
+  for (const [i, word] of words.entries()) {
+    if (i < skip) continue;
+    const next = words[i + 1];
+    const number = words[i + 2];
+    if (/["″]/.test(word) && next !== undefined) {
+      skip = i + (number !== undefined && /^\d+$/.test(number) ? 3 : 2);
+      out.push(words.slice(i, skip).join(" "));
+    } else {
+      out.push(word);
     }
-    out.push(w);
   }
   return out;
 }

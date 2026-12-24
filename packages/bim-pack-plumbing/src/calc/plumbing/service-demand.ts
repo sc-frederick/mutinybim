@@ -459,7 +459,8 @@ export function runServiceDemand(input: ServiceDemandInput, model: ModelState | 
       sewerEach = sewerBedrooms * gpdPerBedroom;
       cites = citeRates(bedrooms === 0 ? [...bedroomCites, studioCite] : bedroomCites);
       if (!usedBedroomRate) {
-        const prefix = bedroomCites.length === 1 ? `${title(bedroomCites[0]!)}: ` : "";
+        const [onlyCite, anotherCite] = bedroomCites;
+        const prefix = onlyCite && !anotherCite ? `${title(onlyCite)}: ` : "";
         steps.push({ label: "Sewer rates", detail: prefix + bedroomBasis, cite: bedroomCites });
         usedBedroomRate = true;
       }

@@ -400,8 +400,8 @@ function computeAirPressureSummary(elements: Elements, systems: readonly MepSyst
 export function airSchematicGraph(elements: Elements, hints: DiagramHints = {}, context: DiagramBuildContext = { units: "imperial" }): DiagramGraph {
   const hidden = new Set<string>(hints.hidden ?? []);
   const reads = new Set<ElementId>();
-  const roots: DiagramNode[] = [];
-  const bySourceUnit = new Map<ElementId, { readonly idx: number; readonly summaries: string[]; primaryCfm: number }>();
+  const trees: { root: DiagramNode }[] = [];
+  const bySourceUnit = new Map<ElementId, { readonly tree: { root: DiagramNode }; readonly summaries: string[]; primaryCfm: number }>();
   const warnings: DiagramGraph["warnings"][number][] = [];
   const systems = airSystems(elements, hints.systemKinds).filter((s) => !hidden.has(s.id));
   // `roots` names what to draw (a unit, or a duct system): every other tree is left out, including ones added later.
@@ -442,21 +442,23 @@ export function airSchematicGraph(elements: Elements, hints: DiagramHints = {}, 
           existing.summaries.push(`${tag} ${flow}`);
           existing.primaryCfm = Math.max(existing.primaryCfm, rootLoad);
         }
-        const prev = roots[existing.idx]!;
-        roots[existing.idx] = {
+        const prev = existing.tree.root;
+        existing.tree.root = {
           ...prev,
           lines: [{ text: prev.name, bold: true }, { text: existing.summaries.join(" · ") }],
           children: [...prev.children, ...taggedChildren],
         };
       } else {
         const summary = `${tag} ${flow}`;
-        const mergedRoot: DiagramNode = {
-          ...root,
-          lines: [{ text: root.name, bold: true }, { text: summary }],
-          children: taggedChildren,
+        const tree = {
+          root: {
+            ...root,
+            lines: [{ text: root.name, bold: true }, { text: summary }],
+            children: taggedChildren,
+          },
         };
-        if (unitId) bySourceUnit.set(unitId, { idx: roots.length, summaries: [summary], primaryCfm: rootLoad });
-        roots.push(mergedRoot);
+        if (unitId) bySourceUnit.set(unitId, { tree, summaries: [summary], primaryCfm: rootLoad });
+        trees.push(tree);
       }
       if (!w.root.includes("#") && root.elementId) {
         warnings.push({ kind: "not_fed", elementId: root.elementId, short: "NO UNIT", message: `No unit is connected to ${system.name}; its schematic starts at ${root.name}` });
@@ -464,8 +466,8 @@ export function airSchematicGraph(elements: Elements, hints: DiagramHints = {}, 
     }
   }
   // Append Total Required ESP summary to each served HVAC unit box when duct pressure is calculable.
-  for (let i = 0; i < roots.length; i++) {
-    const r = roots[i]!;
+  for (const tree of trees) {
+    const r = tree.root;
     if (!r.elementId) continue;
     const reqEsp = pressureSummary.unitEspInWcByUnitId.get(r.elementId);
     if (reqEsp === undefined || reqEsp <= 0) continue;
@@ -477,13 +479,13 @@ export function airSchematicGraph(elements: Elements, hints: DiagramHints = {}, 
       rated !== null
         ? `ESP ${airPressureText(reqEsp, context.units, rated)} ${status}`
         : `${verify ? "EST" : "REQ"} ESP ${airPressureText(reqEsp, context.units)}`;
-    roots[i] = {
+    tree.root = {
       ...r,
       lines: [...r.lines, { text: espText, bold: true }],
     };
   }
 
-  return { roots, warnings, reads: [...reads].sort() };
+  return { roots: trees.map((tree) => tree.root), warnings, reads: [...reads].sort() };
 }
 
 // ------------------------------------------------------------------ layout
