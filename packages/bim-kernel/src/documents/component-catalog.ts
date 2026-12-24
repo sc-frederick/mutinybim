@@ -173,7 +173,7 @@ function conditionExtent(rating: ReturnType<typeof normalizedRating>, context: R
 }
 
 /** A status that gives no comparable range. */
-const unranged = <S extends string>(status: S) => ({ status, range: null });
+const unranged = (status: string) => ({ status, range: null });
 
 /** Find exact comparable evidence; a nameplate rating remains a separate reference. */
 export function reviewComponentRatings(input: PinnedComponentCatalog, request: unknown) {
@@ -205,8 +205,8 @@ export function reviewComponentRatings(input: PinnedComponentCatalog, request: u
       : query.purpose === "design_comparison" && installationDiffers ? "installation_differs" : "conditions_differ";
     const outcome = !known.length ? unranged("missing") : query.purpose === "design_comparison" && !conditionComplete(metricId, context) ? unranged("conditions_required")
       : !exact.length ? unranged(absentExact) : !candidate ? unranged("other_basis_only") : rangeCount > 1 ? unranged("conflicting")
-      : { status: "comparable" as const, range: candidate.range };
-    return { metric: metricId, ...outcome,
+      : { status: "comparable", range: candidate.range };
+    return { metric: metricId, status: outcome.status, range: outcome.range,
       evidence: exact.map(({ id, basis, source, range, uncertainty, extent }) => ({ id, basis, source, range, uncertainty, extent })),
       coverage: query.purpose === "design_comparison" ? coverage : [], otherConditions: known.length - exact.length };
   });
