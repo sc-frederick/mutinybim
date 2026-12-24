@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { readRunRequest } from "./run-request";
 import {
   DEFAULT_TIMEOUT_MS,
   detectEnergyPlusBinary,
   runEnergyPlusEpJson,
   type EnergyPlusRunnerOptions,
   type ExecFileFn,
-  type ThermalWorkerRunRequest,
 } from "./runner";
 import { httpStatusForRunResult, MAX_BODY_BYTES, verifyBearerAuthorization } from "./server";
 
 /**
- * Zero-dependency AWS Lambda Container Image handler for "EnergyPlus version 26.1.0"
+ * AWS Lambda Container Image handler for "EnergyPlus version 26.1.0"
  * software (permitzip/mutinybim#306).
  *
  * Supports AWS Lambda Function URLs, API Gateway HTTP API v2, and API Gateway
@@ -72,10 +72,6 @@ function jsonResponse(statusCode: number, body: unknown): LambdaHttpResponse {
   };
 }
 
-function isPlainRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
 function extractMethod(event: LambdaHttpEvent): string {
   const m = event.requestContext?.http?.method ?? event.httpMethod ?? "GET";
   return m.toUpperCase();
@@ -89,7 +85,7 @@ function extractPathname(event: LambdaHttpEvent): string {
     if (raw === prefix) raw = "/";
     else if (raw.startsWith(`${prefix}/`)) raw = raw.slice(prefix.length);
   }
-  const clean = raw.split("?")[0]!.replace(/\/+$/, "");
+  const clean = raw.replace(/\?.*$/s, "").replace(/\/+$/, "");
   return clean.length > 0 ? clean : "/";
 }
 
@@ -210,16 +206,17 @@ export function createLambdaHandler(
         });
       }
 
-      if (!isPlainRecord(parsed) || !isPlainRecord(parsed.epJson)) {
+      const read = readRunRequest(parsed);
+      if ("error" in read) {
         return jsonResponse(400, {
           ok: false,
           status: "failed",
           code: "invalid_request",
-          error: "Request JSON must include an `epJson` object.",
+          error: read.error,
         });
       }
 
-      const result = await runEnergyPlusEpJson(parsed as unknown as ThermalWorkerRunRequest, runnerOpts);
+      const result = await runEnergyPlusEpJson(read.request, runnerOpts);
       return jsonResponse(httpStatusForRunResult(result), result);
     }
 

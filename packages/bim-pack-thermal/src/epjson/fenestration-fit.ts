@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { Vec3 } from "@permitzip/bim-kernel";
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
 
 /** A side of a sub-surface moved by more than this (mm) counts as cut to fit. */
 const FIT_TOL_MM = 1;
@@ -20,15 +21,14 @@ interface UZ {
 
 /** Lowest top and highest bottom of a wall face over [lo, hi]: where a vertical line meets its outline. */
 function verticalBand(base: readonly UZ[], lo: number, hi: number): { readonly bottom: number; readonly top: number } | null {
+  const edges = closedEdges(base);
   const stations = [lo, hi, ...base.map((p) => p.u).filter((u) => u > lo && u < hi)];
   let bottom = -Infinity;
   let top = Infinity;
   for (const u of stations) {
     let zMin = Infinity;
     let zMax = -Infinity;
-    for (let i = 0; i < base.length; i++) {
-      const p = base[i]!;
-      const q = base[(i + 1) % base.length]!;
+    for (const [p, q] of edges) {
       const uLo = Math.min(p.u, q.u);
       const uHi = Math.max(p.u, q.u);
       if (u < uLo - FIT_TOL_MM / 10 || u > uHi + FIT_TOL_MM / 10) continue;

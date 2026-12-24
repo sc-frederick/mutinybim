@@ -164,21 +164,26 @@ const REQUIRED_COLUMNS = [
   "Calculated Design Load [W]", "User Design Load [W]", "Calculated Design Air Flow [m3/s]", "User Design Air Flow [m3/s]", "Design Day Name",
 ] as const;
 
-function nativeSizingTable(csv: string, title: typeof COOLING | typeof HEATING, known: ReadonlySet<string>) {
+/** One report table by upper-case zone name. `rows` is null when the table itself could not be read. */
+function nativeSizingTable(
+  csv: string,
+  title: typeof COOLING | typeof HEATING,
+  known: ReadonlySet<string>,
+): { readonly rows: ReadonlyMap<string, NativeSizingRow> | null; readonly problems: string[] } {
   const problems: string[] = [];
   const rows = new Map<string, NativeSizingRow>();
   const lines = csv.split(/\r?\n/);
   const starts = lines.flatMap((line, i) => line.trim() === title ? [i] : []);
-  if (starts.length !== 1) return { rows, problems: [title + ": expected exactly one native report table."] };
-  let at = starts[0]! + 1;
+  const [start, ...others] = starts;
+  if (start === undefined || others.length > 0) return { rows: null, problems: [title + ": expected exactly one native report table."] };
+  let at = start + 1;
   while (lines[at]?.trim() === "") at++;
   const header = csvCells(lines[at] ?? "");
   if (!header || REQUIRED_COLUMNS.some((label) => header.filter((h) => h === label).length !== 1)) {
-    return { rows, problems: [title + ": required columns with units W and m3/s are missing or ambiguous."] };
+    return { rows: null, problems: [title + ": required columns with units W and m3/s are missing or ambiguous."] };
   }
-  const [calculatedLoad, userLoad, calculatedFlow, userFlow, designDay] = REQUIRED_COLUMNS.map((h) => header.indexOf(h));
-  for (let i = at + 1; i < lines.length; i++) {
-    const line = lines[i]!.trim();
+  for (const raw of lines.slice(at + 1)) {
+    const line = raw.trim();
     if (!line.startsWith(",")) break;
     const cols = csvCells(line);
     const key = cols?.[1]?.toUpperCase();
@@ -186,10 +191,11 @@ function nativeSizingTable(csv: string, title: typeof COOLING | typeof HEATING, 
       problems.push(title + ": unknown, unreadable or duplicate zone row " + (key ?? "(unnamed)") + ".");
       continue;
     }
-    const watts = measuredNumber(cols[calculatedLoad!]);
-    const userWatts = measuredNumber(cols[userLoad!]);
-    const flow = measuredNumber(cols[calculatedFlow!]);
-    const userFlowValue = measuredNumber(cols[userFlow!]);
+    const cell = (column: (typeof REQUIRED_COLUMNS)[number]) => cols[header.indexOf(column)];
+    const watts = measuredNumber(cell("Calculated Design Load [W]"));
+    const userWatts = measuredNumber(cell("User Design Load [W]"));
+    const flow = measuredNumber(cell("Calculated Design Air Flow [m3/s]"));
+    const userFlowValue = measuredNumber(cell("User Design Air Flow [m3/s]"));
     if (watts === undefined || userWatts === undefined || flow === undefined || userFlowValue === undefined) {
       problems.push(title + ": missing numeric sizing values for " + key + ".");
       continue;
@@ -197,10 +203,9 @@ function nativeSizingTable(csv: string, title: typeof COOLING | typeof HEATING, 
     rows.set(key, {
       calculatedSensible: reading("thermal_power", watts, "W"), userSensible: reading("thermal_power", userWatts, "W"),
       calculatedAirflow: reading("flow_air", flow, "m3/s"), userAirflow: reading("flow_air", userFlowValue, "m3/s"),
-      designDayName: cols[designDay!] || null,
+      designDayName: cell("Design Day Name") || null,
     });
   }
-  for (const key of known) if (!rows.has(key)) problems.push(title + ": no sizing data for " + key + ".");
   return { rows, problems };
 }
 
@@ -223,10 +228,16 @@ export function nativeDesignDayReceipt(basis: ThermalDesignDayBasis, output: Nat
   if (known.size !== basis.expectedZones.length) return missing(["Compiled zone names are ambiguous after EnergyPlus case folding."]);
   const heat = nativeSizingTable(output.tabularCsv, HEATING, known);
   const cool = nativeSizingTable(output.tabularCsv, COOLING, known);
+  const zones: { spaceId: string; zoneName: string; heating: NativeSizingRow; cooling: NativeSizingRow }[] = [];
+  for (const { spaceId, zoneName } of basis.expectedZones) {
+    const key = zoneName.toUpperCase();
+    const heating = heat.rows?.get(key);
+    const cooling = cool.rows?.get(key);
+    if (heat.rows && !heating) heat.problems.push(HEATING + ": no sizing data for " + key + ".");
+    if (cool.rows && !cooling) cool.problems.push(COOLING + ": no sizing data for " + key + ".");
+    if (heating && cooling) zones.push({ spaceId, zoneName, heating, cooling });
+  }
   if (heat.problems.length > 0 || cool.problems.length > 0) return missing([...heat.problems, ...cool.problems]);
-  const zones = basis.expectedZones.map(({ spaceId, zoneName }) => ({
-    spaceId, zoneName, heating: heat.rows.get(zoneName.toUpperCase())!, cooling: cool.rows.get(zoneName.toUpperCase())!,
-  }));
   const result = { engine: "energyplus_native" as const, engineBuild: build, zones };
   return {
     ...header, state: "read_back", ...result,

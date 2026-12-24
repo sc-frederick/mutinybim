@@ -58,10 +58,10 @@ export interface CompiledPerformanceCurveEpJson {
   readonly warnings: readonly string[];
 }
 
-export interface EpJsonScheduleFragment {
+export type EpJsonScheduleFragment = {
   readonly ScheduleTypeLimits: Readonly<Record<string, Record<string, unknown>>>;
   readonly "Schedule:Compact": Readonly<Record<string, Record<string, unknown>>>;
-}
+};
 
 export interface CompiledOperatingScheduleEpJson {
   /** Sanitized EnergyPlus `Schedule:Compact` object name. */
@@ -691,7 +691,7 @@ export function compilePartSectionsToEpJson(
     const sched = lookupInLibrary(options?.scheduleLibrary, key);
     if (!sched) return undefined;
     const compiled = compileOperatingScheduleToEpJson(sched);
-    fragments.push(compiled.epJson as unknown as Readonly<Record<string, unknown>>);
+    fragments.push(compiled.epJson);
     for (const w of compiled.warnings) warnings.push(`${compiled.scheduleName}: ${w}`);
     compiledScheduleByKey.set(key, compiled.scheduleName);
     return compiled.scheduleName;
@@ -699,11 +699,11 @@ export function compilePartSectionsToEpJson(
 
   const topLevelCurves: Record<string, CompiledCurveRef> = {};
   if (partType.curves) {
-    for (const key of Object.keys(partType.curves).sort(byLex)) {
+    for (const [key, curve] of Object.entries(partType.curves).sort(([a], [b]) => byLex(a, b))) {
       topLevelCurves[key] = compileCurveRef(
         safePartName,
         key,
-        partType.curves[key]!,
+        curve,
         options,
         fragments,
         warnings,
@@ -717,11 +717,11 @@ export function compilePartSectionsToEpJson(
   const sections: CompiledPartSectionManifestEntry[] = ordered.map((section, idx) => {
     const sectionCurves: Record<string, CompiledCurveRef> = {};
     if (section.curves) {
-      for (const key of Object.keys(section.curves).sort(byLex)) {
+      for (const [key, curve] of Object.entries(section.curves).sort(([a], [b]) => byLex(a, b))) {
         sectionCurves[key] = compileCurveRef(
           `${safePartName}_${section.id}`,
           key,
-          section.curves[key]!,
+          curve,
           options,
           fragments,
           warnings,

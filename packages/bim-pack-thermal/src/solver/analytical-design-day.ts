@@ -209,7 +209,9 @@ function incidentSolarIrradianceWPerM2(
 ): number {
   if (skyClearness <= 0) return 0;
   const m = Math.max(1, Math.min(12, Math.round(month)));
-  const [declDeg, A, B, C] = ASHRAE_SOLAR_MONTH[m]!;
+  const solar = ASHRAE_SOLAR_MONTH[m];
+  if (!solar) throw new RangeError("Verify the design day's month.");
+  const [declDeg, A, B, C] = solar;
   const lat = latDeg * DEG_TO_RAD;
   const decl = declDeg * DEG_TO_RAD;
   const hourAngle = (solarHour - 12) * 15 * DEG_TO_RAD;
@@ -358,7 +360,7 @@ function evaluateSpaceCooling(
   const equipmentLatent = equipment.latentFraction.value;
   const equipmentSensible = 1 - equipmentLatent - equipment.ventedFraction.value;
   const hoursToCheck = fullDay ? { first: 0, last: 23 } : COOLING_SOLAR_HOURS;
-  let best: CoolingEval | null = null;
+  const coilHours: CoolingEval[] = [];
   // The room's own sensible peak, which sizes its airflow. It can fall at another hour than the coil's.
   let roomPeakSensibleW = 0;
   const hours: RoomCoolingHour[] = [];
@@ -423,29 +425,29 @@ function evaluateSpaceCooling(
     const latentW = Math.max(0, peopleLatentW + equipmentLatentW + ventilationLatentW + infilLatentW);
     const totalW = sensibleW + latentW;
 
-    if (!best || totalW > best.totalW) {
-      best = {
-        conditionId: cond.id,
-        sensibleW,
-        latentW,
-        totalW,
-        components: {
-          envelopeW: round2(envelopeW),
-          glazingSolarW: round2(glazingSolarW),
-          glazingConductionW: round2(glazingConductionW),
-          peopleSensibleW: round2(peopleSensibleW),
-          peopleLatentW: round2(peopleLatentW),
-          lightingW: round2(lightingW),
-          equipmentW: round2(equipmentSensibleW + equipmentLatentW),
-          ventilationSensibleW: round2(ventilationSensibleW),
-          ventilationLatentW: round2(ventilationLatentW),
-          infiltrationW: round2(infilSensibleW + infilLatentW),
-        },
-      };
-    }
+    coilHours.push({
+      conditionId: cond.id,
+      sensibleW,
+      latentW,
+      totalW,
+      components: {
+        envelopeW: round2(envelopeW),
+        glazingSolarW: round2(glazingSolarW),
+        glazingConductionW: round2(glazingConductionW),
+        peopleSensibleW: round2(peopleSensibleW),
+        peopleLatentW: round2(peopleLatentW),
+        lightingW: round2(lightingW),
+        equipmentW: round2(equipmentSensibleW + equipmentLatentW),
+        ventilationSensibleW: round2(ventilationSensibleW),
+        ventilationLatentW: round2(ventilationLatentW),
+        infiltrationW: round2(infilSensibleW + infilLatentW),
+      },
+    });
   }
 
-  return { coil: best!, roomSensibleW: roomPeakSensibleW, hours };
+  // The first hour wins a tie.
+  const coil = coilHours.reduce((best, now) => (now.totalW > best.totalW ? now : best));
+  return { coil, roomSensibleW: roomPeakSensibleW, hours };
 }
 
 function evaluateSpaceHeating(

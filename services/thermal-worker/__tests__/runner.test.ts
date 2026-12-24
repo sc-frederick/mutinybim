@@ -25,6 +25,7 @@ import {
   parseEnergyPlusSummaryOutput,
 } from "../../../packages/bim-pack-thermal/src";
 import { createLambdaHandler, type LambdaHttpEvent } from "../src/lambda";
+import { readRunRequest } from "../src/run-request";
 import {
   detectEnergyPlusBinary,
   parseEnergyPlusErrLog,
@@ -662,6 +663,82 @@ describe("End-to-end HTTP server + HttpThermalSolver + parseEnergyPlusSummaryOut
       expect(body.code).toBe("energyplus_unavailable");
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe("POST /v1/run request checks", () => {
+  const epJson = { Version: { "Version 1": { version_identifier: "26.1" } } };
+  const epw = "LOCATION,Richmond,VA,USA,TMY3,724010,37.50,-77.33,-5.0,50.0\n";
+
+  const bothHosts = async (body: unknown): Promise<{ readonly status: number; readonly body: Record<string, unknown> }[]> => {
+    const opts = { execFileFn: makeFakeEnergyPlusExec({ unavailable: true }) };
+    const server = createThermalWorkerServer(opts);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const http = await nodeHttpFetch(`http://127.0.0.1:${port}/v1/run`, { method: "POST", body: JSON.stringify(body) });
+      const lambda = await createLambdaHandler(opts)({
+        rawPath: "/v1/run",
+        requestContext: { http: { method: "POST" } },
+        body: JSON.stringify(body),
+      });
+      return [
+        { status: http.status, body: (await http.json()) as Record<string, unknown> },
+        { status: lambda.statusCode, body: JSON.parse(lambda.body) as Record<string, unknown> },
+      ];
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  };
+
+  it.each([
+    ["no epJson", {}, "Request JSON must include an `epJson` object."],
+    ["a list", [], "Request JSON must include an `epJson` object."],
+    ["a list as epJson", { epJson: [] }, "Request JSON must include an `epJson` object."],
+    ["epw that is not text", { epJson, epw: 5 }, "Optional `epw` field must be a string."],
+    ["options that are not an object", { epJson, options: "sizing" }, "Optional `options` field must be an object."],
+    ["designDayOnly as text", { epJson, epw, options: { designDayOnly: "true" } }, "`options.designDayOnly` must be true or false."],
+    ["timeoutMs as text", { epJson, options: { timeoutMs: "5000" } }, "`options.timeoutMs` must be a number."],
+  ])("answers 400 to %s", async (_what, body, error) => {
+    for (const answer of await bothHosts(body)) {
+      expect(answer).toEqual({ status: 400, body: { ok: false, status: "failed", code: "invalid_request", error } });
+    }
+  });
+
+  // The fake EnergyPlus is not installed, so a request that passes the check ends in 503.
+  it.each([
+    ["only an epJson", { epJson }],
+    ["the README's example", { epJson, epw, options: { designDayOnly: true, timeoutMs: 60000 } }],
+    ["fields this version does not know", { epJson, sentBy: "newer client", options: { designDayOnly: true, tags: ["a"] } }],
+    ["numbers JSON wrote as null", { epJson, options: { designDayOnly: true, indoorCoolingTempC: Number.NaN, timeoutMs: Number.NaN } }],
+  ])("takes %s", async (_what, body) => {
+    for (const answer of await bothHosts(body)) expect(answer.status).toBe(503);
+  });
+
+  it("takes what HttpThermalSolver sends, sizing or weather, and hands the document on unchanged", async () => {
+    const sent: string[] = [];
+    const solver = new HttpThermalSolver({
+      endpoint: "http://worker.test",
+      fetchFn: async (_url, init) => {
+        sent.push(String(init?.body));
+        throw new Error("not sent");
+      },
+    });
+    const model = makeOfficeModel();
+    await solver.solve({ model });
+    await solver.solve({ model, indoorCoolingTempC: Number.NaN, indoorRelativeHumidity: 0.5, supplyAirDeltaTC: 10, supplyAirHeatingDeltaTC: 20, infiltrationAch: 0.3 });
+    await solver.solve({ model, epwText: epw });
+    await solver.solve({ model, epwText: "", compileOptions: { runWeatherFilePeriod: false } });
+    expect(sent).toHaveLength(4);
+    for (const body of sent) {
+      const parsed = JSON.parse(body) as Record<string, unknown>;
+      const read = readRunRequest(parsed);
+      if ("error" in read) throw new Error(read.error);
+      expect(read.request.epJson).toBe(parsed.epJson);
+      // A null was a NaN at the sender: it counts as not given.
+      const given = Object.entries(parsed.options as Record<string, unknown>).filter(([, value]) => value !== null);
+      expect(read.request).toEqual({ ...parsed, options: Object.fromEntries(given) });
     }
   });
 });

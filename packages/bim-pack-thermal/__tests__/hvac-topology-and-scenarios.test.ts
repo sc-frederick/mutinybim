@@ -638,6 +638,28 @@ describe("@permitzip/bim-pack-thermal Track A2: real EnergyPlus 26.1.0 HVAC topo
     expect(ideal.summary.simulationControlOverrides.do_system_sizing_calculation).toBe("No");
   });
 
+  it.each([
+    ["no curve", {}],
+    ["a false curve", { curve: false }],
+  ])("gives each unit its own default curve when their type's stored record has %s", (_what, stored) => {
+    const base = freshShowcase("hvac-curve-record-without-curve");
+    const { zones, levelId } = zoneInputsFromShowcase(base, 2);
+    const curve = makeOrgCurve("org-curve-cap-ff", "pt-rtu:cap_ff", { kind: "quadratic", independentVar: "ff", dependentVar: "cap", coefficients: [1, 0, 0] });
+    const { curve: _curve, ...entry } = curve.entry as Extract<OrganizationElement["entry"], { type: "performance_curve" }>;
+    const model = withAddedElements(withoutExistingHvac(base), [
+      makePartType("pt-rtu", { familyName: "Rooftop unit", typeName: "Gas/electric", category: "mechanical_equipment", typeValues: { heating_type: "gas" } }),
+      ...zones.flatMap((z, i) => [
+        makePart(`eq-rtu-${i + 1}`, "pt-rtu", levelId, `RTU-${i + 1}`, { x: 0, y: 0 }),
+        makeZone(`zone-rtu-${i + 1}`, `RTU-${i + 1} zone`, [z.spaceId], `eq-rtu-${i + 1}`),
+      ]),
+      { ...curve, entry: { ...entry, ...stored } } as unknown as OrganizationElement,
+    ]);
+    const { objects } = compileHvacTopologyToEpJson(model, zones);
+    const named = Object.values(objects["Coil:Cooling:DX:SingleSpeed"] ?? {}).map((coil) => str(coil, "total_cooling_capacity_function_of_flow_fraction_curve_name"));
+    expect(new Set(named).size).toBe(2);
+    expect(Object.keys(objects["Curve:Quadratic"] ?? {})).toEqual(expect.arrayContaining(named));
+  });
+
   it("reports just the ideal systems' share of design outdoor air in a mixed model", () => {
     const base = freshShowcase("hybrid-outdoor-air");
     const { zones, levelId } = zoneInputsFromShowcase(base, 1);
