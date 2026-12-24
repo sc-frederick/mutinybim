@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { referenceSurfaceContacts, type Command, type ModelState, type PartTypeDefinition, type Sketch, type Vec2 } from "@permitzip/bim-kernel";
+import { consecutivePairs } from "@permitzip/bim-kernel/sequences";
 
 /**
  * G-909: parts on their side keep their own shape.
@@ -195,9 +196,7 @@ export function showcasePartsOnSide(): readonly Command[] {
 /** Check just the two inside faces of LU-1, as if supplied without thickness. */
 function innerFaceCheck() {
   const pt = (x: number, y: number, z: number) => ({ ...at(x, y), z });
-  const faces = [1, 2].flatMap(i => {
-    const [za, ya] = L_OUTLINE[i]!;
-    const [zb, yb] = L_OUTLINE[i + 1]!;
+  const faces = consecutivePairs(L_OUTLINE.slice(1, 4)).flatMap(([[za, ya], [zb, yb]]) => {
     const a = pt(0, ya, za), b = pt(2000, ya, za), c = pt(2000, yb, zb), d = pt(0, yb, zb);
     return [[a, b, c], [a, c, d]];
   });

@@ -30,6 +30,13 @@ const contactFields = {
 };
 const recordSchema = z.object({ kind: z.literal(TERRAIN_WALL_CONTACT_KIND), ...contactFields });
 const commandSchema = z.object({ type: z.literal(CREATE_TERRAIN_WALL_CONTACT), ...contactFields }).strict();
+type CreateTerrainWallContactCommand = z.output<typeof commandSchema>;
+
+declare module "@permitzip/bim-kernel/commands" {
+  interface PackCommandTypes {
+    [CREATE_TERRAIN_WALL_CONTACT]: CreateTerrainWallContactCommand;
+  }
+}
 
 export type TerrainWallContact = Omit<z.output<typeof recordSchema>, "kind">;
 type PlanPoint = TerrainWallContact["from"];

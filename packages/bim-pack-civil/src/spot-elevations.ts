@@ -53,6 +53,13 @@ const recordSchema = z.object({
 const commandSchema = z
   .object({ type: z.literal(CREATE_SPOT_ELEVATION), id, levelId: id.optional(), ...spotFields, label: spotFields.label.optional() })
   .strict();
+type CreateSpotElevationCommand = z.output<typeof commandSchema>;
+
+declare module "@permitzip/bim-kernel/commands" {
+  interface PackCommandTypes {
+    [CREATE_SPOT_ELEVATION]: CreateSpotElevationCommand;
+  }
+}
 
 export type SpotElevation = Omit<z.output<typeof recordSchema>, "kind">;
 

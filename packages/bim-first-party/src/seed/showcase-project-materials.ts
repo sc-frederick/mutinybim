@@ -6,6 +6,7 @@ import {
   type Command,
   type MaterialLayerSet,
   type ModelState,
+  type ProjectLayerSetEntry,
 } from "@permitzip/bim-kernel";
 
 /**
@@ -93,8 +94,7 @@ const MATERIALS = [
   },
 ] as const;
 
-type Layer = { readonly materialId: string; readonly thicknessMm: number; readonly function: string };
-const ci = (finish: string, finishMm: number): readonly Layer[] => [
+const ci = (finish: string, finishMm: number): ProjectLayerSetEntry["layers"] => [
   { materialId: finish, thicknessMm: finishMm, function: "finish" },
   { materialId: "project.xps_ci", thicknessMm: Math.round(1.5 * IN * 10) / 10, function: "insulation" },
   { materialId: "project.fluid_air_barrier", thicknessMm: 1, function: "air_barrier" },
@@ -103,7 +103,7 @@ const ci = (finish: string, finishMm: number): readonly Layer[] => [
 ];
 
 /** Exterior (or top) layer first. Add-on materials and the project's own mix freely. */
-const LAYER_SETS: readonly { id: string; name: string; layers: readonly Layer[] }[] = [
+const LAYER_SETS: readonly Pick<ProjectLayerSetEntry, "id" | "name" | "layers">[] = [
   { id: "project.stucco_cmu_ci", name: "White stucco, 1.5 in. XPS ci, 8 in. CMU", layers: ci("project.white_stucco", 22) },
   { id: "project.shellstone_cmu_ci", name: "Shellstone veneer, 1.5 in. XPS ci, 8 in. CMU", layers: ci("project.shellstone_veneer", 50) },
   { id: "project.cypress_cmu_ci", name: "Cypress siding, 1.5 in. XPS ci, 8 in. CMU", layers: ci("project.cypress_siding", 19) },
@@ -143,8 +143,8 @@ const WALLS = [
 export function showcaseProjectMaterials(): readonly Command[] {
   const ids: string[] = [];
   const cmds: Command[] = [
-    ...MATERIALS.map((entry): Command => ({ type: "save_catalog_entry", entry: { type: "material", ...entry } }) as unknown as Command),
-    ...LAYER_SETS.map((s): Command => ({ type: "save_catalog_entry", entry: { type: "material_layer_set", ...s, provenance: CREDIT } }) as unknown as Command),
+    ...MATERIALS.map((entry): Command => ({ type: "save_catalog_entry", entry: { type: "material", ...entry } })),
+    ...LAYER_SETS.map((s): Command => ({ type: "save_catalog_entry", entry: { type: "material_layer_set", ...s, provenance: CREDIT } })),
     { type: "create_group", groupId: GROUP, name: "A-501 Material Sample Pavilion", description: "A sample pavilion built from the model's own materials and assemblies, shown only on A-501.", defaultVisibility: "hide" },
   ];
   for (const w of WALLS) {

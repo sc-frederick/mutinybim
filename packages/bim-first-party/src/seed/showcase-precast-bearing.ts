@@ -69,16 +69,21 @@ export function showcasePrecastBearing(): readonly Command[] {
   const seat = SHOWCASE_PRECAST_SEAT_IN / 12;
   // A stored note is literal text. Keep its nominal dimensions readable after a model unit change.
   const dual = (inches: number) => `${inches} [${(inches * IN).toFixed(1)}]`;
-  const corners: readonly (readonly [number, number])[] = [[0, 0], [30, 0], [0, 40], [30, 40]];
-  const columns: Command[] = corners.flatMap(([x, y], i) => [
+  const corners = [
+    { position: at(0, 0), footing: ids.footings[0], column: ids.columns[0] },
+    { position: at(30, 0), footing: ids.footings[1], column: ids.columns[1] },
+    { position: at(0, 40), footing: ids.footings[2], column: ids.columns[2] },
+    { position: at(30, 40), footing: ids.footings[3], column: ids.columns[3] },
+  ];
+  const columns: Command[] = corners.flatMap(({ position, footing, column }, i) => [
     {
-      type: "create_element", elementId: ids.footings[i]!, levelId: "L1", kind: "component", category: "footing", classId: "struct.footing_pad",
-      placement: { kind: "point", position: at(x, y) }, baseOffsetMm: -Math.round(8 * IN),
+      type: "create_element", elementId: footing, levelId: "L1", kind: "component", category: "footing", classId: "struct.footing_pad",
+      placement: { kind: "point", position }, baseOffsetMm: -Math.round(8 * IN),
       size: { widthMm: Math.round(7 * FT), depthMm: Math.round(7 * FT) }, values: { mark: `PF-${i + 1}` },
     },
     {
-      type: "create_element", elementId: ids.columns[i]!, levelId: "L1", kind: "column", material: "concrete",
-      placement: { kind: "point", position: at(x, y) }, size: { widthMm: Math.round(34 * IN), depthMm: Math.round(34 * IN) },
+      type: "create_element", elementId: column, levelId: "L1", kind: "column", material: "concrete",
+      placement: { kind: "point", position }, size: { widthMm: Math.round(34 * IN), depthMm: Math.round(34 * IN) },
       topLevelId: "L2", values: { mark: `PC-${i + 1}` },
     },
   ]);

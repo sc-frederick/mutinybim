@@ -39,3 +39,19 @@ test("a seed that names its own model id is built afresh under the id asked for"
   });
   expect(builds.slice(1)).toEqual(["m-own"]);
 });
+
+test("a copy of an adopted template keeps every record, and a damaged template is refused", () => {
+  const { modelId: _id, ...stored } = fake("m-template", "Level 1");
+  const contents = { ...stored, elements: { a: { ...stored.elements.a, futureField: 5 } }, futureTopLevel: true };
+  jest.isolateModules(() => {
+    jest.doMock("../src/seed/showcase", (): Partial<Seed> => ({}));
+    const { adoptShowcaseTemplate, copyOfShowcase } = require("../src/seed/showcase-copy") as typeof import("../src/seed/showcase-copy");
+    const copy = (value: unknown) => {
+      adoptShowcaseTemplate({ contents: JSON.stringify(value), meshFiles: [] });
+      return copyOfShowcase("m-copy");
+    };
+    expect(copy(contents)).toEqual({ ...contents, modelId: "m-copy" });
+    expect(() => copy({ ...contents, settings: undefined })).toThrow(/Showcase.*settings/);
+    expect(() => copy([])).toThrow(/Showcase/);
+  });
+});

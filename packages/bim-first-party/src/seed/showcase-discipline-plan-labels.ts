@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { builtinPartType, planAutoTags, type Command, type ModelState, type PartTypeDefinition } from "@permitzip/bim-kernel";
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
 
 /**
  * E-106 separates two drafting questions. The power detail shows an
@@ -17,13 +18,17 @@ export const DISCIPLINE_LABELS_SHEET = "sheet-e106-discipline-labels";
 export const DISCIPLINE_LABELS_PANEL = "e106-lp";
 export const DISCIPLINE_LABELS_VIEWS = { power: "view-e106-power", mechanical: "view-e106-mechanical", framing: "view-e106-framing" } as const;
 const PANEL_TYPE = "builtin:panelboard-125-208-1ph@3";
-const WALLS = ["e106-w-s", "e106-w-e", "e106-w-n", "e106-w-w"] as const;
 
 /** The test panel and three discipline views. */
 export function showcaseDisciplineLabelsRoom(): readonly Command[] {
   const panelType = builtinPartType(PANEL_TYPE)?.definition as PartTypeDefinition | undefined;
   if (!panelType) throw new Error(`showcase: E-106 needs the Electrical add-on's ${PANEL_TYPE}`);
-  const corners = [at(0, 0), at(14, 0), at(14, 10), at(0, 10)];
+  const walls = [
+    { id: "e106-w-s", start: at(0, 0) },
+    { id: "e106-w-e", start: at(14, 0) },
+    { id: "e106-w-n", start: at(14, 10) },
+    { id: "e106-w-w", start: at(0, 10) },
+  ];
   // G2-B2 and G2-B3 run along grid B on Level 2, from x=18 ft to x=34 ft.
   const bay = { min: { x: 14 * FT, y: 8 * FT }, max: { x: 38 * FT, y: 20 * FT } };
   const referencePlan = (viewId: string, name: string, discipline: string): Command => ({
@@ -36,9 +41,9 @@ export function showcaseDisciplineLabelsRoom(): readonly Command[] {
   });
   return [
     { type: "create_group", groupId: DISCIPLINE_LABELS_GROUP, name: "E-106 Electrical room", description: "A working-space detail shown only on E-106.", defaultVisibility: "hide" },
-    ...WALLS.map((id, i): Command => ({
+    ...closedEdges(walls).map(([{ id, start }, next]): Command => ({
       type: "create_element", elementId: id, kind: "wall", levelId: "L2",
-      placement: { kind: "line", start: corners[i]!, end: corners[(i + 1) % 4]! },
+      placement: { kind: "line", start, end: next.start },
       size: { thicknessMm: Math.round(6 * 25.4), heightMm: Math.round(9 * FT) },
     })),
     // On the north wall's inside face, door facing south into the room: its working space is in front of it.
@@ -47,7 +52,7 @@ export function showcaseDisciplineLabelsRoom(): readonly Command[] {
       position: { x: at(4, 0).x, y: at(0, 10).y - Math.round(3 * 25.4) }, offsetMm: Math.round(48 * 25.4), rotationDeg: 180, mark: "LP-E106",
       host: { kind: "wall_face", elementId: "e106-w-n", stationMm: Math.round(10 * FT), side: 1 },
     },
-    { type: "assign_elements_to_group", groupId: DISCIPLINE_LABELS_GROUP, ids: [...WALLS, DISCIPLINE_LABELS_PANEL] },
+    { type: "assign_elements_to_group", groupId: DISCIPLINE_LABELS_GROUP, ids: [...walls.map((w) => w.id), DISCIPLINE_LABELS_PANEL] },
     {
       type: "create_view", viewId: DISCIPLINE_LABELS_VIEWS.power, name: "E-106 Power", viewType: "floor_plan",
       crop: { min: at(-18, -13), max: at(32, 23) },
@@ -63,8 +68,8 @@ export function showcaseDisciplineLabelsSheet(model: ModelState): readonly Comma
   const view = DISCIPLINE_LABELS_VIEWS.power;
   const plan = planAutoTags(model, view, { categories: ["equipment"], idPrefix: "tag-e106", onlyElementIds: new Set([DISCIPLINE_LABELS_PANEL]), leader: "always" });
   if (plan.items.length !== 1) throw new Error(`showcase: E-106 panel left untagged: ${plan.skipped.map((s) => `${s.elementId} (${s.reason})`).join("; ")}`);
-  const crossing = plan.items.filter((i) => i.crosses !== undefined);
-  if (crossing.length > 0) throw new Error(`showcase: E-106 panel tag sits on ${crossing.flatMap((i) => i.crosses!).join(", ")}`);
+  const crossing = plan.items.flatMap((i) => (i.crosses ? [i.crosses] : []));
+  if (crossing.length > 0) throw new Error(`showcase: E-106 panel tag sits on ${crossing.flat().join(", ")}`);
   return [
     { type: "batch_documents", label: "Tag E-106 panel", commands: plan.items.map((item) => ({ type: "add_drawing_item", itemId: item.itemId, ownerId: view, shape: "tag", points: [item.at], tag: item.tag })) },
     { type: "create_sheet", sheetId: DISCIPLINE_LABELS_SHEET, number: "E-106", name: "TAGS AND REFERENCE LABELS", discipline: "electrical", group: "Electrical", sortOrder: 507 },

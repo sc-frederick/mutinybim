@@ -13,6 +13,7 @@ import {
   type PathOfTravel,
   type Vec2,
 } from "@permitzip/bim-kernel";
+import { consecutivePairs } from "@permitzip/bim-kernel/sequences";
 
 /**
  * A-1099: path of travel on the main building's Level 1. From the most open spot
@@ -64,7 +65,8 @@ export function showcasePathsOfTravel(model: ModelState, unitSystem: UnitSystem 
     area,
   });
   const inArea = (p: Vec2) => p.x >= area.min.x && p.x <= area.max.x && p.y >= area.min.y && p.y <= area.max.y;
-  const obstructed = doorwayObstructions(read, WIDTH / 2).filter((d) => inArea(read.openings.find((o) => o.id === d.opening)!.center));
+  const openingsInArea = new Set(read.openings.filter((o) => inArea(o.center)).map((o) => o.id));
+  const obstructed = doorwayObstructions(read, WIDTH / 2).filter((d) => openingsInArea.has(d.opening));
   return { unread: read.unread, routes: res.routes, area, exits: Object.fromEntries(read.openings.map((o) => [o.id, o.mark || o.id])), obstructed };
 }
 
@@ -105,11 +107,11 @@ export function showcasePathOfTravel(model: ModelState): Command[] {
   const lines: string[] = [];
   study.routes.forEach((r, i) => {
     if (r.status === "reached") {
-      r.route.slice(1).forEach((b, k) => {
-        cmds.push({ type: "add_drawing_item", itemId: `a1099-route-${i}-${k}`, ownerId: PATH_OF_TRAVEL_PLAN, shape: "line", points: [r.route[k]!, b], lineStyle: { weight: "wide" } });
+      consecutivePairs(r.route).forEach((points, k) => {
+        cmds.push({ type: "add_drawing_item", itemId: `a1099-route-${i}-${k}`, ownerId: PATH_OF_TRAVEL_PLAN, shape: "line", points: [...points], lineStyle: { weight: "wide" } });
       });
-      const start = r.route[0]!;
-      cmds.push({ type: "add_drawing_item", itemId: `a1099-start-${i}`, ownerId: PATH_OF_TRAVEL_PLAN, shape: "circle", points: [start, { x: start.x + 250, y: start.y }], lineStyle: { weight: "wide" } });
+      const [start] = r.route;
+      if (start) cmds.push({ type: "add_drawing_item", itemId: `a1099-start-${i}`, ownerId: PATH_OF_TRAVEL_PLAN, shape: "circle", points: [start, { x: start.x + 250, y: start.y }], lineStyle: { weight: "wide" } });
       const pinch = r.narrowest ? `narrowest ${metres(r.narrowest.widthMm)} between ${nameOf(model, r.narrowest.between[0])} and ${nameOf(model, r.narrowest.between[1])}` : "no width reading outside doorways";
       const via = r.through.map((t) => study.exits[t] ?? t).filter((door) => door !== r.target).join(", ");
       lines.push(`${r.origin}: ${metres(r.lengthMm)} to ${r.target}${via ? ` through ${via}` : ""}; ${pinch}.`);

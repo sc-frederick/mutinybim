@@ -65,15 +65,13 @@ export function showcaseSunkenBasin(): readonly Command[] {
   // Walls stand outside the opening they line, their inner face on its edge, from `bottomFt` below the deck up to `topFt` below it.
   const o = WALL_IN / 2 / 12;
   const lining = (prefix: string, r: Box, bottomFt: number, topFt: number): Command[] => {
-    const c = [[r.x0 - o, r.y0 - o], [r.x1 + o, r.y0 - o], [r.x1 + o, r.y1 + o], [r.x0 - o, r.y1 + o]] as const;
-    return (["s", "e", "n", "w"] as const).map((side, i) => {
+    const sw = at(r.x0 - o, r.y0 - o), se = at(r.x1 + o, r.y0 - o), ne = at(r.x1 + o, r.y1 + o), nw = at(r.x0 - o, r.y1 + o);
+    return ([["s", sw, se], ["e", se, ne], ["n", ne, nw], ["w", nw, sw]] as const).map(([side, start, end]) => {
       const elementId = `${prefix}-wall-${side}`;
       ids.push(elementId);
-      const a = c[i]!;
-      const b = c[(i + 1) % 4]!;
       return {
         type: "create_element", elementId, kind: "wall", levelId: "L1",
-        placement: { kind: "line", start: at(a[0], a[1]), end: at(b[0], b[1]) },
+        placement: { kind: "line", start, end },
         baseOffsetMm: -Math.round(bottomFt * FT),
         size: { heightMm: Math.round((bottomFt - topFt) * FT), thicknessMm: Math.round(WALL_IN * IN) },
         values: { "material.id": "architecture.concrete_slab" },

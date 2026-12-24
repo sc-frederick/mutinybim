@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Command, ScheduleDefinitionV2 } from "@permitzip/bim-kernel";
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
 
 /**
  * S-508 (#1513): what a post stands on. A 12 ft square timber frame: a post on
@@ -85,7 +86,12 @@ export const POST_ON_BEAM_SCHEDULE: ScheduleDefinitionV2 = {
 export function showcasePostOnBeam(): readonly Command[] {
   const ids = POST_ON_BEAM_IDS;
   const show = { [POST_ON_BEAM_GROUP]: "show" as const };
-  const corners: readonly (readonly [number, number])[] = [[0, 0], [BAY_FT, 0], [BAY_FT, BAY_FT], [0, BAY_FT]];
+  const corners = [
+    { x: 0, y: 0, footing: ids.footings[0], footingMark: POST_ON_BEAM_FOOTING_MARKS[0], groundPost: ids.groundPosts[0], beam: ids.beams[0], upperPost: ids.upperPosts[0] },
+    { x: BAY_FT, y: 0, footing: ids.footings[1], footingMark: POST_ON_BEAM_FOOTING_MARKS[1], groundPost: ids.groundPosts[1], beam: ids.beams[1], upperPost: ids.upperPosts[1] },
+    { x: BAY_FT, y: BAY_FT, footing: ids.footings[2], footingMark: POST_ON_BEAM_FOOTING_MARKS[2], groundPost: ids.groundPosts[2], beam: ids.beams[2], upperPost: ids.upperPosts[2] },
+    { x: 0, y: BAY_FT, footing: ids.footings[3], footingMark: POST_ON_BEAM_FOOTING_MARKS[3], groundPost: ids.groundPosts[3], beam: ids.beams[3], upperPost: ids.upperPosts[3] },
+  ];
   const square = { widthMm: POST_IN * IN, depthMm: POST_IN * IN };
   const tag = (view: string, elementId: string, x: number, y: number): Command => ({
     type: "add_drawing_item", itemId: `tag-${view}-${elementId}`, ownerId: view, shape: "tag", points: [{ x: Math.round(x), y: Math.round(y) }], tag: { elementId, template: "mark", leader: false, mask: true },
@@ -93,28 +99,28 @@ export function showcasePostOnBeam(): readonly Command[] {
   const planTag = (elementId: string, x: number, y: number) => { const p = at(x, y); return tag(POST_ON_BEAM_PLAN_VIEW, elementId, p.x, p.y); };
   // Section coordinates: feet from TP-1 along TB-1, and feet above Level 1.
   const cutTag = (elementId: string, x: number, z: number) => tag(POST_ON_BEAM_SECTION_VIEW, elementId, (x + 3) * FT, z * FT);
-  const upper = [...corners, [BAY_FT / 2, 0] as const];
+  const upper = [...corners, { x: BAY_FT / 2, y: 0, upperPost: ids.upperPosts[4] }];
   return [
     { type: "create_group", groupId: POST_ON_BEAM_GROUP, name: "S-508 Posts on Beams", description: "A timber frame with one post standing on a beam, shown only on S-508.", defaultVisibility: "hide" },
-    ...corners.flatMap(([x, y], i): Command[] => {
-      const [x2, y2] = corners[(i + 1) % corners.length]!;
+    ...closedEdges(corners).flatMap(([corner, next], i): Command[] => {
+      const { x, y } = corner;
       return [
         {
-          type: "create_element", elementId: ids.footings[i]!, levelId: "L1", kind: "component", category: "footing", classId: "struct.footing_pad",
-          placement: { kind: "point", position: at(x, y) }, baseOffsetMm: 0, size: { widthMm: Math.round(2 * FT), depthMm: Math.round(2 * FT) }, values: { mark: POST_ON_BEAM_FOOTING_MARKS[i]! },
+          type: "create_element", elementId: corner.footing, levelId: "L1", kind: "component", category: "footing", classId: "struct.footing_pad",
+          placement: { kind: "point", position: at(x, y) }, baseOffsetMm: 0, size: { widthMm: Math.round(2 * FT), depthMm: Math.round(2 * FT) }, values: { mark: corner.footingMark },
         },
         {
-          type: "create_element", elementId: ids.groundPosts[i]!, levelId: "L1", kind: "column", material: "timber",
+          type: "create_element", elementId: corner.groundPost, levelId: "L1", kind: "column", material: "timber",
           placement: { kind: "point", position: at(x, y) }, size: square, topLevelId: "L2", topOffsetMm: -BEAM_DEPTH_IN * IN, values: { mark: `TP-${i + 1}` },
         },
         {
-          type: "create_element", elementId: ids.beams[i]!, levelId: "L2", kind: "beam", label: `TB-${i + 1}`,
-          placement: { kind: "line", start: at(x, y), end: at(x2, y2) }, size: { widthMm: POST_IN * IN, depthMm: BEAM_DEPTH_IN * IN }, values: { mark: `TB-${i + 1}` },
+          type: "create_element", elementId: corner.beam, levelId: "L2", kind: "beam", label: `TB-${i + 1}`,
+          placement: { kind: "line", start: at(x, y), end: at(next.x, next.y) }, size: { widthMm: POST_IN * IN, depthMm: BEAM_DEPTH_IN * IN }, values: { mark: `TB-${i + 1}` },
         },
       ];
     }),
-    ...upper.map(([x, y], i): Command => ({
-      type: "create_element", elementId: ids.upperPosts[i]!, levelId: "L2", kind: "column", material: "timber",
+    ...upper.map(({ x, y, upperPost }, i): Command => ({
+      type: "create_element", elementId: upperPost, levelId: "L2", kind: "column", material: "timber",
       placement: { kind: "point", position: at(x, y) }, size: { ...square, heightMm: Math.round(8 * FT) }, values: { mark: `TP-${i + 5}` },
     })),
     { type: "assign_elements_to_group", groupId: POST_ON_BEAM_GROUP, ids: [...ids.footings, ...ids.groundPosts, ...ids.beams, ...ids.upperPosts] },
