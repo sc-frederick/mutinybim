@@ -160,6 +160,21 @@ describe("discard_branch_changes re-attaches runs to the parts they were connect
     const part = r.model.elements[pair.part] as unknown as { links: Record<string, { elementId: string; port: string }> };
     expect(part.links[pair.connector]).toEqual({ elementId: pair.seg, port: pair.end });
   }, 120_000);
+
+  it("puts a restored accessory back on the add-on element that hosts it", () => {
+    const main = createDemoModel();
+    const level = { id: "lv", version: 1, authoredRev: {}, kind: "level", name: "Accessory level", elevationMm: 0 } as unknown as BimElement;
+    const system = { id: "sa", version: 1, authoredRev: {}, kind: "mep_system", name: "SA-1", systemKind: "supply_air", domain: "duct" } as unknown as BimElement;
+    const host = { id: "h", version: 1, authoredRev: {}, kind: "custom.host", branches: ["other"] } as unknown as BimElement;
+    const accessory = {
+      id: "f", version: 1, authoredRev: {}, kind: "run_fitting", fittingType: "accessory", label: "Damper", domain: "duct",
+      systemId: system.id, levelId: level.id, position: { x: 0, y: 0, z: 0 }, ports: [], host: { segmentId: "h", s: 100, side: 1 },
+    } as unknown as BimElement;
+    const branch = { ...main, elements: { ...main.elements, lv: level, sa: system, h: host } };
+    const r = discard(branch, { ...main, elements: { ...branch.elements, f: accessory } }, ["f"]);
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.model.elements.h).toMatchObject({ kind: "custom.host", branches: ["f"] });
+  });
 });
 
 describe("connectionsAt (#1335)", () => {

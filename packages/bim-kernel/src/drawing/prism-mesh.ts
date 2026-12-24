@@ -1,5 +1,6 @@
 import { signedPolygonArea } from "../placement/area-pieces";
 import type { HollowPrism } from "../part-model/engine";
+import type { Vec3 } from "../parts";
 import type { Vec2 } from "../types";
 import { triangulateSimplePolygon } from "./polygon-clip";
 
@@ -9,8 +10,9 @@ type Triangle = readonly [number, number, number];
 /**
  * A simple outline pushed up from z0 to z1 as a closed mesh, faces turned out: its top and bottom triangulated, one
  * quad per side. Null when the triangles don't cover it exactly from its own corners (then the caller draws its hull).
+ * `place` moves each corner into the caller's frame; it must not mirror them.
  */
-export function prismMesh(outline: readonly Vec2[], z0: number, z1: number): { positions: Float64Array; indices: Uint32Array } | null {
+export function prismMesh(outline: readonly Vec2[], z0: number, z1: number, place = (x: number, y: number, z: number): Vec3 => [x, y, z]): { positions: Float64Array; indices: Uint32Array } | null {
   const ring = signedPolygonArea(outline) < 0 ? [...outline].reverse() : [...outline];
   const n = ring.length;
   const at = new Map(ring.map((p, i) => [`${p.x},${p.y}`, i]));
@@ -28,8 +30,8 @@ export function prismMesh(outline: readonly Vec2[], z0: number, z1: number): { p
   if (!(z1 > z0 && area > 0) || Math.abs(covered - area) > 1e-6 * Math.max(1, area)) return null;
   const positions = new Float64Array(n * 6);
   ring.forEach((p, i) => {
-    positions.set([p.x, p.y, z0], i * 3);
-    positions.set([p.x, p.y, z1], (n + i) * 3);
+    positions.set(place(p.x, p.y, z0), i * 3);
+    positions.set(place(p.x, p.y, z1), (n + i) * 3);
   });
   return { positions, indices: prismIndices(n, caps) };
 }

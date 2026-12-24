@@ -10,6 +10,7 @@ import {
   type SchematicPrimitive,
 } from "../part-model/schematic";
 import { orderedPartSections, type PartSection } from "../part-model/sections";
+import { consecutivePairs } from "../sequences";
 import type { Vec2 } from "../types";
 
 /**
@@ -315,7 +316,7 @@ function tagTextWidth(tag: string): number {
 function sideTagSlots(entries: readonly { readonly id: string; readonly x: number; readonly tag: string }[]): Map<string, { readonly left: number; readonly align: "left" | "center"; readonly row: number }> {
   const sorted = [...entries].sort((a, b) => a.x - b.x);
   const centred = sorted.map((e) => ({ id: e.id, left: e.x - tagTextWidth(e.tag) / 2, right: e.x + tagTextWidth(e.tag) / 2 }));
-  const crowded = centred.some((c, i) => i > 0 && c.left < centred[i - 1]!.right + TAG_CLEAR_MM);
+  const crowded = consecutivePairs(centred).some(([previous, next]) => next.left < previous.right + TAG_CLEAR_MM);
   const out = new Map<string, { left: number; align: "left" | "center"; row: number }>();
   if (!crowded) return out;
   const rowRight: number[] = [];
@@ -537,9 +538,7 @@ export function composePartSchematic(
         );
       }
     } else {
-      for (let i = 0; i + 1 < sectionBoxes.length; i++) {
-        const left = sectionBoxes[i]!;
-        const right = sectionBoxes[i + 1]!;
+      for (const [left, right] of consecutivePairs(sectionBoxes)) {
         items.push({
           shape: "line",
           points: [pt(left.max.x, left.center.y), pt(right.min.x, right.center.y)],

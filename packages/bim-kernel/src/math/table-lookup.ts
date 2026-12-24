@@ -40,13 +40,15 @@ export function lookupTable1D(
   x: number,
   options: TableLookupOptions = {},
 ): Table1DResult | null {
-  if (!Number.isFinite(x) || points.length === 0) return null;
+  if (!Number.isFinite(x)) return null;
   const sorted = isSortedAsc(points) ? points : [...points].sort((a, b) => a.x - b.x);
-  const first = sorted[0]!;
-  const last = sorted[sorted.length - 1]!;
+  const [first, second] = sorted;
+  const beforeLast = sorted.at(-2);
+  const last = sorted.at(-1);
+  if (first === undefined || last === undefined) return null;
   const mode = options.outOfRange ?? "clamp";
 
-  if (sorted.length === 1) {
+  if (second === undefined || beforeLast === undefined) {
     if (x === first.x) return { value: first.y, clamped: false, extrapolated: false };
     if (mode === "null") return null;
     return { value: first.y, clamped: true, extrapolated: false };
@@ -56,9 +58,8 @@ export function lookupTable1D(
     if (x === first.x) return { value: first.y, clamped: false, extrapolated: false };
     if (mode === "null") return null;
     if (mode === "extrapolate") {
-      const next = sorted[1]!;
-      const dx = next.x - first.x;
-      const value = dx === 0 ? first.y : first.y + ((x - first.x) / dx) * (next.y - first.y);
+      const dx = second.x - first.x;
+      const value = dx === 0 ? first.y : first.y + ((x - first.x) / dx) * (second.y - first.y);
       return { value, clamped: false, extrapolated: true };
     }
     return { value: first.y, clamped: true, extrapolated: false };
@@ -68,24 +69,29 @@ export function lookupTable1D(
     if (x === last.x) return { value: last.y, clamped: false, extrapolated: false };
     if (mode === "null") return null;
     if (mode === "extrapolate") {
-      const prev = sorted[sorted.length - 2]!;
-      const dx = last.x - prev.x;
-      const value = dx === 0 ? last.y : last.y + ((x - last.x) / dx) * (last.y - prev.y);
+      const dx = last.x - beforeLast.x;
+      const value = dx === 0 ? last.y : last.y + ((x - last.x) / dx) * (last.y - beforeLast.y);
       return { value, clamped: false, extrapolated: true };
     }
     return { value: last.y, clamped: true, extrapolated: false };
   }
 
-  // Binary search for the bracketing interval [lo, hi] with sorted[lo].x <= x <= sorted[hi].x.
+  // Binary search for the bracketing points a = sorted[lo] and b = sorted[hi], with a.x <= x <= b.x.
   let lo = 0;
   let hi = sorted.length - 1;
+  let a = first;
+  let b = last;
   while (hi - lo > 1) {
     const mid = (lo + hi) >> 1;
-    if (sorted[mid]!.x <= x) lo = mid;
-    else hi = mid;
+    const point = sorted[mid]!;
+    if (point.x <= x) {
+      lo = mid;
+      a = point;
+    } else {
+      hi = mid;
+      b = point;
+    }
   }
-  const a = sorted[lo]!;
-  const b = sorted[hi]!;
   const dx = b.x - a.x;
   const value = dx === 0 ? a.y : a.y + ((x - a.x) / dx) * (b.y - a.y);
   return { value, clamped: false, extrapolated: false };
@@ -101,13 +107,15 @@ export function lookupTable2D(
   x: number,
   options: TableLookupOptions = {},
 ): Table1DResult | null {
-  if (!Number.isFinite(key) || !Number.isFinite(x) || curves.length === 0) return null;
+  if (!Number.isFinite(key) || !Number.isFinite(x)) return null;
   const sorted = [...curves].sort((a, b) => a.key - b.key);
-  const first = sorted[0]!;
-  const last = sorted[sorted.length - 1]!;
+  const [first, second] = sorted;
+  const beforeLast = sorted.at(-2);
+  const last = sorted.at(-1);
+  if (first === undefined || last === undefined) return null;
   const mode = options.outOfRange ?? "clamp";
 
-  if (sorted.length === 1) {
+  if (second === undefined || beforeLast === undefined) {
     const hit = lookupTable1D(first.points, x, options);
     if (!hit) return null;
     if (key === first.key) return hit;
@@ -115,8 +123,8 @@ export function lookupTable2D(
     return { value: hit.value, clamped: true, extrapolated: hit.extrapolated };
   }
 
-  let lo = 0;
-  let hi = sorted.length - 1;
+  let cLo = first;
+  let cHi = last;
   let keyClamped = false;
   let keyExtrapolated = false;
 
@@ -124,8 +132,7 @@ export function lookupTable2D(
     if (key < first.key) {
       if (mode === "null") return null;
       if (mode === "extrapolate") {
-        lo = 0;
-        hi = 1;
+        cHi = second;
         keyExtrapolated = true;
       } else {
         const hit = lookupTable1D(first.points, x, options);
@@ -138,8 +145,7 @@ export function lookupTable2D(
     if (key > last.key) {
       if (mode === "null") return null;
       if (mode === "extrapolate") {
-        lo = sorted.length - 2;
-        hi = sorted.length - 1;
+        cLo = beforeLast;
         keyExtrapolated = true;
       } else {
         const hit = lookupTable1D(last.points, x, options);
@@ -149,15 +155,21 @@ export function lookupTable2D(
       return lookupTable1D(last.points, x, options);
     }
   } else {
+    let lo = 0;
+    let hi = sorted.length - 1;
     while (hi - lo > 1) {
       const mid = (lo + hi) >> 1;
-      if (sorted[mid]!.key <= key) lo = mid;
-      else hi = mid;
+      const curve = sorted[mid]!;
+      if (curve.key <= key) {
+        lo = mid;
+        cLo = curve;
+      } else {
+        hi = mid;
+        cHi = curve;
+      }
     }
   }
 
-  const cLo = sorted[lo]!;
-  const cHi = sorted[hi]!;
   const rLo = lookupTable1D(cLo.points, x, options);
   const rHi = lookupTable1D(cHi.points, x, options);
   if (!rLo || !rHi) return null;
@@ -172,8 +184,10 @@ export function lookupTable2D(
 }
 
 function isSortedAsc(points: readonly LookupPoint[]): boolean {
-  for (let i = 1; i < points.length; i++) {
-    if (points[i]!.x < points[i - 1]!.x) return false;
+  let previousX = -Infinity;
+  for (const { x } of points) {
+    if (x < previousX) return false;
+    previousX = x;
   }
   return true;
 }

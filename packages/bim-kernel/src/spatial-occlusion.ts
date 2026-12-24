@@ -3,6 +3,7 @@ import { relativeLuminance } from "./materials/luminance";
 import { isOpenToStructure } from "./ceilings/read";
 import type { Ceiling } from "./ceilings/types";
 import { elementTypeOf } from "./elements/types";
+import { storedField } from "./kinds";
 import { findLevelByName } from "./levels";
 import { parseHexColor, resolveElementMaterial, type MaterialDef } from "./materials";
 import { registerRevisionCarry } from "./revision-carry";
@@ -220,17 +221,16 @@ export function materialDiffuseReflectance(mat: MaterialDef | null | undefined, 
 
 /** Zero-allocation 2D ray-casting point-in-polygon test. */
 export function pointInPolygon2D(px: number, py: number, poly: readonly Vec2[]): boolean {
-  const n = poly.length;
-  if (n < 3) return false;
+  let previous = poly.at(-1);
+  if (previous === undefined || poly.length < 3) return false;
   let inside = false;
-  for (let i = 0, j = n - 1; i < n; j = i++) {
-    const xi = poly[i]!.x;
-    const yi = poly[i]!.y;
-    const xj = poly[j]!.x;
-    const yj = poly[j]!.y;
+  for (const point of poly) {
+    const { x: xi, y: yi } = point;
+    const { x: xj, y: yj } = previous;
     if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
       inside = !inside;
     }
+    previous = point;
   }
   return inside;
 }
@@ -313,16 +313,17 @@ function sparseCellKey(cx: number, cy: number): number {
   return (cx + 10_000) * 20_001 + (cy + 10_000);
 }
 
-interface Grid2D<T> {
+type Grid2D<T> = {
   readonly empty: boolean;
-  readonly dense: (T[] | undefined)[] | null;
-  readonly sparse: Map<number, T[]> | null;
   readonly minCx: number;
   readonly maxCx: number;
   readonly minCy: number;
   readonly maxCy: number;
   readonly height: number;
-}
+} & (
+  | { readonly dense: (T[] | undefined)[]; readonly sparse: null }
+  | { readonly dense: null; readonly sparse: Map<number, T[]> }
+);
 
 function buildGrid2D<T>(
   items: readonly T[],
@@ -332,14 +333,13 @@ function buildGrid2D<T>(
   maxYOf: (item: T) => number,
 ): Grid2D<T> {
   if (items.length === 0) {
-    return { empty: true, dense: null, sparse: null, minCx: 0, maxCx: -1, minCy: 0, maxCy: -1, height: 0 };
+    return { empty: true, dense: null, sparse: new Map(), minCx: 0, maxCx: -1, minCy: 0, maxCy: -1, height: 0 };
   }
   let minCx = Infinity;
   let maxCx = -Infinity;
   let minCy = Infinity;
   let maxCy = -Infinity;
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i]!;
+  for (const it of items) {
     const cx0 = cellCoord(minXOf(it));
     const cx1 = cellCoord(maxXOf(it));
     const cy0 = cellCoord(minYOf(it));
@@ -353,8 +353,7 @@ function buildGrid2D<T>(
   const height = maxCy - minCy + 1;
   if (width > 0 && height > 0 && width * height <= MAX_DENSE_CELLS) {
     const dense = new Array<T[] | undefined>(width * height);
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i]!;
+    for (const it of items) {
       const cx0 = cellCoord(minXOf(it));
       const cx1 = cellCoord(maxXOf(it));
       const cy0 = cellCoord(minYOf(it));
@@ -376,8 +375,7 @@ function buildGrid2D<T>(
   }
 
   const sparse = new Map<number, T[]>();
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i]!;
+  for (const it of items) {
     const cx0 = cellCoord(minXOf(it));
     const cx1 = cellCoord(maxXOf(it));
     const cy0 = cellCoord(minYOf(it));
@@ -403,7 +401,7 @@ function gridBucket<T>(grid: Grid2D<T>, cx: number, cy: number): T[] | undefined
     if (cx < grid.minCx || cx > grid.maxCx || cy < grid.minCy || cy > grid.maxCy) return undefined;
     return grid.dense[(cx - grid.minCx) * grid.height + (cy - grid.minCy)];
   }
-  return grid.sparse!.get(sparseCellKey(cx, cy));
+  return grid.sparse.get(sparseCellKey(cx, cy));
 }
 
 function levelElevationMap(elements: Readonly<Record<string, BimElement>>): {
@@ -509,8 +507,7 @@ function wallRayTransmission(
 
   if (w.openings.length > 0) {
     const s = u * w.lengthMm;
-    for (let i = 0; i < w.openings.length; i++) {
-      const op = w.openings[i]!;
+    for (const op of w.openings) {
       if (s >= op.s0 && s <= op.s1 && hitZ >= op.z0 && hitZ <= op.z1) {
         return op.transmittance;
       }
@@ -566,14 +563,18 @@ function affectsSpatialOcclusion(el: BimElement | undefined): boolean {
 registerRevisionCarry("spatial.occlusion", (from, to, changedIds) => {
   const prev = SPATIAL_OCCLUSION_CACHE.get(from);
   if (!prev) return;
-  for (let i = 0; i < changedIds.length; i++) {
-    const id = changedIds[i]!;
+  for (const id of changedIds) {
     if (affectsSpatialOcclusion(from[id]) || affectsSpatialOcclusion(to[id])) {
       return;
     }
   }
   SPATIAL_OCCLUSION_CACHE.set(to, prev);
 });
+
+/** A roof's outline as its add-on stored it. Only the length is checked, so an odd coordinate doesn't drop the roof. */
+function isStoredOutline(value: unknown): value is readonly Vec2[] {
+  return isReadonlyArray(value) && value.length >= 3;
+}
 
 function buildSpatialOcclusionIndex(model: Pick<ModelState, "elements">): SpatialOcclusionIndex {
   const elements = model.elements;
@@ -687,8 +688,7 @@ function buildSpatialOcclusionIndex(model: Pick<ModelState, "elements">): Spatia
     let maxX = -Infinity;
     let minY = Infinity;
     let maxY = -Infinity;
-    for (let i = 0; i < slab.outline.length; i++) {
-      const p = slab.outline[i]!;
+    for (const p of slab.outline) {
       if (p.x < minX) minX = p.x;
       if (p.x > maxX) maxX = p.x;
       if (p.y < minY) minY = p.y;
@@ -707,8 +707,7 @@ function buildSpatialOcclusionIndex(model: Pick<ModelState, "elements">): Spatia
     let maxX = -Infinity;
     let minY = Infinity;
     let maxY = -Infinity;
-    for (let i = 0; i < ceil.outline.length; i++) {
-      const p = ceil.outline[i]!;
+    for (const p of ceil.outline) {
       if (p.x < minX) minX = p.x;
       if (p.x > maxX) maxX = p.x;
       if (p.y < minY) minY = p.y;
@@ -727,42 +726,40 @@ function buildSpatialOcclusionIndex(model: Pick<ModelState, "elements">): Spatia
       isCeiling: true,
     });
   }
+  const levelZ: ReadonlyMap<unknown, number> = levels;
   for (const el of Object.values(elements)) {
-    const raw = el as unknown as {
-      kind?: string;
-      id?: string;
-      levelId?: string;
-      outline?: readonly Vec2[];
-      thicknessMm?: number;
-      baseOffsetMm?: number;
-      slope?: { directionDeg: number; rise: number };
-    };
-    if (typeof raw.kind !== "string" || !raw.kind.endsWith(".roof") || !isReadonlyArray(raw.outline) || raw.outline.length < 3) continue;
-    const baseZ = (raw.levelId ? levels.get(raw.levelId) : undefined) ?? resolveElementBaseZ(el, levels, sortedLevels);
-    const zBase = baseZ + (typeof raw.baseOffsetMm === "number" ? raw.baseOffsetMm : 0);
-    const thick = typeof raw.thicknessMm === "number" && raw.thicknessMm > 10 ? raw.thicknessMm : 200;
+    if (typeof el.kind !== "string" || !el.kind.endsWith(".roof")) continue;
+    const outline = storedField(el, "outline");
+    if (!isStoredOutline(outline)) continue;
+    const levelId = storedField(el, "levelId");
+    const baseOffsetMm = storedField(el, "baseOffsetMm");
+    const thicknessMm = storedField(el, "thicknessMm");
+    const baseZ = (levelId ? levelZ.get(levelId) : undefined) ?? resolveElementBaseZ(el, levels, sortedLevels);
+    const zBase = baseZ + (typeof baseOffsetMm === "number" ? baseOffsetMm : 0);
+    const thick = typeof thicknessMm === "number" && thicknessMm > 10 ? thicknessMm : 200;
     let minX = Infinity;
     let maxX = -Infinity;
     let minY = Infinity;
     let maxY = -Infinity;
-    for (let i = 0; i < raw.outline.length; i++) {
-      const p = raw.outline[i]!;
+    for (const p of outline) {
       if (p.x < minX) minX = p.x;
       if (p.x > maxX) maxX = p.x;
       if (p.y < minY) minY = p.y;
       if (p.y > maxY) maxY = p.y;
     }
     const spanMm = Math.max(maxX - minX, maxY - minY);
-    const riseExtra = raw.slope && Number.isFinite(raw.slope.rise) ? Math.abs(raw.slope.rise) * spanMm * 0.35 : 0;
+    const slope = storedField(el, "slope");
+    const rise = typeof slope === "object" && slope !== null ? storedField(slope, "rise") : undefined;
+    const riseExtra = typeof rise === "number" && Number.isFinite(rise) ? Math.abs(rise) * spanMm * 0.35 : 0;
     slabs.push({
-      id: raw.id ?? el.id,
+      id: el.id,
       zBottom: zBase - thick,
       zTop: zBase + riseExtra + thick,
       minX,
       maxX,
       minY,
       maxY,
-      outline: raw.outline,
+      outline,
       holes: [],
     });
   }
@@ -803,8 +800,7 @@ function buildSpatialOcclusionIndex(model: Pick<ModelState, "elements">): Spatia
     if (!wallGrid.empty) {
       const wBucket = gridBucket(wallGrid, cx, cy);
       if (wBucket) {
-        for (let i = 0; i < wBucket.length; i++) {
-          const w = wBucket[i]!;
+        for (const w of wBucket) {
           if (wallStamp[w.idx] === stamp) continue;
           wallStamp[w.idx] = stamp;
           if (w.maxX < minX || w.minX > maxX || w.maxY < minY || w.minY > maxY) continue;
@@ -821,8 +817,7 @@ function buildSpatialOcclusionIndex(model: Pick<ModelState, "elements">): Spatia
     if (!colGrid.empty) {
       const cBucket = gridBucket(colGrid, cx, cy);
       if (cBucket) {
-        for (let i = 0; i < cBucket.length; i++) {
-          const c = cBucket[i]!;
+        for (const c of cBucket) {
           if (colStamp[c.idx] === stamp) continue;
           colStamp[c.idx] = stamp;
           if (c.maxX < minX || c.minX > maxX || c.maxY < minY || c.minY > maxY) continue;
@@ -858,8 +853,7 @@ function buildSpatialOcclusionIndex(model: Pick<ModelState, "elements">): Spatia
     // 1. Intervening floor/roof slabs (and ceilings when `includeCeilings` is true)
     if (slabs.length > 0 && Math.abs(rz) > 1) {
       const includeCeilings = options?.includeCeilings ?? false;
-      for (let si = 0; si < slabs.length; si++) {
-        const s = slabs[si]!;
+      for (const s of slabs) {
         if (s.isCeiling && !includeCeilings) continue;
         if (s.zTop <= zLo + 20 || s.zBottom >= zHi - 20) continue;
         const zMid = (s.zBottom + s.zTop) * 0.5;
@@ -870,8 +864,8 @@ function buildSpatialOcclusionIndex(model: Pick<ModelState, "elements">): Spatia
         if (hx < s.minX || hx > s.maxX || hy < s.minY || hy > s.maxY) continue;
         if (!pointInPolygon2D(hx, hy, s.outline)) continue;
         let inHole = false;
-        for (let hi = 0; hi < s.holes.length; hi++) {
-          if (pointInPolygon2D(hx, hy, s.holes[hi]!)) {
+        for (const hole of s.holes) {
+          if (pointInPolygon2D(hx, hy, hole)) {
             inHole = true;
             break;
           }
@@ -950,8 +944,7 @@ function buildSpatialOcclusionIndex(model: Pick<ModelState, "elements">): Spatia
     if (colGrid.empty) return false;
     const cBucket = gridBucket(colGrid, cellCoord(x), cellCoord(y));
     if (!cBucket) return false;
-    for (let i = 0; i < cBucket.length; i++) {
-      const c = cBucket[i]!;
+    for (const c of cBucket) {
       if (x >= c.minX && x <= c.maxX && y >= c.minY && y <= c.maxY && z >= c.zMin && z <= c.zMax) return true;
     }
     return false;
@@ -974,8 +967,7 @@ function buildSpatialOcclusionIndex(model: Pick<ModelState, "elements">): Spatia
   ): boolean {
     const wBucket = gridBucket(wallGrid, cx, cy);
     if (!wBucket) return false;
-    for (let i = 0; i < wBucket.length; i++) {
-      const w = wBucket[i]!;
+    for (const w of wBucket) {
       if (wallStamp[w.idx] === stamp) continue;
       wallStamp[w.idx] = stamp;
       if (!w.isSolidOpaque) continue;
@@ -1164,8 +1156,7 @@ function affectsSpatialSurfaces(el: BimElement | undefined): boolean {
 registerRevisionCarry("spatial.surfaces", (from, to, changedIds) => {
   const prev = SPATIAL_SURFACE_CACHE.get(from);
   if (!prev) return;
-  for (let i = 0; i < changedIds.length; i++) {
-    const id = changedIds[i]!;
+  for (const id of changedIds) {
     if (affectsSpatialSurfaces(from[id]) || affectsSpatialSurfaces(to[id])) {
       return;
     }
@@ -1187,8 +1178,7 @@ function buildSpatialSurfaceIndex(model: Pick<ModelState, "elements">): SpatialS
     let maxX = -Infinity;
     let minY = Infinity;
     let maxY = -Infinity;
-    for (let i = 0; i < slab.outline.length; i++) {
-      const p = slab.outline[i]!;
+    for (const p of slab.outline) {
       if (p.x < minX) minX = p.x;
       if (p.x > maxX) maxX = p.x;
       if (p.y < minY) minY = p.y;
@@ -1214,8 +1204,7 @@ function buildSpatialSurfaceIndex(model: Pick<ModelState, "elements">): SpatialS
     let maxX = -Infinity;
     let minY = Infinity;
     let maxY = -Infinity;
-    for (let i = 0; i < clg.outline.length; i++) {
-      const p = clg.outline[i]!;
+    for (const p of clg.outline) {
       if (p.x < minX) minX = p.x;
       if (p.x > maxX) maxX = p.x;
       if (p.y < minY) minY = p.y;
@@ -1290,8 +1279,7 @@ function buildSpatialSurfaceIndex(model: Pick<ModelState, "elements">): SpatialS
       for (let cy = cy0; cy <= cy1; cy++) {
         const bucket = gridBucket(wallGrid, cx, cy);
         if (!bucket) continue;
-        for (let i = 0; i < bucket.length; i++) {
-          const w = bucket[i]!;
+        for (const w of bucket) {
           if (stampArr[w.idx] === stamp) continue;
           stampArr[w.idx] = stamp;
           if (w.maxX < minX || w.minX > maxX || w.maxY < minY || w.minY > maxY) continue;

@@ -540,8 +540,11 @@ function leastRingRotation(vertices: readonly string[]): string {
   return vertices.slice(start).concat(vertices.slice(0, start)).join(",");
 }
 
+type LonLat = readonly [lon: number, lat: number];
+
 // Use exact WGS84 vertices so identity is independent of the project transform.
-function ringKey(vertices: readonly string[]): string {
+function ringKey(lonLats: readonly LonLat[]): string {
+  const vertices = lonLats.map((lonLat) => JSON.stringify(lonLat));
   const ring = vertices.filter((vertex, i) => vertex !== vertices[i - 1]);
   if (ring[0] === ring[ring.length - 1]) ring.pop();
   const forward = leastRingRotation(ring);
@@ -549,28 +552,25 @@ function ringKey(vertices: readonly string[]): string {
   return `ring:${sha256HexOf(forward < reverse ? forward : reverse)}`;
 }
 
-function extractRingLocalMm(rawRing: unknown, origin: SiteGeoOrigin, vertices?: string[]): Vec2[] | null {
+function extractRingLocalMm(rawRing: unknown, origin: SiteGeoOrigin): { readonly outline: Vec2[]; readonly lonLats: LonLat[] } | null {
   if (!Array.isArray(rawRing) || rawRing.length < 3) return null;
   const pts: Vec2[] = [];
+  const lonLats: LonLat[] = [];
   for (const coord of rawRing) {
     if (!Array.isArray(coord) || coord.length < 2) continue;
     const lon = Number(coord[0]);
     const lat = Number(coord[1]);
     if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
-    vertices?.push(JSON.stringify([lon, lat]));
+    lonLats.push([lon, lat]);
     const local = wgs84ToLocalSiteMm(lat, lon, origin);
     const prev = pts[pts.length - 1];
     if (prev && Math.hypot(local.x - prev.x, local.y - prev.y) < 10) continue;
     pts.push(local);
   }
-  if (pts.length >= 2) {
-    const first = pts[0]!;
-    const last = pts[pts.length - 1]!;
-    if (Math.hypot(first.x - last.x, first.y - last.y) < 10) {
-      pts.pop();
-    }
-  }
-  return pts.length >= 3 ? pts : null;
+  const first = pts[0];
+  const last = pts.at(-1);
+  if (first && last && Math.hypot(first.x - last.x, first.y - last.y) < 10) pts.pop();
+  return pts.length >= 3 ? { outline: pts, lonLats } : null;
 }
 
 function polygonCentroid(ring: readonly Vec2[]): Vec2 {
@@ -710,22 +710,21 @@ export function prepareSiteMassingImport(
       };
     }
     for (let ri = 0; ri < exteriorRings.length; ri++) {
-      const vertices: string[] | undefined = sourceId === undefined ? [] : undefined;
-      const ring = extractRingLocalMm(exteriorRings[ri], origin, vertices);
+      const ring = extractRingLocalMm(exteriorRings[ri], origin);
       if (!ring) continue;
-      const c = polygonCentroid(ring);
+      const c = polygonCentroid(ring.outline);
       const distMm = Math.hypot(c.x - baseOriginX, c.y - baseOriginY);
       if (excludeRadiusMm > 0 && distMm < excludeRadiusMm) continue;
       const id = source && source.partCount > 1
         ? `${source.partPrefix.length + String(ri + 1).length > 120 ? source.overflowPrefix : source.partPrefix}${ri + 1}`
-        : singleId ?? footprintId(idPrefix, ringKey(vertices!));
+        : singleId ?? footprintId(idPrefix, ringKey(ring.lonLats));
       candidates.push({
         source,
         distMm,
         massing: {
           id,
           ...(label ? { label } : {}),
-          outline: ring,
+          outline: ring.outline,
           ...(baseElevationMm !== undefined ? { baseElevationMm } : {}),
           heightMm,
           ...(opts?.defaultMaterialId ? { materialId: opts.defaultMaterialId } : {}),
@@ -869,16 +868,15 @@ export function generateSyntheticSiteContextBundle(
         const hd = (b.dM * 1000) / 2;
         const cx = b.cxM * 1000;
         const cy = b.cyM * 1000;
+        const southwest = localSiteMmToWgs84(cx - hw, cy - hd, origin);
         const corners = [
-          localSiteMmToWgs84(cx - hw, cy - hd, origin),
+          southwest,
           localSiteMmToWgs84(cx + hw, cy - hd, origin),
           localSiteMmToWgs84(cx + hw, cy + hd, origin),
           localSiteMmToWgs84(cx - hw, cy + hd, origin),
+          southwest,
         ];
-        const ring = [
-          ...corners.map((c) => [c.longitudeDeg, c.latitudeDeg]),
-          [corners[0]!.longitudeDeg, corners[0]!.latitudeDeg],
-        ];
+        const ring = corners.map((c) => [c.longitudeDeg, c.latitudeDeg]);
         return {
           type: "Feature",
           id: b.id,

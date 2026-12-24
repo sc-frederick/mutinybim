@@ -94,35 +94,44 @@ function digest(snapshot: Snapshot): ScheduleBaselinePin {
   return { id: snapshot.id, revision: snapshot.revision, digest: `sha256:${sha256HexOf(canonicalJson(snapshot))}` };
 }
 
-function indexLanes(snapshot: Snapshot): ReadonlyMap<string, Lane> {
-  const lanes = new Map<string, Lane>();
+/** A lane linked to the lane it is nested in. */
+interface LaneNode {
+  readonly axis: Lane;
+  parent?: LaneNode;
+}
+
+function linkLanes(snapshot: Snapshot): readonly LaneNode[] {
+  const lanes = new Map<string, LaneNode>();
   let bandCount = 0;
   for (const axis of snapshot.lanes) {
     if (lanes.has(axis.id)) throw new Error(`The schedule repeats lane ${axis.id}.`);
-    lanes.set(axis.id, axis);
+    lanes.set(axis.id, { axis });
     bandCount += axis.bands.length;
     if (bandCount > MAX_BANDS) throw new Error(`Review at most ${MAX_BANDS} planned intervals in one schedule snapshot.`);
     if (new Set(axis.bands.map(({ id: bandId }) => bandId)).size !== axis.bands.length) throw new Error(`Lane ${axis.id} repeats an interval ID.`);
   }
-  for (const axis of lanes.values()) {
-    let parentId = axis.parentId;
+  for (const node of lanes.values()) {
+    const { axis } = node;
     const visited = new Set([axis.id]);
-    while (parentId) {
+    let child = node;
+    while (child.axis.parentId) {
+      const { parentId } = child.axis;
       if (visited.has(parentId)) throw new Error(`Lane ${axis.id} is in a nesting cycle.`);
       if (visited.size > MAX_DEPTH) throw new Error(`Lane ${axis.id} is nested too deeply.`);
       visited.add(parentId);
       const parent = lanes.get(parentId);
       if (!parent) throw new Error(`Lane ${axis.id} refers to missing parent ${parentId}.`);
-      parentId = parent.parentId;
+      child.parent = parent;
+      child = parent;
     }
   }
-  return lanes;
+  return [...lanes.values()];
 }
 
 /** Prepare a content pin. The caller supplies the approved record, not an instruction to approve one. */
 export function pinApprovedSchedule(input: unknown): ScheduleBaselinePin {
   const record = parsed(approval, input, "Approved baseline");
-  indexLanes(record);
+  linkLanes(record);
   return digest(record);
 }
 
@@ -140,13 +149,14 @@ function shift(value: string, count: number, unit: Lane["unit"]): string | null 
   return shifted.getUTCDate() === day ? dateText(shifted) : null;
 }
 
-function origins(lanes: ReadonlyMap<string, Lane>, anchor: string): (axis: Lane) => string | null {
-  const memo = new Map<string, string | null>();
-  function resolve(axis: Lane): string | null {
-    if (memo.has(axis.id)) return memo.get(axis.id)!;
-    const parentOrigin = axis.parentId ? resolve(lanes.get(axis.parentId)!) : anchor;
-    const own = parentOrigin ? shift(parentOrigin, axis.offset, axis.unit) : null;
-    memo.set(axis.id, own);
+function origins(anchor: string): (lane: LaneNode) => string | null {
+  const memo = new Map<LaneNode, string | null>();
+  function resolve(lane: LaneNode): string | null {
+    const known = memo.get(lane);
+    if (known !== undefined) return known;
+    const parentOrigin = lane.parent ? resolve(lane.parent) : anchor;
+    const own = parentOrigin ? shift(parentOrigin, lane.axis.offset, lane.axis.unit) : null;
+    memo.set(lane, own);
     return own;
   }
   return resolve;
@@ -187,10 +197,15 @@ function laneAt<R>(axis: Lane, origin: string | null, bands: readonly R[]): Sche
 }
 
 type ProposedLane = ScheduleRebasePreview["proposed"]["lanes"][number];
+/** One planned interval and the dependencies that join it to others. */
 interface Timing {
   readonly key: ActivityKey;
   readonly row: ScheduleRebaseChange;
   readonly lane: ProposedLane;
+  readonly inbound: { readonly link: Dependency; readonly prior: Timing }[];
+  readonly outbound: Timing[];
+  /** Inbound dependencies whose earlier interval isn't settled yet. */
+  remaining: number;
 }
 
 function timingKey({ laneId, bandId }: ActivityKey): string {
@@ -222,53 +237,44 @@ function scheduleDependencies(
   lanes: readonly ProposedLane[], logic: z.infer<typeof scheduleLogic>,
 ): { readonly lanes: readonly ProposedLane[]; readonly blockers: readonly ScheduleLogicBlocker[] } {
   const timings = new Map<string, Timing>();
-  const inbound = new Map<string, Dependency[]>();
-  const outbound = new Map<string, string[]>();
-  const remaining = new Map<string, number>();
-  const blocked = new Set<string>();
-  const changed = new Map<string, ScheduleRebaseChange>();
+  const blocked = new Set<Timing>();
+  const changed = new Map<ScheduleRebaseChange, ScheduleRebaseChange>();
   const blockers: ScheduleLogicBlocker[] = [];
   for (const lane of lanes) for (const row of lane.bands) {
     const key = { laneId: lane.id, bandId: row.id };
-    timings.set(timingKey(key), { key, row, lane });
+    timings.set(timingKey(key), { key, row, lane, inbound: [], outbound: [], remaining: 0 });
   }
   const linkIds = new Set<string>();
   for (const link of logic.dependencies) {
     if (linkIds.has(link.id)) throw new Error(`The schedule repeats dependency ${link.id}.`);
     linkIds.add(link.id);
-    const from = timingKey(link.from), to = timingKey(link.to);
-    const fromKnown = timings.has(from), toKnown = timings.has(to);
-    if (!fromKnown || !toKnown) {
-      if (!fromKnown) blockers.push({ kind: "unmapped_activity", activity: link.from, dependencyId: link.id });
-      if (!toKnown) blockers.push({ kind: "unmapped_activity", activity: link.to, dependencyId: link.id });
-      if (toKnown) blocked.add(to);
+    const from = timings.get(timingKey(link.from)), to = timings.get(timingKey(link.to));
+    if (!from || !to) {
+      if (!from) blockers.push({ kind: "unmapped_activity", activity: link.from, dependencyId: link.id });
+      if (!to) blockers.push({ kind: "unmapped_activity", activity: link.to, dependencyId: link.id });
+      if (to) blocked.add(to);
       continue;
     }
-    const before = inbound.get(to) ?? [];
-    before.push(link);
-    inbound.set(to, before);
-    const after = outbound.get(from) ?? [];
-    after.push(to);
-    outbound.set(from, after);
-    remaining.set(to, (remaining.get(to) ?? 0) + 1);
+    to.inbound.push({ link, prior: from });
+    from.outbound.push(to);
+    to.remaining++;
   }
-  const queue = [...timings.keys()].filter((key) => !remaining.has(key));
-  const done = new Set<string>();
-  for (let i = 0; i < queue.length; i++) {
-    const key = queue[i]!, timing = timings.get(key)!;
-    const { row, lane } = timing;
-    done.add(key);
+  // The loop below adds each interval once everything before it is settled.
+  const queue = [...timings.values()].filter((timing) => timing.remaining === 0);
+  const done = new Set<Timing>();
+  for (const timing of queue) {
+    const { key, row, lane } = timing;
+    done.add(timing);
     let periods = 0;
-    for (const link of inbound.get(key) ?? []) {
-      const priorKey = timingKey(link.from);
-      const prior = (changed.get(priorKey) ?? timings.get(priorKey)!.row).after;
+    for (const { link, prior: priorTiming } of timing.inbound) {
+      const prior = (changed.get(priorTiming.row) ?? priorTiming.row).after;
       const proposed = row.after;
       const stop = (kind: ScheduleLogicBlocker["kind"]) => {
-        blockers.push({ kind, activity: timing.key, dependencyId: link.id });
-        blocked.add(key);
+        blockers.push({ kind, activity: key, dependencyId: link.id });
+        blocked.add(timing);
       };
       if (link.lag.calendar !== "calendar_days") { stop("unsupported_calendar"); continue; }
-      if (blocked.has(priorKey) || prior.kind !== "dated") { stop("unresolved_dependency"); continue; }
+      if (blocked.has(priorTiming) || prior.kind !== "dated") { stop("unresolved_dependency"); continue; }
       if (proposed.kind !== "dated") { stop("unresolved_activity_window"); continue; }
       const earliest = addDays(link.relation[0] === "F" ? prior.endExclusive : prior.start, link.lag.days);
       if (!earliest) { stop("dependency_outside_calendar"); continue; }
@@ -279,26 +285,25 @@ function scheduleDependencies(
       if (steps === null || steps > 2400) { stop("dependency_outside_calendar"); continue; }
       periods = Math.max(periods, steps);
     }
-    if (periods > 0 && !blocked.has(key)) {
+    if (periods > 0 && !blocked.has(timing)) {
       const after = windowAt(lane.rebasedOrigin, lane, { ...row, start: row.start + periods, endExclusive: row.endExclusive + periods });
       if (after.kind !== "dated") {
-        blockers.push({ kind: "dependency_outside_calendar", activity: timing.key });
-        blocked.add(key);
+        blockers.push({ kind: "dependency_outside_calendar", activity: key });
+        blocked.add(timing);
       } else {
-        changed.set(key, { ...row, after, effect: rebaseEffect(row.phase, row.before, after), dependencyDelayPeriods: periods });
+        changed.set(row, { ...row, after, effect: rebaseEffect(row.phase, row.before, after), dependencyDelayPeriods: periods });
       }
     }
-    for (const next of outbound.get(key) ?? []) {
-      const count = remaining.get(next)! - 1;
-      remaining.set(next, count);
-      if (count === 0) queue.push(next);
+    for (const next of timing.outbound) {
+      next.remaining--;
+      if (next.remaining === 0) queue.push(next);
     }
   }
-  for (const [key, { key: activity }] of timings) {
-    if (!done.has(key)) blockers.push({ kind: "cycle_or_depends_on_cycle", activity });
+  for (const timing of timings.values()) {
+    if (!done.has(timing)) blockers.push({ kind: "cycle_or_depends_on_cycle", activity: timing.key });
   }
   return { blockers, lanes: lanes.map((lane) => ({
-    ...lane, bands: lane.bands.map((row) => changed.get(timingKey({ laneId: lane.id, bandId: row.id })) ?? row),
+    ...lane, bands: lane.bands.map((row) => changed.get(row) ?? row),
   })) };
 }
 
@@ -318,13 +323,15 @@ export function previewScheduleRebase(input: { readonly approved: unknown; reado
   if (logic && (logic.proposal.id !== proposedPin.id || logic.proposal.revision !== proposedPin.revision || logic.proposal.digest !== proposedPin.digest)) {
     throw new Error("Schedule dependencies must cite the exact working proposal ID, revision and digest.");
   }
-  const approvedOrigin = origins(indexLanes(approved), approved.anchor.date);
-  const proposedIndex = indexLanes(proposed);
-  const priorOrigin = origins(proposedIndex, proposed.anchor.date);
-  const nextOrigin = origins(proposedIndex, targetAnchor);
+  const approvedNodes = linkLanes(approved);
+  const proposedNodes = linkLanes(proposed);
+  const approvedOrigin = origins(approved.anchor.date);
+  const priorOrigin = origins(proposed.anchor.date);
+  const nextOrigin = origins(targetAnchor);
   let needsReview = false;
-  const approvedLanes = approved.lanes.map((axis) => {
-    const origin = approvedOrigin(axis);
+  const approvedLanes = approvedNodes.map((node) => {
+    const { axis } = node;
+    const origin = approvedOrigin(node);
     const bands = axis.bands.map((range) => {
       const window = windowAt(origin, axis, range);
       if (window.kind === "unresolved") needsReview = true;
@@ -332,8 +339,9 @@ export function previewScheduleRebase(input: { readonly approved: unknown; reado
     });
     return laneAt(axis, origin, bands);
   });
-  const anchorLanes = proposed.lanes.map((axis) => {
-    const origin = priorOrigin(axis), rebasedOrigin = nextOrigin(axis);
+  const anchorLanes = proposedNodes.map((node) => {
+    const { axis } = node;
+    const origin = priorOrigin(node), rebasedOrigin = nextOrigin(node);
     const rows = axis.bands.map((range): ScheduleRebaseChange => {
       const before = windowAt(origin, axis, range);
       const after = range.phase === "pre_implementation" ? { ...before } : windowAt(rebasedOrigin, axis, range);
