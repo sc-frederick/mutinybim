@@ -5,7 +5,7 @@ import { disciplineListCovers } from "../disciplines/registry";
 import { DEFAULT_ANNOTATION_CROP_OFFSET_MM, dualScaleLabel, resolveViewElement, scaleLabel, viewportHasTitle, viewportTitleShows, type CalloutSpec, type DrawingItem, type ViewProps, type Viewport, type ViewportTitle } from "../documents";
 import { cleanPolygon, isAxisAlignedRectPolygon, polygonBounds } from "../drawing/polygon-clip";
 import { NORTH_ARROW_RADIUS_MM, drawNorthArrow, viewportNorthArrow } from "../drawing/north";
-import { STANDARD_SHEET_CAP_RATIO, printedTextBox, usesCourier } from "../drawing/printed-text";
+import { STANDARD_SHEET_CAP_RATIO, printedTextBox, textMaskReach, usesCourier } from "../drawing/printed-text";
 import type { Primitive } from "../drawing/sheet";
 import { normalizeLevelName, viewLevelNames } from "../levels";
 import { resolveTextStyle, type ResolvedTextLook } from "../organization/model";
@@ -760,16 +760,21 @@ const titleRuleGapMm = (look: ViewTitleLook): number => 1.5 * Math.max(1, look.n
 /** Where the text starts after a number bubble, clear of an opaque background. */
 const bubbleTextOffsetMm = (look: ViewTitleLook): number => HEAD_RADIUS_MM * 2 + Math.max(2.5, look.nameSizeMm * 0.22 + 0.5);
 
-/** Whether a title in this look can take more room than the standard one: larger letters, or wider ones. */
-export const viewTitleNeedsRoom = (look: ViewTitleLook): boolean => look.nameSizeMm > STANDARD_VIEW_TITLE.nameSizeMm || usesCourier(look.fontFamily);
+/** Whether a title in this look can take more room than the standard one: larger or wider letters, or an opaque background. */
+export const viewTitleNeedsRoom = (look: ViewTitleLook): boolean => look.mask || look.nameSizeMm > STANDARD_VIEW_TITLE.nameSizeMm || usesCourier(look.fontFamily);
 
 /** How far a title's text runs from the left edge of its frame, paper mm; 0 for a look no wider than the standard one. */
 function viewTitleWidthMm(look: ViewTitleLook, title: ViewportTitle | undefined, viewName: string, hasBackRef: boolean, scaleText: string): number {
   if (!viewTitleNeedsRoom(look) || !viewportHasTitle(title)) return 0;
   const shown = viewportTitleShows(title);
   const bubble = hasBackRef && shown.number;
-  const measured = (text: string, sizeMm: number, bold: boolean) =>
-    Math.max(paperTextWidth(text, sizeMm, bold), usesCourier(look.fontFamily) ? (text.length * 0.6 * sizeMm) / STANDARD_SHEET_CAP_RATIO : 0);
+  const measured = (text: string, size: number, bold: boolean) => {
+    const width = paperTextWidth(text, size, bold);
+    if (!look.mask) return Math.max(width, usesCourier(look.fontFamily) ? (text.length * 0.6 * size) / STANDARD_SHEET_CAP_RATIO : 0);
+    // The background behind narrow letters can extend well past their glyphs.
+    const box = printedTextBox({ kind: "text", at: { x: 0, y: 0 }, anchor: "start", text, size, bold, mask: true, ...(look.fontFamily ? { fontFamily: look.fontFamily } : {}) });
+    return Math.max(width, ...box.map((p) => p.x));
+  };
   const name = shown.name ? (look.uppercase ? viewName.toUpperCase() : viewName) : "";
   const heading = `${shown.number && !bubble ? "00  " : ""}${name}`;
   return (bubble ? bubbleTextOffsetMm(look) : 0) + Math.max(measured(heading, look.nameSizeMm, look.bold), shown.scale ? measured(scaleText, look.scaleSizeMm, false) : 0);
@@ -825,8 +830,10 @@ export function viewportTitleLayout(
   const autoRuleEnd = bubble ? Math.max(left + defaultRuleLen, textX + Math.max(shownName.length * 2.2, 48)) : Math.max(left + defaultRuleLen, left + Math.max((shownName.length + 3) * 2.2, 48));
   const ruleEndX = viewport.titleRuleMm !== undefined ? ruleStartX + Math.max(20, viewport.titleRuleMm) : Math.max(autoRuleEnd, textEndX);
   const titleEndX = Math.max(ruleEndX, textEndX);
-  const textTop = titleY - (look.nameSizeMm + 1);
-  const textBot = shown.scale ? scaleY + 2 : ruleY + 2;
+  const mask = look.mask ? textMaskReach(look.nameSizeMm) : undefined;
+  const leftPad = bubble ? 1.5 : Math.max(1.5, mask?.side ?? 0);
+  const textTop = titleY - (look.nameSizeMm + Math.max(1, mask?.above ?? 0));
+  const textBot = shown.scale ? scaleY + (look.mask ? Math.max(2, textMaskReach(look.scaleSizeMm).below) : 2) : ruleY + 2;
   const hitTop = bubble ? Math.min(textTop, ruleY - HEAD_RADIUS_MM - 1) : textTop;
   const hitBot = bubble ? Math.max(textBot, ruleY + HEAD_RADIUS_MM + 1) : textBot;
   return {
@@ -844,7 +851,7 @@ export function viewportTitleLayout(
     ruleStartX,
     ruleEndX,
     ruleY,
-    hitRect: { x: left - 1.5, y: hitTop, w: Math.max(24, titleEndX - left + 3), h: hitBot - hitTop },
+    hitRect: { x: left - leftPad, y: hitTop, w: Math.max(24, titleEndX - left + leftPad + 1.5), h: hitBot - hitTop },
   };
 }
 

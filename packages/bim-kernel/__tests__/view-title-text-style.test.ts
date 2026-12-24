@@ -125,6 +125,37 @@ describe("view title text type", () => {
     }
   });
 
+  it.each([3.5, 10, 20])("keeps a %s mm title with narrow letters and its background inside the pick area and clear of the north arrow", (textSizeMm) => {
+    const make = (background: "opaque" | "transparent") => run([
+      ...placed,
+      { type: "set_view_crop", viewId: "v-1", crop: { min: { x: 0, y: 0 }, max: { x: 1500, y: 1500 } } },
+      { type: "rename_view", viewId: "v-1", name: "I".repeat(20) },
+      { type: "set_viewport_title", viewportId: "vp-1", title: "no_scale" },
+      style({ textSizeMm, background }),
+    ]);
+    const model = make("opaque");
+    const t = layout(model);
+    const clear = make("transparent");
+    expect(text(clear, /I{20}$/).mask).not.toBe(true);
+    expect(t.ruleEndX).toBeGreaterThan(layout(clear).ruleEndX);
+    const heading = text(model, /I{20}$/);
+    // The SVG uses a character-count background even when the glyphs are narrow.
+    const end = heading.at.x + heading.text.length * textSizeMm * 0.64 + textSizeMm * 0.22;
+    expect(heading.mask).toBe(true);
+    expect(t.ruleEndX).toBeGreaterThanOrEqual(end);
+    expect(t.northArrowCenter.x - 6).toBeGreaterThan(end);
+    expect(t.hitRect.x + t.hitRect.w).toBeGreaterThanOrEqual(end);
+    expect(t.hitRect.x).toBeLessThanOrEqual(heading.at.x - textSizeMm * 0.22);
+    expect(t.hitRect.y).toBeLessThanOrEqual(heading.at.y - textSizeMm * 1.16 + 1e-9);
+  });
+
+  it("includes the background below a large scale line in the pick area", () => {
+    const model = run([...placed, style({ textSizeMm: 20, background: "opaque" })]);
+    const { hitRect } = layout(model);
+    const scale = text(model, /^SCALE/);
+    expect(hitRect.y + hitRect.h).toBeGreaterThanOrEqual(scale.at.y + scale.size * 0.4 - 1e-9);
+  });
+
   it("moves nothing on a view that prints no title", () => {
     const none: Command = { type: "set_viewport_title", viewportId: "vp-1", title: "none" };
     expect(layout(run([...placed, none, style({ textSizeMm: 20 })]))).toEqual(layout(run([...placed, none])));
