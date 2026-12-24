@@ -132,11 +132,8 @@ function finiteNum(v: unknown, fallback = 0): number {
 }
 
 function toTwelveMonths(values: readonly number[]): TwelveMonthNumbers {
-  const out: number[] = [];
-  for (let i = 0; i < 12; i += 1) {
-    out.push(roundN(Math.max(0, values[i] ?? 0), 2));
-  }
-  return out as unknown as TwelveMonthNumbers;
+  const month = (i: number): number => roundN(Math.max(0, values[i] ?? 0), 2);
+  return [month(0), month(1), month(2), month(3), month(4), month(5), month(6), month(7), month(8), month(9), month(10), month(11)];
 }
 
 function splitCsvLine(line: string): string[] {
@@ -144,7 +141,7 @@ function splitCsvLine(line: string): string[] {
   let cur = "";
   let inQuotes = false;
   for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i]!;
+    const ch = line.charAt(i);
     if (ch === '"') {
       if (inQuotes && line[i + 1] === '"') {
         cur += '"';
@@ -176,8 +173,8 @@ function unitScaleToKwh(headerOrUnit: string): number {
 function parseMonthIndexFromLabel(raw: string): number | null {
   const s = raw.trim().toLowerCase();
   const names = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-  for (let i = 0; i < 12; i += 1) {
-    if (s.startsWith(names[i]!)) return i;
+  for (const [i, name] of names.entries()) {
+    if (s.startsWith(name)) return i;
   }
   const mSlash = s.match(/^(\d{1,2})\//);
   if (mSlash) {
@@ -461,22 +458,28 @@ export function parseAnnualEnergyResults(
     }
 
     if (hasTabularMonthly && !hasSummaryMonthly) {
-      for (let i = 0; i < 12; i += 1) {
-        monthly[i] = tabularMonthly[i]!;
-      }
+      for (const [i, kwh] of tabularMonthly.entries()) monthly[i] = kwh;
     }
   }
 
   // 3. Parse EnergyPlus meter CSV (`eplusmtr.csv`)
   if (meterCsv) {
     if (!summaryJson && !tabularCsv) source = "energyplus_csv";
-    const lines = meterCsv.split(/\r?\n/).filter((l) => l.trim().length > 0);
-    if (lines.length >= 2) {
-      const headers = splitCsvLine(lines[0]!);
-      const elecIdx = headers.findIndex((h) => /electricity:facility/i.test(h));
-      const gasIdx = headers.findIndex((h) => /naturalgas:facility|gas:facility/i.test(h));
-      const distCoolIdx = headers.findIndex((h) => /districtcooling:facility/i.test(h));
-      const distHeatIdx = headers.findIndex((h) => /districtheating.*:facility/i.test(h));
+    const [headerLine, ...rows] = meterCsv.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (headerLine !== undefined && rows.length > 0) {
+      const headers = splitCsvLine(headerLine);
+      /** Reads one meter's kWh from a row's cells; always 0 when the file has no such meter. */
+      const meterReader = (meter: RegExp): ((cells: readonly string[]) => number) => {
+        const column = headers.findIndex((h) => meter.test(h));
+        const header = headers[column];
+        if (header === undefined) return () => 0;
+        const scale = unitScaleToKwh(header);
+        return (cells) => finiteNum(cells[column], 0) * scale;
+      };
+      const electricityKwh = meterReader(/electricity:facility/i);
+      const gasKwh = meterReader(/naturalgas:facility|gas:facility/i);
+      const districtCoolingKwh = meterReader(/districtcooling:facility/i);
+      const districtHeatingKwh = meterReader(/districtheating.*:facility/i);
 
       let mtrElec = 0;
       let mtrGas = 0;
@@ -484,16 +487,16 @@ export function parseAnnualEnergyResults(
       const meterMonthly = new Array<number>(12).fill(0);
       let hasMeterMonthly = false;
 
-      for (let r = 1; r < lines.length; r += 1) {
-        const cells = splitCsvLine(lines[r]!);
+      for (const row of rows) {
+        const cells = splitCsvLine(row);
         const dateCell = cells[0] ?? "";
         if (isDesignDayOrSizingTimestamp(dateCell)) continue;
         const mIdx = parseMonthIndexFromLabel(dateCell);
         if (mIdx === null) continue;
-        const eVal = elecIdx >= 0 ? finiteNum(cells[elecIdx], 0) * unitScaleToKwh(headers[elecIdx]!) : 0;
-        const gVal = gasIdx >= 0 ? finiteNum(cells[gasIdx], 0) * unitScaleToKwh(headers[gasIdx]!) : 0;
-        const dcVal = distCoolIdx >= 0 ? finiteNum(cells[distCoolIdx], 0) * unitScaleToKwh(headers[distCoolIdx]!) : 0;
-        const dhVal = distHeatIdx >= 0 ? finiteNum(cells[distHeatIdx], 0) * unitScaleToKwh(headers[distHeatIdx]!) : 0;
+        const eVal = electricityKwh(cells);
+        const gVal = gasKwh(cells);
+        const dcVal = districtCoolingKwh(cells);
+        const dhVal = districtHeatingKwh(cells);
         const mTotal = eVal + gVal + dcVal + dhVal;
         meterMonthly[mIdx] = (meterMonthly[mIdx] ?? 0) + mTotal;
         hasMeterMonthly = true;
@@ -504,9 +507,7 @@ export function parseAnnualEnergyResults(
 
       // Replace prior summary/tabular monthly bins with authoritative meter CSV values (no double-counting).
       if (hasMeterMonthly) {
-        for (let i = 0; i < 12; i += 1) {
-          monthly[i] = meterMonthly[i]!;
-        }
+        for (const [i, kwh] of meterMonthly.entries()) monthly[i] = kwh;
       }
       if (electricityTotalKwh === 0 && mtrElec > 0) electricityTotalKwh = mtrElec;
       if (fuelTotalKwh === 0 && mtrGas > 0) fuelTotalKwh = mtrGas;
@@ -943,8 +944,9 @@ function estimateScenarioCapex(
     } else {
       for (const sel of overlay.selectors ?? []) {
         const key = sel.typeId ?? sel.materialLayerSetId;
-        if (key && unitCosts[key] !== undefined && Number.isFinite(unitCosts[key])) {
-          sum += unitCosts[key]! * changedIds.length;
+        const rate = key ? unitCosts[key] : undefined;
+        if (rate !== undefined && Number.isFinite(rate)) {
+          sum += rate * changedIds.length;
           matched = true;
           break;
         }
@@ -952,8 +954,9 @@ function estimateScenarioCapex(
       if (!matched) {
         for (const ov of overlay.overrides ?? []) {
           const key = ov.typeId ?? ov.materialLayerSetId;
-          if (key && unitCosts[key] !== undefined && Number.isFinite(unitCosts[key])) {
-            sum += unitCosts[key]!;
+          const rate = key ? unitCosts[key] : undefined;
+          if (rate !== undefined && Number.isFinite(rate)) {
+            sum += rate;
             matched = true;
           }
         }

@@ -62,7 +62,7 @@ The file is left out, with a warning, when it is larger than `THERMAL_WORKER_MAX
 | Status | Meaning |
 | --- | --- |
 | `200` | Simulation completed and produced `eplustbl.json` and/or `eplustbl.csv`. |
-| `400` | Invalid JSON body, missing `epJson` object or weather-file run without EPW data. |
+| `400` | Invalid JSON body, missing `epJson` object, a field of the wrong type (`"designDayOnly": "true"`) or weather-file run without EPW data. |
 | `401` | Missing or invalid Bearer token (when `THERMAL_WORKER_API_KEY` or `THERMAL_WORKER_REQUIRE_AUTH=true` is configured). |
 | `413` | Request body exceeded the 10 MB limit. |
 | `500` | Simulation exited non-zero, timed out, or failed to emit tabular output. |
@@ -108,7 +108,7 @@ When `THERMAL_WORKER_URL` is unset, hosts can also use `detectEnergyPlusBinary()
 
 ### AWS Lambda Container Image (Scale-to-Zero)
 
-`src/lambda.ts` exports a zero-dependency `handler(event)` compatible with AWS Lambda Function URLs and API Gateway HTTP API v2 (`GET /health` and `POST /v1/run`).
+`src/lambda.ts` exports a `handler(event)` compatible with AWS Lambda Function URLs and API Gateway HTTP API v2 (`GET /health` and `POST /v1/run`).
 
 To package the image for AWS Lambda, layer `aws-lambda-ric` on top of the base image and override the container entrypoint and command:
 

@@ -23,7 +23,8 @@
     "test": "jest --runInBand __tests__/runner.test.ts"
   },
   "dependencies": {
-    "tsx": "4.23.15"
+    "tsx": "4.23.15",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "22.20.7"

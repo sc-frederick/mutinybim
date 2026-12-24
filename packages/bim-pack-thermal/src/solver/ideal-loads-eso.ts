@@ -44,7 +44,7 @@ export interface IdealLoadsEsoReading {
 }
 
 const VARIABLE_ORDER = Object.keys(IDEAL_LOADS_REPORT_VARIABLES) as IdealLoadsReportVariable[];
-const VARIABLE_INDEX = new Map<string, number>(VARIABLE_ORDER.map((key, i) => [IDEAL_LOADS_REPORT_VARIABLES[key].toUpperCase(), i]));
+const VARIABLE_BY_NAME = new Map<string, IdealLoadsReportVariable>(VARIABLE_ORDER.map((key) => [IDEAL_LOADS_REPORT_VARIABLES[key].toUpperCase(), key]));
 const COOLING_VARIABLES: readonly IdealLoadsReportVariable[] = [
   "coilSensibleCooling",
   "coilLatentCooling",
@@ -52,16 +52,23 @@ const COOLING_VARIABLES: readonly IdealLoadsReportVariable[] = [
   "outdoorAirLatentCooling",
   "outdoorAirFlow",
 ];
-const COOLING_INDEXES = COOLING_VARIABLES.map((key) => VARIABLE_ORDER.indexOf(key));
-const IDX = Object.fromEntries(VARIABLE_ORDER.map((key, i) => [key, i])) as Record<IdealLoadsReportVariable, number>;
+/** One timestep before any of its rates has been read. */
+const NOTHING_READ: Readonly<Record<IdealLoadsReportVariable, number>> = {
+  coilSensibleCooling: Number.NaN,
+  coilLatentCooling: Number.NaN,
+  outdoorAirSensibleCooling: Number.NaN,
+  outdoorAirLatentCooling: Number.NaN,
+  outdoorAirFlow: Number.NaN,
+  coilHeating: Number.NaN,
+};
 const DATA_DICTIONARY_END = "End of Data Dictionary";
 const DATA_END = "End of Data";
 /** ESO record codes 1 to 6 are the environment and time-stamp lines; report variables start above them. */
 const FIRST_VARIABLE_CODE = 7;
 
 interface SystemState {
-  row: Float64Array;
-  seenVariables: Set<number>;
+  row: Record<IdealLoadsReportVariable, number>;
+  seenVariables: Set<IdealLoadsReportVariable>;
   incomplete: boolean;
   cooling: IdealLoadsCoolingPeak | null;
   coolingTotalW: number;
@@ -78,10 +85,9 @@ export function readIdealLoadsDesignDayPeaks(esoText: string): IdealLoadsEsoRead
   }
 
   // Report code -> the system it belongs to and which of our variables it is.
-  const codes = new Map<number, { readonly system: string; readonly variable: number }>();
+  const codes = new Map<number, { readonly state: SystemState; readonly variable: IdealLoadsReportVariable }>();
   const states = new Map<string, SystemState>();
-  for (let i = 0; i < dictionaryEnd; i++) {
-    const line = lines[i]!;
+  for (const line of lines.slice(0, dictionaryEnd)) {
     const first = line.indexOf(",");
     const second = line.indexOf(",", first + 1);
     const third = line.indexOf(",", second + 1);
@@ -89,23 +95,23 @@ export function readIdealLoadsDesignDayPeaks(esoText: string): IdealLoadsEsoRead
     const code = Number(line.slice(0, first));
     if (!Number.isInteger(code) || code < FIRST_VARIABLE_CODE || line.slice(first + 1, second) !== "1") continue;
     const unitAt = line.indexOf(" [", third);
-    const variable = VARIABLE_INDEX.get(line.slice(third + 1, unitAt < 0 ? undefined : unitAt).trim().toUpperCase());
+    const variable = VARIABLE_BY_NAME.get(line.slice(third + 1, unitAt < 0 ? undefined : unitAt).trim().toUpperCase());
     if (variable === undefined) continue;
     const system = line.slice(second + 1, third).trim().toUpperCase();
     // A rate with different units or a different reporting interval cannot
     // be combined with the other values at the design timestep.
-    const unit = variable === IDX.outdoorAirFlow ? "m3/s" : "W";
+    const unit = variable === "outdoorAirFlow" ? "m3/s" : "W";
     const detail = line.slice(unitAt).trim();
     if (!detail.startsWith(`[${unit}]`) || !/!TimeStep\b/i.test(detail)) {
-      problems.push(`${system}: expected [${unit}] at each timestep for ${VARIABLE_ORDER[variable]}.`);
+      problems.push(`${system}: expected [${unit}] at each timestep for ${variable}.`);
       continue;
     }
-    codes.set(code, { system, variable });
     let state = states.get(system);
     if (!state) {
-      state = { row: new Float64Array(VARIABLE_ORDER.length).fill(Number.NaN), seenVariables: new Set(), incomplete: false, cooling: null, coolingTotalW: -1, heating: null };
+      state = { row: { ...NOTHING_READ }, seenVariables: new Set(), incomplete: false, cooling: null, coolingTotalW: -1, heating: null };
       states.set(system, state);
     }
+    codes.set(code, { state, variable });
     state.seenVariables.add(variable);
   }
   if (codes.size === 0) {
@@ -121,33 +127,32 @@ export function readIdealLoadsDesignDayPeaks(esoText: string): IdealLoadsEsoRead
       const row = state.row;
       // A missing sample could be the peak. Do not substitute the greatest
       // complete row and treat it as a solved load.
-      if (!COOLING_INDEXES.every((i) => Number.isFinite(row[i])) || !Number.isFinite(row[IDX.coilHeating])) {
+      if (!COOLING_VARIABLES.every((key) => Number.isFinite(row[key])) || !Number.isFinite(row.coilHeating)) {
         state.incomplete = true;
       } else {
-        const total = row[IDX.coilSensibleCooling]! + row[IDX.coilLatentCooling]!;
+        const total = row.coilSensibleCooling + row.coilLatentCooling;
         if (total > state.coolingTotalW) {
           state.coolingTotalW = total;
           state.cooling = {
             environment,
             at,
-            coilSensibleW: row[IDX.coilSensibleCooling]!,
-            coilLatentW: row[IDX.coilLatentCooling]!,
-            outdoorAirSensibleW: row[IDX.outdoorAirSensibleCooling]!,
-            outdoorAirLatentW: row[IDX.outdoorAirLatentCooling]!,
-            outdoorAirM3PerS: row[IDX.outdoorAirFlow]!,
+            coilSensibleW: row.coilSensibleCooling,
+            coilLatentW: row.coilLatentCooling,
+            outdoorAirSensibleW: row.outdoorAirSensibleCooling,
+            outdoorAirLatentW: row.outdoorAirLatentCooling,
+            outdoorAirM3PerS: row.outdoorAirFlow,
           };
         }
       }
-      const heating = row[IDX.coilHeating]!;
+      const heating = row.coilHeating;
       if (Number.isFinite(heating) && heating > (state.heating?.coilHeatingW ?? -1)) {
         state.heating = { environment, at, coilHeatingW: heating };
       }
-      row.fill(Number.NaN);
+      Object.assign(row, NOTHING_READ);
     }
   };
 
-  for (let i = dictionaryEnd + 1; i < lines.length; i++) {
-    const line = lines[i]!;
+  for (const line of lines.slice(dictionaryEnd + 1)) {
     if (line === DATA_END) {
       sawEnd = true;
       break;
@@ -171,9 +176,9 @@ export function readIdealLoadsDesignDayPeaks(esoText: string): IdealLoadsEsoRead
       const next = line.indexOf(",", comma + 1);
       const raw = line.slice(comma + 1, next < 0 ? undefined : next).trim();
       const value = raw ? Number(raw) : Number.NaN;
-      const state = states.get(target.system)!;
-      if (!Number.isFinite(value) || value < 0 || Number.isFinite(state.row[target.variable])) state.incomplete = true;
-      else state.row[target.variable] = value;
+      const { state, variable } = target;
+      if (!Number.isFinite(value) || value < 0 || Number.isFinite(state.row[variable])) state.incomplete = true;
+      else state.row[variable] = value;
     } else {
       // Daily, monthly, run-period and annual time stamps: not a timestep row.
       closeTimestep();
@@ -188,7 +193,7 @@ export function readIdealLoadsDesignDayPeaks(esoText: string): IdealLoadsEsoRead
 
   const systems = new Map<string, IdealLoadsDesignDayPeaks>();
   for (const [system, state] of states) {
-    const missing = VARIABLE_ORDER.filter((_, i) => !state.seenVariables.has(i)).map((key) => IDEAL_LOADS_REPORT_VARIABLES[key]);
+    const missing = VARIABLE_ORDER.filter((key) => !state.seenVariables.has(key)).map((key) => IDEAL_LOADS_REPORT_VARIABLES[key]);
     if (missing.length > 0) problems.push(`${system}: EnergyPlus did not report ${missing.join(", ")}.`);
     if (state.incomplete) {
       problems.push(`${system}: incomplete or invalid timestep data could hide the design peak. No coil loads were used.`);

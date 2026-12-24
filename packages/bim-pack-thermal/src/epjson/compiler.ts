@@ -624,11 +624,9 @@ function resolveSurfaceConstruction(
   }
 
   if (resolved.layers.length > 0 && !reg.constructions[resolved.constructionName]) {
-    const entry: Record<string, unknown> = { outside_layer: resolved.layers[0]!.epMaterialName };
-    for (let i = 1; i < resolved.layers.length; i++) {
-      entry[`layer_${i + 1}`] = resolved.layers[i]!.epMaterialName;
-    }
-    reg.constructions[resolved.constructionName] = entry;
+    reg.constructions[resolved.constructionName] = Object.fromEntries(
+      resolved.layers.map((layer, i) => [i === 0 ? "outside_layer" : `layer_${i + 1}`, layer.epMaterialName]),
+    );
   }
 
   return resolved;
@@ -1356,16 +1354,14 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
   // First pass: resolve each pending surface's final EnergyPlus boundary condition and
   // pre-allocate sub-surface names so interzone ("Surface") sub-surfaces can pair reciprocally
   // via `outside_boundary_condition_object` (required by EnergyPlus GetSurfaceData).
-  const surfaceBc = new Map<
-    string,
-    {
-      outsideBoundaryCondition: string;
-      sunExposure: "SunExposed" | "NoSun";
-      windExposure: "WindExposed" | "NoWind";
-      outsideBoundaryConditionObject: string | undefined;
-      useAirBoundaryConstruction: boolean;
-    }
-  >();
+  const boundSurfaces: {
+    ps: PendingSurface;
+    outsideBoundaryCondition: string;
+    sunExposure: "SunExposed" | "NoSun";
+    windExposure: "WindExposed" | "NoWind";
+    outsideBoundaryConditionObject: string | undefined;
+    useAirBoundaryConstruction: boolean;
+  }[] = [];
   let usedAirBoundaryConstruction = false;
   const AIR_BOUNDARY_CONSTRUCTION_NAME = "Const_AirBoundary";
   // Map `surfaceName::elementId` -> pre-allocated fenestration name for reciprocal interzone pairing.
@@ -1470,7 +1466,8 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
         break;
       }
     }
-    surfaceBc.set(ps.name, {
+    boundSurfaces.push({
+      ps,
       outsideBoundaryCondition,
       sunExposure,
       windExposure,
@@ -1506,10 +1503,8 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
   }
 
   // Emit BuildingSurface:Detailed and FenestrationSurface:Detailed
-  for (const ps of pendingSurfaces) {
+  for (const { ps, outsideBoundaryCondition, sunExposure, windExposure, outsideBoundaryConditionObject, useAirBoundaryConstruction } of boundSurfaces) {
     const { surface } = ps;
-    const bc = surfaceBc.get(ps.name)!;
-    const { outsideBoundaryCondition, sunExposure, windExposure, outsideBoundaryConditionObject, useAirBoundaryConstruction } = bc;
 
     const ordered = surfaceTypeOf(surface.category) === "Wall" ? lowerLeftFirst(surface.verticesMm) : surface.verticesMm;
     const surfEntry: Record<string, unknown> = {
@@ -1576,9 +1571,7 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
       if (sub.role === "open" && outsideBoundaryCondition === "Outdoors") {
         warnings.push(`Opening ${sub.elementId} is a hole in exterior wall surface ${ps.name} with no door or window in it, so it is written as glass (${subConstructionName}). If the room goes on past it, draw the room out to the real exterior wall, so the doors and windows there count.`);
       }
-      const maxVerts = Math.min(fitted.length, 4);
-      for (let i = 0; i < maxVerts; i++) {
-        const v = fitted[i]!;
+      for (const [i, v] of fitted.slice(0, 4).entries()) {
         fenEntry[`vertex_${i + 1}_x_coordinate`] = roundN(v[0] / 1000, 4);
         fenEntry[`vertex_${i + 1}_y_coordinate`] = roundN(v[1] / 1000, 4);
         fenEntry[`vertex_${i + 1}_z_coordinate`] = roundN(v[2] / 1000, 4);

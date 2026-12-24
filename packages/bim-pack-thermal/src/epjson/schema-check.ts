@@ -9,6 +9,8 @@
  * broken cross-object references, or invalid design-day ranges.
  */
 
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
+
 export interface EpJsonValidationIssue {
   readonly code: string;
   readonly path: string;
@@ -74,9 +76,7 @@ function polygonArea3D(pts: readonly Point3[]): number {
   let nx = 0;
   let ny = 0;
   let nz = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i]!;
-    const b = pts[(i + 1) % pts.length]!;
+  for (const [a, b] of closedEdges(pts)) {
     nx += (a.y - b.y) * (a.z + b.z);
     ny += (a.z - b.z) * (a.x + b.x);
     nz += (a.x - b.x) * (a.y + b.y);

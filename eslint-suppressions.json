@@ -109,16 +109,6 @@
       "count": 2
     }
   },
-  "packages/bim-calc/src/demand/profile.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 20
-    }
-  },
-  "packages/bim-calc/src/demand/registry.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
-    }
-  },
   "packages/bim-cli/src/audience-preflight.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 1
@@ -2817,75 +2807,6 @@
       "count": 2
     }
   },
-  "packages/bim-pack-thermal/src/envelope-summary.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 8
-    }
-  },
-  "packages/bim-pack-thermal/src/epjson/annual-and-scenarios.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 12
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-thermal/src/epjson/annual-run-period.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 14
-    }
-  },
-  "packages/bim-pack-thermal/src/epjson/compiler.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 4
-    }
-  },
-  "packages/bim-pack-thermal/src/epjson/curves-and-schedules.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-thermal/src/epjson/fenestration-fit.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-pack-thermal/src/epjson/hvac-topology.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 24
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-thermal/src/epjson/schema-check.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-pack-thermal/src/solver/analytical-design-day.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-pack-thermal/src/solver/ideal-loads-eso.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 11
-    }
-  },
-  "packages/bim-pack-thermal/src/solver/native-design-day.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 9
-    }
-  },
-  "packages/bim-pack-thermal/src/solver/wasm-worker.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
   "packages/bim-schedules-ui/src/apply-patch.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 6
@@ -3262,30 +3183,6 @@
   },
   "services/bim-authority/src/server.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "services/thermal-worker/src/lambda.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    },
-    "permitzip-mutinybim-data/no-unchecked-json": {
-      "count": 1
-    }
-  },
-  "services/thermal-worker/src/runner.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "services/thermal-worker/src/server.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    },
-    "permitzip-mutinybim-data/no-unchecked-json": {
       "count": 1
     }
   }
