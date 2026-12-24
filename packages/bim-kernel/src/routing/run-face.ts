@@ -6,7 +6,7 @@ import { mountPoint, type PartMount } from "../part-mount";
 import type { ResolvedConnector, Vec3 } from "../parts";
 import { draftElements } from "../store";
 import { asElementId, type ModelState } from "../types";
-import { connectorSize, dist3, dot3, hostedPoints, partConnector, segmentAxis, withLink, worldConnector } from "./geometry";
+import { connectorSize, dist3, dot3, hostedPoints, partConnector, segmentAxis, worldConnector } from "./geometry";
 import { branchFitsTrunk, connectorDomainOf, systemRules } from "./rules";
 import { RUN_FACE_PORT, TAP_FITTING, type RunSegment } from "./types";
 import { ELEMENT_ID_MAX_LENGTH } from "../ids";
@@ -100,6 +100,8 @@ export function attachRunFace(model: ModelState, cmd: AttachRunFaceCommand): Exe
     fittingType: TAP_FITTING, position: at.onAxis, host: at.host, label: "Face connection",
     ports: [{ id: RUN_FACE_PORT, position: at.branch, direction: at.outward, size, link: { elementId: part.id, port: cmd.connectorId } }],
   };
-  working[part.id] = withLink(part, cmd.connectorId, { elementId: fittingId, port: RUN_FACE_PORT })!;
+  // A part with links was refused above.
+  const { links: _none, ...unlinked } = part;
+  working[part.id] = { ...unlinked, links: { [cmd.connectorId]: { elementId: fittingId, port: RUN_FACE_PORT } } };
   return finish(reader, working, [segment.id, fittingId, part.id], [], () => []);
 }

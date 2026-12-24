@@ -136,6 +136,23 @@ export function isConvexRing(ring: readonly PlanPoint[]): boolean {
   return true;
 }
 
+function withoutRepeatedCorners(ring: readonly PlanPoint[]): PlanPoint[] {
+  const out: PlanPoint[] = [];
+  let before = ring.at(-1);
+  for (const q of ring) {
+    if (before && Math.hypot(q.x - before.x, q.y - before.y) > SAME_LINE_MM) out.push(q);
+    before = q;
+  }
+  return out;
+}
+
+/** `areaConvexPieces` with each corner that repeats the one before it dropped, and any piece that leaves flat. */
+export function distinctConvexPieces(outline: readonly PlanPoint[]): PlanPoint[][] {
+  return areaConvexPieces(outline)
+    .map(withoutRepeatedCorners)
+    .filter((piece) => piece.length >= 3);
+}
+
 /**
  * The area inside `outline` and outside every hole, as convex plan pieces
  * (counter-clockwise trapezoids) that cover it once. Either winding works.

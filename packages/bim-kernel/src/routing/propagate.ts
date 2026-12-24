@@ -424,14 +424,15 @@ export class RunPropagator {
       readonly along: RunPoint | null;
       readonly plan: { readonly x: number; readonly y: number } | null;
       readonly planLength: number;
+      /** The two-opening fitting at its foot; null for the first leg. */
+      readonly footJoint: ElementId | null;
     }
     const legs: Leg[] = [];
-    const joints: ElementId[] = [];
+    let footJoint: ElementId | null = null;
     let cur: RunSegment = seg;
     let foot: "start" | "end" = end;
-    let takeoff: RunFitting | null = null;
-    let takeoffRef: PortRef | null = null;
-    for (let guard = 0; guard < 32 && !takeoff; guard++) {
+    let top: { readonly takeoff: RunFitting; readonly ref: PortRef; readonly trunk: RunSegment } | null = null;
+    for (let guard = 0; guard < 32 && !top; guard++) {
       if (cur.domain !== "pipe" || cur.flex || this.moving.has(cur.id) || (cur.id !== seg.id && this.moved.has(cur.id))) return false;
       // Hosted fittings that join nothing (a cleanout on the lateral) ride along; a branch off a leg is left to the usual rules.
       for (const bid of cur.branches) {
@@ -450,6 +451,7 @@ export class RunPropagator {
         along: planLength > EPS ? scale3(v, 1 / planLength) : null,
         plan: planLength > EPS ? { x: v.x / planLength, y: v.y / planLength } : null,
         planLength,
+        footJoint,
       });
       const far = cur.links[other];
       if (!far) return false;
@@ -457,16 +459,17 @@ export class RunPropagator {
       if (next.kind === "run_fitting" && next.host) {
         const trunk = this.current(next.host.segmentId);
         if (trunk.kind !== "run_segment" || this.moving.has(next.id) || this.moving.has(trunk.id) || this.moved.has(next.id)) return false;
-        takeoff = next;
-        takeoffRef = far;
+        top = { takeoff: next, ref: far, trunk };
         break;
       }
       let into: PortRef | undefined = far;
       if (next.kind === "run_fitting") {
         if (next.ports.length !== 2 || this.moving.has(next.id) || this.moved.has(next.id)) return false;
-        joints.push(next.id);
+        footJoint = next.id;
         into = next.ports.find((p) => p.id !== far.port)?.link;
-      } else if (next.kind !== "run_segment") {
+      } else if (next.kind === "run_segment") {
+        footJoint = null;
+      } else {
         return false;
       }
       const after = into ? this.current(into.elementId) : null;
@@ -474,40 +477,42 @@ export class RunPropagator {
       cur = after;
       foot = into.port;
     }
-    if (!takeoff || !takeoffRef || legs.length < 2 || !legs.some((l) => l.along && Math.abs(l.along.z) > EPS)) return false;
+    const running = legs.flatMap((leg) => (leg.plan ? [{ leg, plan: leg.plan }] : []));
+    const [first] = running;
+    if (!top || !first || legs.length < 2 || !legs.some((l) => l.along && Math.abs(l.along.z) > EPS)) return false;
+    const { takeoff, ref: takeoffRef, trunk } = top;
+    const joints = legs.flatMap((l) => (l.footJoint ? [l.footJoint] : []));
     if (joints.length !== legs.length - 1) return false;
 
     const cross = (a: { x: number; y: number }, b: { x: number; y: number }) => a.x * b.y - a.y * b.x;
     const push = { x: d.x, y: d.y };
     const size = Math.hypot(push.x, push.y);
     const sideways = (p: { x: number; y: number }) => Math.abs(cross(p, push)) <= Math.max(1e-6 * size, HALF_STEP_MM);
-    const stretch = new Map<number, number>();
+    const stretch = new Map<Leg, number>();
     let slide: RunPoint = { x: 0, y: 0, z: 0 };
-    const running = legs.map((l, i) => ({ i, plan: l.plan })).filter((l): l is { i: number; plan: { x: number; y: number } } => l.plan !== null);
     const withMove = running.find((l) => sideways(l.plan));
     if (withMove) {
-      stretch.set(withMove.i, withMove.plan.x * push.x + withMove.plan.y * push.y);
+      stretch.set(withMove.leg, withMove.plan.x * push.x + withMove.plan.y * push.y);
     } else {
       let pair: [(typeof running)[number], (typeof running)[number]] | null = null;
-      for (let a = 0; a < running.length && !pair; a++) {
-        for (let b = a + 1; b < running.length && !pair; b++) {
-          if (Math.abs(cross(running[a]!.plan, running[b]!.plan)) > 1e-6) pair = [running[a]!, running[b]!];
+      for (const [i, p] of running.entries()) {
+        if (pair) break;
+        for (let j = i + 1, q = running[j]; q && !pair; q = running[++j]) {
+          if (Math.abs(cross(p.plan, q.plan)) > 1e-6) pair = [p, q];
         }
       }
       if (pair) {
         const [p, q] = pair;
         const det = cross(p.plan, q.plan);
-        stretch.set(p.i, cross(push, q.plan) / det);
-        stretch.set(q.i, cross(p.plan, push) / det);
+        stretch.set(p.leg, cross(push, q.plan) / det);
+        stretch.set(q.leg, cross(p.plan, push) / det);
       } else {
         // Every leg runs one way: the takeoff slides along its trunk for the rest.
-        const first = running[0];
-        const trunk = this.current(takeoff.host!.segmentId) as RunSegment;
         const t = segmentAxis(trunk);
         const tPlan = Math.hypot(t.x, t.y);
         const tp = tPlan > EPS ? { x: t.x / tPlan, y: t.y / tPlan } : null;
-        if (!first || !tp || Math.abs(cross(first.plan, tp)) <= 1e-6) {
-          const leg = this.current(legs[first?.i ?? 0]!.id);
+        if (!tp || Math.abs(cross(first.plan, tp)) <= 1e-6) {
+          const leg = this.current(first.leg.id);
           throw new KernelError(
             "unsupported_geometry",
             `Every leg of the lateral runs the same way as ${this.label(leg)} (${leg.id}), and its ${this.label(takeoff)} can only slide along its trunk, so nothing can take up a move across it. Move the stack along that leg only, or re-route the lateral with a leg that runs the way the stack moves`,
@@ -515,14 +520,13 @@ export class RunPropagator {
           );
         }
         const det = cross(first.plan, tp);
-        stretch.set(first.i, cross(push, tp) / det);
+        stretch.set(first.leg, cross(push, tp) / det);
         const mu = cross(first.plan, push) / det;
         slide = { x: tp.x * mu, y: tp.y * mu, z: 0 };
       }
     }
     const units = unitSystemOf(this.reader.model);
-    for (const [i, lambda] of stretch) {
-      const leg = legs[i]!;
+    for (const [leg, lambda] of stretch) {
       const el = this.current(leg.id) as RunSegment;
       const piece = straightPiece(this.working, el);
       const scale = leg.along ? len3(leg.along) : 1;
@@ -552,24 +556,22 @@ export class RunPropagator {
     }
     // From the takeoff back to the foot: each leg's takeoff end moves by what the legs past it did, its foot end by that plus its own change of length.
     let carried: RunPoint = { x: 0, y: 0, z: 0 };
-    for (let i = legs.length - 1; i >= 0; i--) {
-      const leg = legs[i]!;
+    for (const leg of legs.toReversed()) {
       const el = this.current(leg.id) as RunSegment;
-      const lambda = stretch.get(i) ?? 0;
+      const lambda = stretch.get(leg) ?? 0;
       const atFoot = leg.along ? add3(carried, scale3(leg.along, lambda)) : carried;
       const back: "start" | "end" = leg.foot === "start" ? "end" : "start";
       this.set({ ...el, [back]: round3(add3(el[back], carried)), [leg.foot]: round3(add3(el[leg.foot], atFoot)) });
       carried = atFoot;
-      const joint = i > 0 ? joints[i - 1] : undefined;
-      if (joint && len3(carried) > EPS) {
-        const f = this.current(joint) as RunFitting;
+      if (leg.footJoint && len3(carried) > EPS) {
+        const f = this.current(leg.footJoint) as RunFitting;
         this.set({ ...f, position: round3(add3(f.position, carried)), ports: f.ports.map((p) => ({ ...p, position: round3(add3(p.position, carried)) })) });
       }
     }
     // A fitting hosted on a leg keeps its distance from the leg's takeoff end, so it stays where it was along the lateral.
-    for (const [i, leg] of legs.entries()) {
+    for (const leg of legs) {
       const el = this.current(leg.id) as RunSegment;
-      const grew = leg.foot === "start" && leg.along ? (stretch.get(i) ?? 0) * len3(leg.along) : 0;
+      const grew = leg.foot === "start" && leg.along ? (stretch.get(leg) ?? 0) * len3(leg.along) : 0;
       for (const bid of el.branches) {
         const b = this.current(bid);
         if (b.kind !== "run_fitting" || !b.host) continue;

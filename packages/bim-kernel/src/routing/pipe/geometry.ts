@@ -234,18 +234,17 @@ function hostOf(elements: Elements, f: RunFitting): RunSegment | null {
 }
 
 /** Build a smooth, twist-free sequence of round rings along a polyline using parallel transport. */
-function smoothTubeRings(pts: readonly RunPoint[], tangents: readonly RunPoint[], d: number): Ring[] {
-  if (pts.length === 0) return [];
-  const t0 = unit3(tangents[0]!);
-  let a = axisAcross(t0);
+function smoothTubeRings(stations: readonly { readonly center: RunPoint; readonly tangent: RunPoint }[], d: number): Ring[] {
+  let a: RunPoint | undefined;
   const out: Ring[] = [];
-  for (let i = 0; i < pts.length; i++) {
-    const t = unit3(tangents[i]!);
+  for (const { center, tangent } of stations) {
+    const t = unit3(tangent);
     // Project previous normal `a` orthogonal to current tangent `t` so rings never flip/twist.
-    const proj = sub3(a, scale3(t, dot3(a, t)));
+    const previous = a ?? axisAcross(t);
+    const proj = sub3(previous, scale3(t, dot3(previous, t)));
     a = len3(proj) > 1e-6 ? unit3(proj) : axisAcross(t);
     const b = unit3(cross3(t, a));
-    out.push({ center: pts[i]!, a: scale3(a, d / 2), b: scale3(b, d / 2), shape: "round" });
+    out.push({ center, a: scale3(a, d / 2), b: scale3(b, d / 2), shape: "round" });
   }
   return out;
 }
@@ -314,8 +313,7 @@ function teeBranch(elements: Elements, f: RunFitting, rf: ResolvedFitting, host:
     const p1 = add3(p0, scale3(tStart, 0.48 * branchTakeout));
     const p2 = add3(end, scale3(n, -0.42 * branchTakeout));
     const steps = 10;
-    const pts: RunPoint[] = [];
-    const tans: RunPoint[] = [];
+    const stations: { center: RunPoint; tangent: RunPoint }[] = [];
     for (let i = 0; i <= steps; i++) {
       const s = i / steps;
       const omt = 1 - s;
@@ -323,11 +321,11 @@ function teeBranch(elements: Elements, f: RunFitting, rf: ResolvedFitting, host:
       const c1 = 3 * omt * omt * s;
       const c2 = 3 * omt * s * s;
       const c3 = s * s * s;
-      pts.push(add3(add3(scale3(p0, c0), scale3(p1, c1)), add3(scale3(p2, c2), scale3(end, c3))));
+      const center = add3(add3(scale3(p0, c0), scale3(p1, c1)), add3(scale3(p2, c2), scale3(end, c3)));
       const d0 = add3(scale3(sub3(p1, p0), 3 * omt * omt), scale3(sub3(p2, p1), 6 * omt * s));
-      tans.push(add3(d0, scale3(sub3(end, p2), 3 * s * s)));
+      stations.push({ center, tangent: add3(d0, scale3(sub3(end, p2), 3 * s * s)) });
     }
-    branch = { rings: smoothTubeRings(pts, tans, branchOd * 1.04), faceted: false };
+    branch = { rings: smoothTubeRings(stations, branchOd * 1.04), faceted: false };
   } else {
     const throat = add3(P, scale3(n, 0.5 * runOd));
     branch = { rings: [ring(P, n, branchOd), ring(throat, n, branchOd), ring(end, n, branchOd)], faceted: true };

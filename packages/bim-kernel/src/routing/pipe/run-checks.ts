@@ -93,44 +93,53 @@ export function hostedPipeLayout(elements: Elements, seg: RunSegment): HostedPip
  * one insertion). Backtrack through the prefix optima to keep them ordered.
  * O(n log n) time and O(n) space, including a long run of crowded fittings.
  */
-function lowerOptimum(targets: number[], lo: number, hi: number): number[] {
+function lowerOptimum<T extends { readonly target: number }>(rows: readonly T[], lo: number, hi: number): (T & { readonly at: number })[] {
   const heap: number[] = [];
-  const at = targets.map((target) => {
-    const x = Math.max(lo, Math.min(target, hi));
-    if (heap.length && heap[0]! > x) {
+  const bounds = rows.map((row) => {
+    const x = Math.max(lo, Math.min(row.target, hi));
+    const root = heap[0];
+    if (root !== undefined && root > x) {
       let i = 0;
-      while (2 * i + 1 < heap.length) {
-        let child = 2 * i + 1;
-        if (child + 1 < heap.length && heap[child + 1]! > heap[child]!) child++;
-        if (heap[child]! <= x) break;
-        heap[i] = heap[child]!;
-        i = child;
+      for (;;) {
+        const left = heap[2 * i + 1];
+        if (left === undefined) break;
+        const right = heap[2 * i + 2];
+        const useRight = right !== undefined && right > left;
+        const larger = useRight ? right : left;
+        if (larger <= x) break;
+        heap[i] = larger;
+        i = 2 * i + (useRight ? 2 : 1);
       }
       heap[i] = x;
     }
+    const top = heap[0];
     let i = heap.length;
-    while (i > 0) {
+    for (;;) {
       const parent = (i - 1) >> 1;
-      if (heap[parent]! >= x) break;
-      heap[i] = heap[parent]!;
+      const above = heap[parent]; // undefined above the root
+      if (above === undefined || above >= x) break;
+      heap[i] = above;
       i = parent;
     }
     heap[i] = x;
-    return heap[0]!;
+    return { row, at: i !== 0 && top !== undefined ? top : x };
   });
-  for (let i = at.length - 2; i >= 0; i--) at[i] = Math.min(at[i]!, at[i + 1]!);
-  return at;
+  let least = Infinity;
+  return bounds.reverse().map(({ row, at }) => {
+    least = Math.min(least, at);
+    return { ...row, at: least };
+  }).reverse();
 }
 
 /** A flat optimum can spread the same travel over several branches. Break ties
  * between the two extreme solutions in favour of leaving more fittings alone. */
-function leastTravel(targets: number[], lo: number, hi: number): number[] {
-  const lower = lowerOptimum(targets, lo, hi);
-  const moves = (at: number[]) => at.filter((s, i) => Math.abs(s - targets[i]!) >= 1e-3).length;
+function leastTravel<T extends { readonly target: number }>(rows: readonly T[], lo: number, hi: number): (T & { readonly at: number })[] {
+  const lower = lowerOptimum(rows, lo, hi);
+  const moves = (placed: readonly { readonly target: number; readonly at: number }[]) => placed.filter(({ target, at }) => Math.abs(at - target) >= 1e-3).length;
   const count = moves(lower);
   if (count < 2) return lower;
-  const upper = lowerOptimum(targets.map((s) => -s).reverse(), -hi, -lo).reverse().map((s) => -s);
-  return moves(upper) < count ? upper : lower;
+  const upper = lowerOptimum(rows.map((row) => ({ row, target: -row.target })).reverse(), -hi, -lo);
+  return moves(upper) < count ? upper.reverse().map(({ row, at }) => ({ ...row, at: -at })) : lower;
 }
 
 /**
@@ -151,24 +160,23 @@ export function hostedSlidePlan(layout: HostedPipeLayout, fixed?: ReadonlySet<st
     const free = spans.slice(first, end);
     let edge = lo;
     let fits = true;
-    const centres = free.map((span) => {
+    for (const span of free) {
       if (span.s - span.half < edge - SPAN_TOL) fits = false;
       edge = span.s + span.half;
-      return span.s;
-    });
+    }
     if (!fits || edge > hi + SPAN_TOL) {
       let needMm = 0;
-      const offsets = free.map((span) => {
+      const packed = free.map((span) => {
         needMm += 2 * span.half;
-        return needMm - span.half;
+        const offset = needMm - span.half;
+        return { span, offset, target: span.s - offset };
       });
       if (needMm > hi - lo + SPAN_TOL) return { ok: false, needMm, haveMm: Math.max(0, hi - lo) };
-      const at = leastTravel(centres.map((s, i) => s - offsets[i]!), lo, hi - needMm);
-      free.forEach((span, i) => {
-        const toS = Math.round((at[i]! + offsets[i]!) * 1000) / 1000;
-        if (Math.abs(toS - span.s) < 1e-3) return;
+      for (const { span, offset, at } of leastTravel(packed, lo, hi - needMm)) {
+        const toS = Math.round((at + offset) * 1000) / 1000;
+        if (Math.abs(toS - span.s) < 1e-3) continue;
         slides.push({ id: span.id, name: span.name, fromS: span.s, toS, byMm: toS - span.s });
-      });
+      }
     }
     first = end + 1;
     if (anchor) lo = anchor.s + anchor.half;
