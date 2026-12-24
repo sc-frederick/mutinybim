@@ -141,7 +141,7 @@
   },
   "packages/bim-mcp/src/render/path-tracer.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 131
+      "count": 101
     }
   },
   "packages/bim-mcp/src/render/worker.ts": {
