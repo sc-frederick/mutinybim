@@ -20,10 +20,10 @@
  * formal/openings/MAG-1/results.json, and the graph gate holds this port to them, repeated edges included.
  */
 import { enabled, type Action, type Spec } from "../explore";
-import { pickChecks, type ModelOptions } from "./common";
+import { pickChecks, type ModelConstants, type ModelOptions } from "./common";
 
 /** The module's CONSTANTS. Timers count ticks of 0.5 s. */
-export interface Mag1Constants {
+export type Mag1Constants = {
   /** The controller's lock relay time on a card grant (Panel's StrikeTime). */
   readonly GrantTicks: number;
   /** The PIR sensor's relay hold time after a detection (RexSensor's HoldTicks). */
@@ -38,7 +38,7 @@ export interface Mag1Constants {
   readonly FireWrongSide: boolean;
   /** The sensor's relay releases (TRUE) or holds (FALSE) when the sensor loses its own power. */
   readonly RexFailSafe: boolean;
-}
+};
 
 /** The module's VARIABLES. */
 export interface Mag1State {
@@ -74,13 +74,12 @@ export const MAG1_TIMERS = ["GrantTicks", "RexTicks", "PushTicks"] as const;
  * RexSensor's ASSUME (RexTicks a whole number above 0, RexFailSafe Boolean), plus the same for the other timers and
  * switches. TLC would run a GrantTicks or PushTicks of 0; the port refuses it, since no rule asks for one.
  */
-export function checkMag1Constants(c: Mag1Constants): void {
-  const r = c as unknown as Readonly<Record<string, unknown>>;
+export function checkMag1Constants(c: Mag1Constants | ModelConstants): asserts c is Mag1Constants {
   for (const k of MAG1_TIMERS) {
-    const v = r[k];
+    const v = c[k];
     if (typeof v !== "number" || !Number.isInteger(v) || v < 1) throw new Error(`MAG-1 ASSUME fails: ${k} must be a whole number of ticks above 0`);
   }
-  for (const k of MAG1_SWITCHES) if (typeof r[k] !== "boolean") throw new Error(`MAG-1 ASSUME fails: ${k} must be Boolean`);
+  for (const k of MAG1_SWITCHES) if (typeof c[k] !== "boolean") throw new Error(`MAG-1 ASSUME fails: ${k} must be Boolean`);
 }
 
 export function mag1Spec(c: Mag1Constants, options: ModelOptions = {}): Spec<Mag1State> {

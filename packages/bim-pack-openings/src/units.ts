@@ -6,16 +6,10 @@
  */
 import { convert, findUnit, type UnitFor } from "@permitzip/bim-units";
 
-const HOURS: Readonly<Record<string, number>> = { "": 1, h: 1, hr: 1, hrs: 1, hour: 1, hours: 1, min: 1 / 60, mins: 1 / 60, minute: 1 / 60, minutes: 1 / 60 };
-
-/** The table's own factor for `unit`, never an inherited member ("constructor" is not a unit). */
-function factor(table: Readonly<Record<string, number>>, unit: string | undefined): number | null {
-  const key = (unit ?? "").trim().toLowerCase();
-  return Object.hasOwn(table, key) ? table[key]! : null;
-}
+const HOURS: ReadonlyMap<string, number> = new Map(Object.entries({ "": 1, h: 1, hr: 1, hrs: 1, hour: 1, hours: 1, min: 1 / 60, mins: 1 / 60, minute: 1 / 60, minutes: 1 / 60 }));
 
 /** Hours per one of `unit` (none means hours), or null when it isn't a time. */
-export const hoursPer = (unit: string | undefined): number | null => factor(HOURS, unit);
+export const hoursPer = (unit: string | undefined): number | null => HOURS.get((unit ?? "").trim().toLowerCase()) ?? null;
 
 /** The length unit a column's `unit` names in bim-units' registry (none means millimetres), or null when it isn't a length. */
 export function lengthUnitOf(unit: string | undefined): UnitFor<"length"> | null {
@@ -40,9 +34,19 @@ interface Column {
   readonly unit?: string | undefined;
 }
 
+/** The first column named `key`, with where its cells sit in a row. */
+export function findColumn<C extends Column>(columns: readonly C[], key: string): { readonly index: number; readonly column: C } | undefined {
+  const index = columns.findIndex((c) => c.key === key);
+  const column = columns[index];
+  return column && { index, column };
+}
+
+/** What to say of a column whose unit isn't `words`. */
+export const unitProblem = (c: Column, words: string): string => `column ${c.key} is in "${c.unit ?? ""}", which isn't ${words}`;
+
 /** A problem for each named column whose unit doesn't convert. */
 export function unitProblems(columns: readonly Column[], keys: readonly string[], per: (unit: string | undefined) => number | null, words: string): string[] {
-  return columns.filter((c) => keys.includes(c.key) && per(c.unit) === null).map((c) => `column ${c.key} is in "${c.unit ?? ""}", which isn't ${words}`);
+  return columns.filter((c) => keys.includes(c.key) && per(c.unit) === null).map((c) => unitProblem(c, words));
 }
 
 /**
@@ -73,9 +77,10 @@ export function cellProblem(columns: readonly Column[], rows: readonly (readonly
  * and units that don't convert, are left to the other checks. Like `cellProblem`, it runs in the table's schema.
  */
 export function conversionProblem(columns: readonly Column[], rows: readonly (readonly unknown[])[], key: string, convertIn: (value: number, unit: string | undefined) => number | null, words: string): string | null {
-  const ci = columns.findIndex((c) => c.key === key);
-  const unit = ci < 0 ? undefined : columns[ci]!.unit;
-  if (ci < 0 || convertIn(1, unit) === null) return null;
+  const found = findColumn(columns, key);
+  if (!found) return null;
+  const { index: ci, column: { unit } } = found;
+  if (convertIn(1, unit) === null) return null;
   const ri = rows.findIndex((r) => {
     const v = r[ci];
     return typeof v === "number" && Number.isFinite(v) && !Number.isFinite(convertIn(v, unit));

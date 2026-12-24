@@ -38,6 +38,7 @@ import {
   type GateKey,
   type OpeningInput,
 } from "../src";
+import { COMPONENTS_BY_CODE } from "../src/library/components";
 import { apply, door, emptyModel, level, openingsSet, setValues, wall } from "./helpers/model";
 
 const set = openingsSet();
@@ -81,6 +82,7 @@ describe("the library's tables", () => {
       expect(new Set(rows.map((r) => r.code)).size).toBe(rows.length);
     }
     const owners: Record<string, readonly { code: string }[]> = { door_type: DOOR_TYPES, frame_type: FRAME_TYPES, hardware_set: HARDWARE_SETS, security_type: SECURITY_TYPES, weathering_set: WEATHERING_SETS, finish_set: FINISH_SETS, security_option: SECURITY_OPTIONS, performance_set: PERFORMANCE_SETS };
+    expect(Object.entries(COMPONENTS_BY_CODE).filter(([code, c]) => code !== c.code)).toStrictEqual([]);
     const parts = new Set(COMPONENTS.map((c) => c.code));
     for (const m of COMPONENT_MAPPINGS) {
       expect([m.owner, m.ownerCode, owners[m.owner]!.some((r) => r.code === m.ownerCode)]).toStrictEqual([m.owner, m.ownerCode, true]);

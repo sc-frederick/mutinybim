@@ -6,7 +6,7 @@
  * and the explorer's own graph must canonicalize to the same bytes. The TLC parsers are checked on TLC-shaped text.
  */
 import * as js from "../scripts/tlc-graph.mjs";
-import { canonicalFromDot, canonicalFromExploration, explore, MODEL_IDS, OPENING_MODELS, serializeGraph, STR1_DESIGN, str1Spec, type Exploration, type State } from "../src";
+import { canonicalFromDot, canonicalFromExploration, decodeState, explore, MODEL_IDS, OPENING_MODELS, serializeGraph, STR1_DESIGN, str1Spec, type Exploration, type State } from "../src";
 import { loadCases, openingDir } from "./helpers/formal";
 
 /** The exploration written the way TLC 2.19's `-dump dot,actionlabels` writes a graph, with made-up fingerprint ids. */
@@ -62,6 +62,22 @@ describe("canonical graphs: TypeScript and JavaScript twins agree", () => {
       expect(() => f(dot.replace(/\];$/m, ",style = filled]"))).toThrow(/exactly one initial state/);
     }
     expect(() => js.parseTlcValue("{1, 2}")).toThrow(/unsupported TLC value/);
+  });
+});
+
+describe("a damaged graph or exploration", () => {
+  const x = graphOf(STR1_DESIGN);
+  const { graph } = canonicalFromExploration(x);
+
+  it("decodes every state of a sound graph", () => {
+    expect(x.states).toContainEqual(decodeState(graph, graph.initial));
+  });
+  it("refuses a state whose value isn't in its column", () => {
+    expect(() => decodeState({ ...graph, columns: graph.columns.slice(1) }, 0)).toThrow(/state 0 has no value for/);
+    expect(() => decodeState(graph, graph.states.length)).toThrow(/no state/);
+  });
+  it("refuses a transition whose action has no name", () => {
+    expect(() => canonicalFromExploration({ ...x, actionNames: [] })).toThrow(/names an unknown action/);
   });
 });
 

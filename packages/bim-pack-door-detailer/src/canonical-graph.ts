@@ -13,6 +13,8 @@
  *
  * scripts/tlc-graph.mjs is the plain-JavaScript twin used where TLC runs; a test holds the two to the same output.
  */
+import { consecutivePairs } from "@permitzip/bim-kernel/sequences";
+import { z } from "zod";
 import type { Exploration, State, Value } from "./explore";
 
 export const GRAPH_FORMAT = "door-detailer-graph-v1";
@@ -47,56 +49,70 @@ function fail(message: string): never {
   throw new Error(`canonical graph: ${message}`);
 }
 
+/** A variable's value, read back from its JSON text. */
+const valueSchema: z.ZodType<Value> = z.union([z.boolean(), z.number(), z.string()]);
+
 /** The core: states by id, labelled transitions by id, and the initial state's id. */
 export function canonicalize(records: ReadonlyMap<string, State>, transitions: readonly (readonly [string, string, string])[], initial: readonly string[]): Canonicalized {
-  if (initial.length !== 1) fail(`expected exactly one initial state, found ${initial.length}`);
+  const [start] = initial;
+  if (start === undefined || initial.length !== 1) fail(`expected exactly one initial state, found ${initial.length}`);
   const first = records.values().next();
   if (first.done) fail("no states");
   const variables = Object.keys(first.value).sort(byCodeUnits);
   const want = JSON.stringify(variables);
   const nodes = [...records].map(([id, s]) => {
-    if (JSON.stringify(Object.keys(s).sort(byCodeUnits)) !== want) fail(`state ${id} has other variables`);
-    const tuple = variables.map((v) => s[v]!);
-    return { id, tuple, text: JSON.stringify(tuple) };
+    const cells = Object.entries(s).sort(([a], [b]) => byCodeUnits(a, b));
+    if (JSON.stringify(cells.map(([name]) => name)) !== want) fail(`state ${id} has other variables`);
+    const tuple = cells.map(([, value]) => value);
+    const codes: number[] = [];
+    return { id, tuple, text: JSON.stringify(tuple), codes };
   });
   nodes.sort((a, b) => byCodeUnits(a.text, b.text));
-  for (let k = 1; k < nodes.length; k++) if (nodes[k]!.text === nodes[k - 1]!.text) fail("two ids name the same state");
+  for (const [previous, node] of consecutivePairs(nodes)) if (node.text === previous.text) fail("two ids name the same state");
   const order = new Map(nodes.map((n, i) => [n.id, i]));
-  const columns = variables.map((_, i) => [...new Set(nodes.map((n) => JSON.stringify(n.tuple[i])))].sort(byCodeUnits).map((t) => JSON.parse(t) as Value));
-  const dictionaries = columns.map((col) => new Map(col.map((v, i) => [JSON.stringify(v), i])));
-  const actions = [...new Set(transitions.map((t) => t[1]))].sort(byCodeUnits);
-  const actionIndex = new Map(actions.map((a, i) => [a, i]));
-  const times = new Map<string, number>();
-  const edges: [number, number, number][] = [];
+  // Column by column, so each state's codes come out in the variables' order.
+  const columns = variables.map((_, i) => {
+    const holders = Map.groupBy(nodes, (n) => JSON.stringify(n.tuple[i]));
+    return [...holders].sort(([a], [b]) => byCodeUnits(a, b)).map(([text, group], code) => {
+      for (const n of group) n.codes.push(code);
+      return valueSchema.parse(JSON.parse(text));
+    });
+  });
+  const steps = new Map<string, [from: number, to: number][]>();
   for (const [from, label, to] of transitions) {
     const a = order.get(from);
     const b = order.get(to);
     if (a === undefined || b === undefined) fail(`transition ${from} -> ${to} names an unknown state`);
-    const edge: [number, number, number] = [a, actionIndex.get(label)!, b];
-    const key = edge.join(",");
-    const n = times.get(key);
-    times.set(key, (n ?? 0) + 1);
-    if (n === undefined) edges.push(edge);
+    const taken = steps.get(label);
+    if (taken) taken.push([a, b]);
+    else steps.set(label, [[a, b]]);
   }
-  edges.sort((x, y) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2]);
-  const repeated = edges.flatMap((e, i): [number, number][] => {
-    const n = times.get(e.join(","))!;
-    return n > 1 ? [[i, n]] : [];
-  });
-  const init = order.get(initial[0]!);
+  const byAction = [...steps].sort(([a], [b]) => byCodeUnits(a, b));
+  const produced = new Map<string, { readonly edge: [number, number, number]; times: number }>();
+  for (const [action, [, taken]] of byAction.entries()) {
+    for (const [a, b] of taken) {
+      const edge: [number, number, number] = [a, action, b];
+      const key = edge.join(",");
+      const known = produced.get(key);
+      if (known) known.times++;
+      else produced.set(key, { edge, times: 1 });
+    }
+  }
+  const edges = [...produced.values()].sort(({ edge: x }, { edge: y }) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2]);
+  const init = order.get(start);
   if (init === undefined) fail("the initial state is not a state");
   return {
     graph: {
       format: GRAPH_FORMAT,
       variables,
       columns,
-      actions,
+      actions: byAction.map(([label]) => label),
       initial: init,
-      states: nodes.map((n) => n.tuple.map((v, i) => dictionaries[i]!.get(JSON.stringify(v))!)),
-      edges,
+      states: nodes.map((n) => n.codes),
+      edges: edges.map((e) => e.edge),
     },
     occurrences: transitions.length,
-    repeated,
+    repeated: edges.flatMap(({ times }, i): [number, number][] => (times > 1 ? [[i, times]] : [])),
   };
 }
 
@@ -104,7 +120,11 @@ export function canonicalize(records: ReadonlyMap<string, State>, transitions: r
 export function canonicalFromExploration(x: Exploration<State>): Canonicalized {
   if (!x.complete) fail("the exploration stopped before the graph was complete");
   const records = new Map(x.states.map((s, i) => [String(i), s] as const));
-  const transitions = x.transitions.map(([a, act, b]) => [String(a), x.actionNames[act]!, String(b)] as const);
+  const transitions = x.transitions.map(([a, act, b]) => {
+    const name = x.actionNames[act];
+    if (name === undefined) fail(`transition ${a} -> ${b} names an unknown action`);
+    return [String(a), name, String(b)] as const;
+  });
   return canonicalize(records, transitions, x.initial.map(String));
 }
 
@@ -113,12 +133,15 @@ const NODE = new RegExp(`^(-?\\d+) \\[label=${QUOTED}(?:,tooltip=${QUOTED})?(,st
 const EDGE = new RegExp(`^(-?\\d+) -> (-?\\d+) \\[label=${QUOTED},color="black",fontcolor="black"\\];$`);
 const FIELD = /^\/\\ (\w+) = (.+)$/;
 
+/** The text of a quoted token in TLC's output. */
+const unquote = (quoted: string): string => z.string().parse(JSON.parse(quoted));
+
 /** A TLC state value as text: booleans, whole numbers and strings (all STR-1 uses). Anything else is refused. */
 export function parseTlcValue(text: string): Value {
   if (text === "TRUE") return true;
   if (text === "FALSE") return false;
   if (/^-?\d+$/.test(text)) return Number(text);
-  if (/^"(?:\\.|[^"\\])*"$/.test(text)) return JSON.parse(text) as string;
+  if (/^"(?:\\.|[^"\\])*"$/.test(text)) return unquote(text);
   return fail(`unsupported TLC value ${text.slice(0, 40)}`);
 }
 
@@ -126,10 +149,10 @@ export function parseTlcValue(text: string): Value {
 export function parseTlcState(label: string): State {
   const s: Record<string, Value> = {};
   for (const line of label.split("\n")) {
-    const m = FIELD.exec(line);
-    if (!m) fail(`unparsed TLC field ${line.slice(0, 40)}`);
-    if (Object.hasOwn(s, m[1]!)) fail(`variable ${m[1]} twice in one state`);
-    s[m[1]!] = parseTlcValue(m[2]!);
+    const [, name, value] = FIELD.exec(line) ?? [];
+    if (name === undefined || value === undefined) fail(`unparsed TLC field ${line.slice(0, 40)}`);
+    if (Object.hasOwn(s, name)) fail(`variable ${name} twice in one state`);
+    s[name] = parseTlcValue(value);
   }
   return s;
 }
@@ -140,18 +163,18 @@ export function canonicalFromDot(dot: string): Canonicalized {
   const transitions: [string, string, string][] = [];
   const initial: string[] = [];
   for (const line of dot.split("\n")) {
-    let m = EDGE.exec(line);
-    if (m) {
-      transitions.push([m[1]!, JSON.parse(m[3]!) as string, m[2]!]);
+    const [, from, to, action] = EDGE.exec(line) ?? [];
+    if (from !== undefined && to !== undefined && action !== undefined) {
+      transitions.push([from, unquote(action), to]);
       continue;
     }
-    m = NODE.exec(line);
-    if (m) {
-      const label = JSON.parse(m[2]!) as string;
-      if (m[3] !== undefined && JSON.parse(m[3]) !== label) fail("a TLC tooltip differs from its state label");
-      if (records.has(m[1]!)) fail(`TLC id ${m[1]} twice`);
-      records.set(m[1]!, parseTlcState(label));
-      if (m[4]) initial.push(m[1]!);
+    const [, id, quoted, tooltip, filled] = NODE.exec(line) ?? [];
+    if (id !== undefined && quoted !== undefined) {
+      const label = unquote(quoted);
+      if (tooltip !== undefined && unquote(tooltip) !== label) fail("a TLC tooltip differs from its state label");
+      if (records.has(id)) fail(`TLC id ${id} twice`);
+      records.set(id, parseTlcState(label));
+      if (filled) initial.push(id);
       continue;
     }
     if (line.includes("label=")) fail(`unparsed TLC record ${line.slice(0, 60)}`);
@@ -167,5 +190,10 @@ export function serializeGraph(g: CanonicalGraph): string {
 export function decodeState(g: CanonicalGraph, i: number): State {
   const coded = g.states[i];
   if (!coded) fail(`no state ${i}`);
-  return Object.fromEntries(g.variables.map((v, k) => [v, g.columns[k]![coded[k]!]!]));
+  return Object.fromEntries(g.variables.map((v, k) => {
+    const code = coded[k];
+    const value = code === undefined ? undefined : g.columns[k]?.[code];
+    if (value === undefined) fail(`state ${i} has no value for ${v}`);
+    return [v, value];
+  }));
 }

@@ -10,15 +10,15 @@
  * checked.
  */
 import { enabled, type Action, type Spec } from "../explore";
-import { checkConstants, drop, grant, honour, mortise, panelTypeOK, pickChecks, POWER_LOST, request, strikeRelay, tick, LEVERS, type Lever, type ModelOptions, type PanelTimers } from "./common";
+import { checkConstants, drop, grant, honour, mortise, panelTypeOK, pickChecks, POWER_LOST, request, strikeRelay, tick, LEVERS, type Lever, type ModelConstants, type ModelOptions, type PanelTimers } from "./common";
 import type { Cause, Wire } from "./str1";
 
 /** The module's CONSTANTS. Timers count ticks of 0.5 s. */
-export interface Mor1Constants extends PanelTimers {
+export type Mor1Constants = PanelTimers & {
   readonly WrongRexInput: boolean;
   readonly BothLevers: boolean;
   readonly AllowEPTBreak: boolean;
-}
+};
 
 /** The module's VARIABLES. */
 export interface Mor1State {
@@ -46,8 +46,8 @@ export const MOR1_DESIGN_PROPERTIES = ["FireDoesNotUnlock"] as const;
 
 export const MOR1_SWITCHES = ["WrongRexInput", "BothLevers", "AllowEPTBreak"] as const;
 
-export function checkMor1Constants(c: Mor1Constants): void {
-  checkConstants("MOR-1", c as unknown as Mor1Constants & Readonly<Record<string, unknown>>, MOR1_SWITCHES);
+export function checkMor1Constants(c: Mor1Constants | ModelConstants): asserts c is Mor1Constants {
+  checkConstants("MOR-1", c, MOR1_SWITCHES);
 }
 
 export function mor1Spec(c: Mor1Constants, options: ModelOptions = {}): Spec<Mor1State> {

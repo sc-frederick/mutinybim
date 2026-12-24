@@ -48,8 +48,8 @@ export function hasToken(text: string, token: string): boolean {
   if (at < 0) return false;
   const word = /[A-Z0-9]/i;
   for (let i = at; i >= 0; i = text.toUpperCase().indexOf(token.toUpperCase(), i + 1)) {
-    const before = i === 0 ? "" : text[i - 1]!;
-    const after = text[i + token.length] ?? "";
+    const before = text.charAt(i - 1);
+    const after = text.charAt(i + token.length);
     if (!word.test(before) && !word.test(after)) return true;
   }
   return false;

@@ -10,9 +10,10 @@
  * TLC has not checked. Change the TLA+ first, rerun TLC, then change this file until the graphs match again.
  */
 import { enabled, type Action, type ActionProperty, type Invariant, type Spec } from "../explore";
+import type { ModelConstants } from "./common";
 
 /** The module's CONSTANTS. Timers count ticks of 0.5 s. */
-export interface Str1Constants {
+export type Str1Constants = {
   readonly StrikeTime: number;
   readonly EntryWindow: number;
   readonly ExitUnlock: number;
@@ -20,7 +21,7 @@ export interface Str1Constants {
   readonly WrongRexInput: boolean;
   readonly OutsideToRex: boolean;
   readonly ElectrifiedInside: boolean;
-}
+};
 
 export type Wire = "none" | "inside" | "outside";
 export type Cause = "none" | "card" | "inside" | "outside";
@@ -59,9 +60,10 @@ export const STR1_DESIGN_PROPERTIES = ["FireDoesNotUnlock"] as const;
 export type Str1Property = (typeof STR1_DESIGN_INVARIANTS)[number] | (typeof STR1_DESIGN_PROPERTIES)[number];
 
 /** ASSUME: the timers are positive whole numbers and the four switches are Booleans (TLC refuses anything else). */
-export function checkStr1Constants(c: Str1Constants): void {
+export function checkStr1Constants(c: Str1Constants | ModelConstants): asserts c is Str1Constants {
   for (const k of ["StrikeTime", "EntryWindow", "ExitUnlock"] as const) {
-    if (!Number.isInteger(c[k]) || c[k] < 1) throw new Error(`STR-1 ASSUME fails: ${k} must be a whole number of ticks above 0`);
+    const v = c[k];
+    if (typeof v !== "number" || !Number.isInteger(v) || v < 1) throw new Error(`STR-1 ASSUME fails: ${k} must be a whole number of ticks above 0`);
   }
   for (const k of ["StrikeFailSecure", "WrongRexInput", "OutsideToRex", "ElectrifiedInside"] as const) {
     if (typeof c[k] !== "boolean") throw new Error(`STR-1 ASSUME fails: ${k} must be Boolean`);

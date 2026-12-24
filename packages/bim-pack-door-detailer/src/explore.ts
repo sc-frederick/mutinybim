@@ -105,18 +105,24 @@ export function stateKey(variables: readonly string[], s: State): string {
   }));
 }
 
-type TrieNode = Map<Value, TrieNode | number>;
+/** A distinct state with how it was first reached: `action` from `from`, both null for an initial state. */
+interface Found<S extends State> extends Step<S> {
+  readonly index: number;
+  readonly level: number;
+  readonly from: Found<S> | null;
+}
+
+type TrieNode<S extends State> = Map<Value, TrieNode<S> | Found<S>>;
 
 export function explore<S extends State>(spec: Spec<S>, options: ExploreOptions = {}): Exploration<S> {
   const maxStates = options.maxStates ?? 100_000;
   const stopEarly = options.stopAtFirstViolation === true;
   const vars = spec.variables;
-  const nVars = vars.length;
-  const root: TrieNode = new Map();
-  let emptyIndex: number | undefined;
-  const states: S[] = [];
-  const parent: (readonly [number, number] | null)[] = [];
-  const level: number[] = [];
+  const innerNames = vars.slice(0, -1);
+  const lastName = vars.at(-1);
+  const root: TrieNode<S> = new Map();
+  let onlyState: Found<S> | undefined;
+  const found: Found<S>[] = [];
   const initial: number[] = [];
   const transitions: [number, number, number][] = [];
   const violations: Violation<S>[] = [];
@@ -124,102 +130,89 @@ export function explore<S extends State>(spec: Spec<S>, options: ExploreOptions 
   let generated = 0;
   let stopped = false;
 
-  const traceTo = (i: number): Step<S>[] => {
+  const traceTo = (end: Found<S>): Step<S>[] => {
     const out: Step<S>[] = [];
-    for (let k: number | null = i; k !== null; ) {
-      const p: readonly [number, number] | null = parent[k] ?? null;
-      out.push({ action: p === null ? null : spec.actions[p[1]]!.name, state: states[k]! });
-      k = p === null ? null : p[0];
-    }
+    for (let at: Found<S> | null = end; at !== null; at = at.from) out.push({ action: at.action, state: at.state });
     return out.reverse();
   };
 
   /** Checks a newly found state's invariants, in the spec's order. True when the search must stop. */
-  const checkState = (i: number): boolean => {
+  const checkState = (node: Found<S>): boolean => {
     for (const inv of spec.invariants) {
-      if (broken.has(inv.name) || inv.holds(states[i]!)) continue;
+      if (broken.has(inv.name) || inv.holds(node.state)) continue;
       broken.add(inv.name);
-      violations.push({ property: inv.name, kind: "invariant", trace: traceTo(i) });
+      violations.push({ property: inv.name, kind: "invariant", trace: traceTo(node) });
       if (stopEarly) return true;
     }
     return false;
   };
 
-  const add = (s: S, fromHead: number, fromAction: number, depth: number): number => {
-    if (nVars === 0) {
-      if (emptyIndex !== undefined) return emptyIndex;
-      if (states.length >= maxStates) throw new StateBudgetExceeded(maxStates);
-      emptyIndex = 0;
-      states.push(s);
-      parent.push(fromHead < 0 ? null : [fromHead, fromAction]);
-      level.push(depth);
-      return ~0;
-    }
-    let node: TrieNode = root;
-    for (let k = 0; k < nVars - 1; k++) {
-      const vName = vars[k]!;
+  const record = (state: S, from: Found<S> | null, action: string | null): Found<S> => {
+    if (found.length >= maxStates) throw new StateBudgetExceeded(maxStates);
+    const node: Found<S> = { state, action, index: found.length, level: from === null ? 1 : from.level + 1, from };
+    found.push(node);
+    return node;
+  };
+
+  /** The found state equal to `s`, recorded now if it is new. */
+  const reach = (s: S, from: Found<S> | null, action: string | null): Found<S> => {
+    if (lastName === undefined) return (onlyState ??= record(s, from, action));
+    let node = root;
+    for (const vName of innerNames) {
       const value = s[vName];
       if (value === undefined) throw new Error(`state has no variable ${vName}`);
-      let next = node.get(value) as TrieNode | undefined;
+      let next = node.get(value) as TrieNode<S> | undefined;
       if (next === undefined) {
         next = new Map();
         node.set(value, next);
       }
       node = next;
     }
-    const lastName = vars[nVars - 1]!;
     const lastValue = s[lastName];
     if (lastValue === undefined) throw new Error(`state has no variable ${lastName}`);
-    const known = node.get(lastValue) as number | undefined;
+    const known = node.get(lastValue) as Found<S> | undefined;
     if (known !== undefined) return known;
-    if (states.length >= maxStates) throw new StateBudgetExceeded(maxStates);
-    const i = states.length;
-    node.set(lastValue, i);
-    states.push(s);
-    parent.push(fromHead < 0 ? null : [fromHead, fromAction]);
-    level.push(depth);
-    return ~i;
+    const added = record(s, from, action);
+    node.set(lastValue, added);
+    return added;
   };
 
   for (const s of spec.init) {
     generated++;
-    const res = add(s, -1, -1, 1);
-    if (res >= 0) continue;
-    const i = ~res;
-    initial.push(i);
-    if (checkState(i)) {
+    const before = found.length;
+    const node = reach(s, null, null);
+    if (found.length === before) continue;
+    initial.push(node.index);
+    if (checkState(node)) {
       stopped = true;
       break;
     }
   }
 
-  const actions = spec.actions;
+  const actions = spec.actions.map((action, index) => ({ action, index }));
   const actionProps = spec.actionProperties;
-  search: for (let head = 0; !stopped && head < states.length; head++) {
-    const from = states[head]!;
-    const nextDepth = level[head]! + 1;
+  // `found` is the queue too: the loop reaches the states added while it runs.
+  search: for (const from of found) {
+    if (stopped) break;
+    const { state: source, index: head } = from;
     let successors = 0;
-    for (let a = 0; a < actions.length; a++) {
-      const nextStates = actions[a]!.next(from);
-      for (let t = 0; t < nextStates.length; t++) {
-        const to = nextStates[t]!;
+    for (const { action, index } of actions) {
+      for (const state of action.next(source)) {
         generated++;
         successors++;
-        const res = add(to, head, a, nextDepth);
-        const isNew = res < 0;
-        const i = isNew ? ~res : res;
-        transitions.push([head, a, i]);
-        if (isNew && checkState(i)) {
+        const before = found.length;
+        const to = reach(state, from, action.name);
+        transitions.push([head, index, to.index]);
+        if (found.length > before && checkState(to)) {
           stopped = true;
           break search;
         }
-        // The state index already identifies the full variable tuple, including stuttering steps.
-        if (i === head) continue;
-        for (let p = 0; p < actionProps.length; p++) {
-          const prop = actionProps[p]!;
-          if (broken.has(prop.name) || prop.holds(from, to)) continue;
+        // A found state already stands for the full variable tuple, including stuttering steps.
+        if (to === from) continue;
+        for (const prop of actionProps) {
+          if (broken.has(prop.name) || prop.holds(source, state)) continue;
           broken.add(prop.name);
-          violations.push({ property: prop.name, kind: "action", trace: [...traceTo(head), { action: actions[a]!.name, state: to }] });
+          violations.push({ property: prop.name, kind: "action", trace: [...traceTo(from), { action: action.name, state }] });
           if (stopEarly) {
             stopped = true;
             break search;
@@ -229,20 +222,20 @@ export function explore<S extends State>(spec: Spec<S>, options: ExploreOptions 
     }
     if (successors === 0 && options.checkDeadlock === true && !broken.has("Deadlock")) {
       broken.add("Deadlock");
-      violations.push({ property: "Deadlock", kind: "deadlock", trace: traceTo(head) });
+      violations.push({ property: "Deadlock", kind: "deadlock", trace: traceTo(from) });
       if (stopEarly) stopped = true;
     }
   }
 
   return {
     variables: vars,
-    states,
+    states: found.map((f) => f.state),
     initial,
     transitions,
     actionNames: spec.actions.map((a) => a.name),
     generated,
-    distinct: states.length,
-    depth: level.reduce((m, d) => Math.max(m, d), 0),
+    distinct: found.length,
+    depth: found.reduce((m, f) => Math.max(m, f.level), 0),
     complete: !stopped,
     violations,
   };

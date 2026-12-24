@@ -11,7 +11,8 @@
  * the owner's Batch 41 workbook (its rule numbers are kept beside each one, for tracing), worded and built here
  * afresh. Gates only the left-out records could trigger are not ported (see README).
  */
-import { COMPONENTS, COMPONENT_MAPPINGS, DOOR_TYPES, FINISH_SETS, FRAME_TYPES, HARDWARE_SETS, MODEL_REGISTER, SECURITY_TYPES, WEATHERING_SETS } from "./data";
+import { COMPONENTS_BY_CODE } from "./components";
+import { COMPONENT_MAPPINGS, DOOR_TYPES, FINISH_SETS, FRAME_TYPES, HARDWARE_SETS, MODEL_REGISTER, SECURITY_TYPES, WEATHERING_SETS } from "./data";
 import type { ComponentRow, DoorTypeRow, FrameTypeRow, HardwareSetRow, Owner, SecurityTypeRow, WeatheringSetRow, FinishSetRow } from "./types";
 import { hasToken, isHeld, isUnresolved, readTri, type Tri } from "./words";
 
@@ -81,7 +82,6 @@ const SETS = byCode(HARDWARE_SETS);
 const SECURITY = byCode(SECURITY_TYPES);
 const WEATHERING = byCode(WEATHERING_SETS);
 const FINISHES = byCode(FINISH_SETS);
-const PARTS = byCode(COMPONENTS);
 
 /** How a component line counts, from its status, its include-in-base and its separate-price columns. */
 export function bucketOf(c: ComponentRow): Bucket {
@@ -130,11 +130,12 @@ function linesOf(sel: Selected): ComponentLine[] {
     ["finish_set", sel.finish?.code],
   ];
   const raw = owners.flatMap(([owner, code]) => (code === undefined ? [] : COMPONENT_MAPPINGS.filter((m) => m.owner === owner && m.ownerCode === code)));
-  const count = new Map<string, number>();
-  for (const m of raw) count.set(m.component, (count.get(m.component) ?? 0) + 1);
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { component } of raw) (seen.has(component) ? repeated : seen).add(component);
   return raw.map((m) => {
-    const component = PARTS.get(m.component)!;
-    const overlap = count.get(m.component)! > 1;
+    const component = COMPONENTS_BY_CODE[m.component];
+    const overlap = repeated.has(m.component);
     return {
       component,
       owner: m.owner,
@@ -180,7 +181,7 @@ function factsOf(input: OpeningInput): Facts {
     // say. Only that lifecycle word: LEGACY and PROJECT SPECIFIC don't hold.
     [sel.weathering?.code, `${isSuspended(sel.weathering?.lifecycle) ? "SUSPENDED | " : ""}${sel.weathering?.assignment ?? ""} | ${sel.weathering?.procurement ?? ""}`],
   ];
-  const held = statusOf.filter(([code, status]) => code !== undefined && isHeld(status)).map(([code]) => code!);
+  const held = statusOf.flatMap(([code, status]) => (code !== undefined && isHeld(status) ? [code] : []));
   // A blocked component line counts too, unless its owner is already held.
   for (const l of lines) if (l.bucket === "blocked" && !held.includes(l.ownerCode) && !held.includes(l.component.code)) held.push(l.component.code);
   const models = namedModels(sel, lines);
@@ -245,7 +246,7 @@ export const GATES = {
     source: "B41-013",
     level: "hold",
     title: "Library hardware set with no component lines",
-    find: (f) => (f.sel.set && !COMPONENT_MAPPINGS.some((m) => m.owner === "hardware_set" && m.ownerCode === f.sel.set!.code) ? `library set ${f.sel.set.code} has no component lines; a blank list isn't an empty set` : null),
+    find: ({ sel: { set } }) => (set && !COMPONENT_MAPPINGS.some((m) => m.owner === "hardware_set" && m.ownerCode === set.code) ? `library set ${set.code} has no component lines; a blank list isn't an empty set` : null),
   },
   quantity_unknown: {
     source: "B41-014",
@@ -351,10 +352,10 @@ export const GATES = {
     source: "B41-029",
     level: "review",
     title: "Hardware set differs from the security type's default",
-    find: (f) => {
-      const def = f.sel.security?.defaultSet ?? "";
-      return f.sel.set && SETS.has(def) && def !== f.sel.set.code ? `library set ${f.sel.set.code} differs from security type ${f.sel.security!.code}'s default ${def}; coordinate the override, no equivalence is assumed` : null;
-    },
+    find: ({ sel: { set, security } }) =>
+      set && security && SETS.has(security.defaultSet) && security.defaultSet !== set.code
+        ? `library set ${set.code} differs from security type ${security.code}'s default ${security.defaultSet}; coordinate the override, no equivalence is assumed`
+        : null,
   },
   electrified_review: {
     source: "B41-030",

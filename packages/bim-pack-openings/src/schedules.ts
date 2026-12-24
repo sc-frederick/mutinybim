@@ -104,7 +104,7 @@ function faultedFields(entry: unknown): ReadonlySet<string> {
 
 function evaluateHardwareSets(model: Pick<ModelState, "elements">, def: FormScheduleDefinition) {
   const rows = catalogRecords(model, HARDWARE_SET_TYPE).map((r) => {
-    const entry = r.entry as unknown as Readonly<Record<string, unknown>>;
+    const entry: Readonly<Record<string, unknown>> = r.entry;
     const faulted = faultedFields(entry);
     const map = new Map<string, string>(FIELDS.map((f) => [f, f === "egressRestraints" ? restraintsText(entry[f], faulted.has(f)) : cellText(entry[f], faulted.has(f), ABSENT[f] ?? "")]));
     return { ids: [r.id as string], value: (path: string) => map.get(path) ?? "" };

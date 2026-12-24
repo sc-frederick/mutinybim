@@ -14,7 +14,7 @@ import { OTHER_PROJECT_DIGESTS, VENDOR_DIGESTS } from "./helpers/vendor-digests"
 
 const ROOT = join(__dirname, "..");
 const SRC = join(ROOT, "src");
-const ALLOWED = new Set(["@permitzip/bim-pack/runtime", "@permitzip/bim-kernel", "bim-pack-openings", "zod"]);
+const ALLOWED = new Set(["@permitzip/bim-pack/runtime", "@permitzip/bim-kernel", "@permitzip/bim-kernel/sequences", "bim-pack-openings", "zod"]);
 
 function walk(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((d) => {

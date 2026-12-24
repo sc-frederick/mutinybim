@@ -213,11 +213,6 @@
       "count": 1
     }
   },
-  "packages/bim-schedules-ui/src/apply-patch.ts": {
-    "@typescript-eslint/no-unsafe-assignment": {
-      "count": 1
-    }
-  },
   "packages/bim-schedules-ui/src/rowset-grid.ts": {
     "@typescript-eslint/no-unsafe-assignment": {
       "count": 1

@@ -10,18 +10,18 @@
  * checked.
  */
 import { enabled, type Action, type Spec } from "../explore";
-import { checkConstants, drop, grant, honour, mortise, panelTypeOK, pickChecks, POWER_LOST, request, strikeRelay, tick, LEVERS, type Lever, type ModelOptions, type PanelTimers } from "./common";
+import { checkConstants, drop, grant, honour, mortise, panelTypeOK, pickChecks, POWER_LOST, request, strikeRelay, tick, LEVERS, type Lever, type ModelConstants, type ModelOptions, type PanelTimers } from "./common";
 import type { Cause, Wire } from "./str1";
 
 /** The module's CONSTANTS. Timers count ticks of 0.5 s. */
-export interface Sta1Constants extends PanelTimers {
+export type Sta1Constants = PanelTimers & {
   /** Fault: the fire relay interrupts upstream control and leaves the lock's final DC feed live. */
   readonly FireWrongSide: boolean;
   /** Fault: an EU (fail-secure) mortise where the design needs EL (fail-safe). */
   readonly WrongFailSecure: boolean;
   readonly BothLevers: boolean;
   readonly AllowEPTBreak: boolean;
-}
+};
 
 /** The module's VARIABLES. */
 export interface Sta1State {
@@ -48,8 +48,8 @@ export const STA1_DESIGN_PROPERTIES = [] as const;
 
 export const STA1_SWITCHES = ["FireWrongSide", "WrongFailSecure", "BothLevers", "AllowEPTBreak"] as const;
 
-export function checkSta1Constants(c: Sta1Constants): void {
-  checkConstants("STA-1", c as unknown as Sta1Constants & Readonly<Record<string, unknown>>, STA1_SWITCHES);
+export function checkSta1Constants(c: Sta1Constants | ModelConstants): asserts c is Sta1Constants {
+  checkConstants("STA-1", c, STA1_SWITCHES);
 }
 
 export function sta1Spec(c: Sta1Constants, options: ModelOptions = {}): Spec<Sta1State> {
