@@ -1,6 +1,7 @@
 import { peerReads } from "../elements/feature";
 import type { ReadResult } from "../graph/records";
 import { elementsOfKind } from "../store";
+import { readStored } from "../stored-record";
 import type { BimElement } from "../types";
 import { DIVERGENCE_KIND, SUBMITTAL_DIVERGENCE_FEATURE, SUBMITTAL_KIND, SUBMITTAL_RECORDS_FEATURE, type DivergenceBody, type DivergenceElement, type SubmittalBody, type SubmittalElement } from "./types";
 
@@ -21,10 +22,6 @@ function isRecord(v: unknown): v is Raw {
 
 function isText(v: unknown): v is string {
   return typeof v === "string" && v.trim().length > 0;
-}
-
-function bad<T>(reason: string): ReadResult<T> {
-  return { ok: false, reason };
 }
 
 function textList(v: unknown): boolean {
@@ -50,53 +47,60 @@ function reviewProblem(v: unknown, what: string): string | null {
   return null;
 }
 
-/** A stored submittal body, checked; unknown fields and states kept. */
-export function readSubmittalBody(raw: unknown): ReadResult<SubmittalBody> {
-  if (!isRecord(raw)) return bad("a submittal must be an object");
-  if (!isText(raw.title)) return bad("a submittal needs a title");
-  if (!isText(raw.revision)) return bad("a submittal needs its revision");
+function isSubmittalBody(raw: unknown, refuse: (reason: string) => false): raw is SubmittalBody {
+  if (!isRecord(raw)) return refuse("a submittal must be an object");
+  if (!isText(raw.title)) return refuse("a submittal needs a title");
+  if (!isText(raw.revision)) return refuse("a submittal needs its revision");
   const basis = designBasisProblem(raw.offeredFor, "a submittal");
-  if (basis) return bad(basis);
+  if (basis) return refuse(basis);
   const review = reviewProblem(raw.review, "a submittal");
-  if (review) return bad(review);
-  if (!Array.isArray(raw.items)) return bad("a submittal's items must be a list");
+  if (review) return refuse(review);
+  if (!Array.isArray(raw.items)) return refuse("a submittal's items must be a list");
   const seen = new Set<string>();
   for (const item of raw.items) {
-    if (!isRecord(item) || !isText(item.id) || !isText(item.label)) return bad("each submittal item needs an id and a label");
-    if (seen.has(item.id)) return bad(`two submittal items are both ${item.id}`);
+    if (!isRecord(item) || !isText(item.id) || !isText(item.label)) return refuse("each submittal item needs an id and a label");
+    if (seen.has(item.id)) return refuse(`two submittal items are both ${item.id}`);
     seen.add(item.id);
     if (item.offeredFor !== undefined) {
       const p = designBasisProblem(item.offeredFor, `submittal item ${item.id}`);
-      if (p) return bad(p);
+      if (p) return refuse(p);
     }
     if (item.review !== undefined) {
       const p = reviewProblem(item.review, `submittal item ${item.id}`);
-      if (p) return bad(p);
+      if (p) return refuse(p);
     }
-    if (!refsOk(item.externalRefs)) return bad(`submittal item ${item.id}'s outside references each need a provider and a ref`);
+    if (!refsOk(item.externalRefs)) return refuse(`submittal item ${item.id}'s outside references each need a provider and a ref`);
   }
-  if (raw.submittedBy !== undefined && !isText(raw.submittedBy)) return bad("who submitted it must be text");
-  if (!refsOk(raw.externalRefs)) return bad("a submittal's outside references each need a provider and a ref");
-  if ((raw.lineageId === undefined) !== (raw.deltaDigest === undefined)) return bad("a submittal over a copy names both the copy and the delta digest it covers");
-  if (raw.lineageId !== undefined && (!isText(raw.lineageId) || !isText(raw.deltaDigest))) return bad("a submittal's copy and delta digest must be text");
-  // Checked above; the stored body is returned as it was.
-  return { ok: true, value: raw as unknown as SubmittalBody };
+  if (raw.submittedBy !== undefined && !isText(raw.submittedBy)) return refuse("who submitted it must be text");
+  if (!refsOk(raw.externalRefs)) return refuse("a submittal's outside references each need a provider and a ref");
+  if ((raw.lineageId === undefined) !== (raw.deltaDigest === undefined)) return refuse("a submittal over a copy names both the copy and the delta digest it covers");
+  if (raw.lineageId !== undefined && (!isText(raw.lineageId) || !isText(raw.deltaDigest))) return refuse("a submittal's copy and delta digest must be text");
+  return true;
+}
+
+/** A stored submittal body, checked; unknown fields and states kept. */
+export function readSubmittalBody(raw: unknown): ReadResult<SubmittalBody> {
+  return readStored(raw, isSubmittalBody);
+}
+
+function isDivergenceBody(raw: unknown, refuse: (reason: string) => false): raw is DivergenceBody {
+  if (!isRecord(raw)) return refuse("a divergence must be an object");
+  const basis = designBasisProblem(raw.designBasis, "a divergence");
+  if (basis) return refuse(basis);
+  const product = raw.approvedProduct;
+  if (!isRecord(product) || !isText(product.label)) return refuse("a divergence needs the approved product, in words");
+  if (!isText(raw.approvedBy) || !isText(raw.at)) return refuse("a divergence needs who approved it and when");
+  if (typeof raw.notes !== "string") return refuse("a divergence needs its notes (they may be empty)");
+  const party = raw.responsibleParty;
+  if (party !== undefined && (!isRecord(party) || !isText(party.label))) return refuse("a divergence's responsible party needs a name");
+  if (raw.responsibilityNote !== undefined && typeof raw.responsibilityNote !== "string") return refuse("a divergence's responsibility note must be text");
+  if (!refsOk(raw.externalRefs)) return refuse("a divergence's outside references each need a provider and a ref");
+  return true;
 }
 
 /** A stored divergence body, checked; unknown fields kept. */
 export function readDivergenceBody(raw: unknown): ReadResult<DivergenceBody> {
-  if (!isRecord(raw)) return bad("a divergence must be an object");
-  const basis = designBasisProblem(raw.designBasis, "a divergence");
-  if (basis) return bad(basis);
-  const product = raw.approvedProduct;
-  if (!isRecord(product) || !isText(product.label)) return bad("a divergence needs the approved product, in words");
-  if (!isText(raw.approvedBy) || !isText(raw.at)) return bad("a divergence needs who approved it and when");
-  if (typeof raw.notes !== "string") return bad("a divergence needs its notes (they may be empty)");
-  const party = raw.responsibleParty;
-  if (party !== undefined && (!isRecord(party) || !isText(party.label))) return bad("a divergence's responsible party needs a name");
-  if (raw.responsibilityNote !== undefined && typeof raw.responsibilityNote !== "string") return bad("a divergence's responsibility note must be text");
-  if (!refsOk(raw.externalRefs)) return bad("a divergence's outside references each need a provider and a ref");
-  return { ok: true, value: raw as unknown as DivergenceBody };
+  return readStored(raw, isDivergenceBody);
 }
 
 /** Stored records are immutable: a record checked once stays checked while the model keeps the same object (each revision reuses every record it didn't touch). */
@@ -111,11 +115,11 @@ function checkedOnce(el: object, check: () => boolean): boolean {
 }
 
 export function isSubmittalRecord(el: { readonly kind: string } | undefined): el is SubmittalElement {
-  return el !== undefined && el.kind === SUBMITTAL_KIND && checkedOnce(el, () => readSubmittalBody((el as unknown as Raw).submittal).ok);
+  return el !== undefined && el.kind === SUBMITTAL_KIND && checkedOnce(el, () => readSubmittalBody(Reflect.get(el, "submittal")).ok);
 }
 
 export function isDivergenceRecord(el: { readonly kind: string } | undefined): el is DivergenceElement {
-  return el !== undefined && el.kind === DIVERGENCE_KIND && checkedOnce(el, () => readDivergenceBody((el as unknown as Raw).divergence).ok);
+  return el !== undefined && el.kind === DIVERGENCE_KIND && checkedOnce(el, () => readDivergenceBody(Reflect.get(el, "divergence")).ok);
 }
 
 /** Kind keys for the store's index: plain kind strings until the element union carries them. */

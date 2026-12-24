@@ -111,8 +111,8 @@ function verifiedReport(input: PinnedCostReport, kind: CostReport["kind"]): Cost
   return report;
 }
 
-function indexed(report: CostReport): Map<string, CostReportLine[]> {
-  const groups = new Map<string, CostReportLine[]>();
+function indexed(report: CostReport): Map<string, [CostReportLine, ...CostReportLine[]]> {
+  const groups = new Map<string, [CostReportLine, ...CostReportLine[]]>();
   const evidence = new Set<string>();
   for (const row of report.lines) {
     if (row.amount.currency !== report.scope.currency) throw new Error(`The amount at ${row.sourceLine} is not in the report's currency. Compare reports in the same currency.`);
@@ -184,11 +184,11 @@ export function reconcileCostReports(
   const categories = new Map<string, CostLineComparison[]>();
   const lines: CostLineComparison[] = [];
 
-  for (const key of [...new Set([...budgetRows.keys(), ...estimateRows.keys()])].sort(byId)) {
+  // Rows with one key share their category and line, whichever report they are in.
+  for (const [key, [{ category, line }]] of [...new Map([...estimateRows, ...budgetRows])].sort(([a], [b]) => byId(a, b))) {
     const approved = budgetRows.get(key)?.[0] ?? null;
     const rows = estimateRows.get(key)?.sort((a, b) => byId(a.sourceLine, b.sourceLine)) ?? [];
     const detail = rows.length > 0 ? { amount: total(rows.map((row) => row.amount), code), rows } : null;
-    const { category, line } = approved ?? rows[0]!;
     const delta = approved && detail ? difference(approved.amount, detail.amount) : null;
     const status = delta ? standing(delta, roundingTolerance) : approved ? "missing_estimate" : "missing_budget";
     const comparison = { category, line, status, budget: approved, estimate: detail, difference: delta } satisfies CostLineComparison;

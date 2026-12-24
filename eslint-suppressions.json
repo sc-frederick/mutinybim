@@ -999,17 +999,7 @@
   },
   "packages/bim-kernel/src/authorship/canonical.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 7
-    }
-  },
-  "packages/bim-kernel/src/authorship/sha384.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 31
-    }
-  },
-  "packages/bim-kernel/src/basis/types.ts": {
-    "no-restricted-syntax": {
-      "count": 1
+      "count": 6
     }
   },
   "packages/bim-kernel/src/branches/design-options.ts": {
@@ -1058,11 +1048,6 @@
       "count": 17
     }
   },
-  "packages/bim-kernel/src/catalog/material-rows.ts": {
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
   "packages/bim-kernel/src/circulation/path-of-travel.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 56
@@ -1071,21 +1056,6 @@
   "packages/bim-kernel/src/circulation/plan-obstacles.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 8
-    }
-  },
-  "packages/bim-kernel/src/commands/copy-to-levels.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/commands/spatial.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/commands/views.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
     }
   },
   "packages/bim-kernel/src/connections/commands.ts": {
@@ -1103,64 +1073,9 @@
       "count": 1
     }
   },
-  "packages/bim-kernel/src/construction/activity-map.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
-  "packages/bim-kernel/src/construction/calendar-review.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/construction/gantt-cpm.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 24
-    }
-  },
-  "packages/bim-kernel/src/coordination/asset-basis.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 13
-    }
-  },
   "packages/bim-kernel/src/coordination/federation-scene.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 8
-    }
-  },
-  "packages/bim-kernel/src/coordination/native-subsystems.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 6
-    }
-  },
-  "packages/bim-kernel/src/coordination/technical-room-fit.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/cost/currency-evidence.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/cost/funding.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-kernel/src/cost/integrity.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 11
-    }
-  },
-  "packages/bim-kernel/src/cost/price.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 9
-    }
-  },
-  "packages/bim-kernel/src/cost/reconciliation.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
+      "count": 3
     }
   },
   "packages/bim-kernel/src/diagrams/evaluate.ts": {
@@ -1179,11 +1094,6 @@
     },
     "no-restricted-syntax": {
       "count": 9
-    }
-  },
-  "packages/bim-kernel/src/documents/component-catalog.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
     }
   },
   "packages/bim-kernel/src/drawing/deliverable-matrix.ts": {
@@ -1369,73 +1279,12 @@
   },
   "packages/bim-kernel/src/export/mesh-scene.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 29
-    }
-  },
-  "packages/bim-kernel/src/export/mesh-writers.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-kernel/src/findings/record.ts": {
-    "no-restricted-syntax": {
       "count": 1
     }
   },
   "packages/bim-kernel/src/flythrough.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 12
-    }
-  },
-  "packages/bim-kernel/src/graph/commands.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    },
-    "no-restricted-syntax": {
-      "count": 5
-    }
-  },
-  "packages/bim-kernel/src/graph/design-variance.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
-    }
-  },
-  "packages/bim-kernel/src/graph/document-evidence.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/graph/model-diff.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/graph/names.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/graph/record-bedrock.ts": {
-    "no-restricted-syntax": {
-      "count": 8
-    }
-  },
-  "packages/bim-kernel/src/graph/records.ts": {
-    "no-restricted-syntax": {
-      "count": 3
-    }
-  },
-  "packages/bim-kernel/src/graph/unified-storybook.ts": {
-    "no-restricted-syntax": {
-      "count": 11
-    }
-  },
-  "packages/bim-kernel/src/hosting/voids.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 7
     }
   },
   "packages/bim-kernel/src/import/box-evidence.ts": {
@@ -1491,59 +1340,14 @@
       "count": 7
     }
   },
-  "packages/bim-kernel/src/joins/carry.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-kernel/src/kinds/index.ts": {
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
-  "packages/bim-kernel/src/lifecycle/records.ts": {
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
-  "packages/bim-kernel/src/lineages/bundle.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/lineages/chain.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/materials/library-copy.ts": {
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
-  "packages/bim-kernel/src/materials/project.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
   "packages/bim-kernel/src/math/table-lookup.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 14
     }
   },
-  "packages/bim-kernel/src/organization/model.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
   "packages/bim-kernel/src/outline-grid.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 6
-    }
-  },
-  "packages/bim-kernel/src/packs/opt-in-list.ts": {
-    "permitzip-mutinybim-data/no-unchecked-json": {
-      "count": 1
     }
   },
   "packages/bim-kernel/src/part-lying.ts": {
@@ -1687,16 +1491,6 @@
   "packages/bim-kernel/src/policy/routing-zones.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 11
-    }
-  },
-  "packages/bim-kernel/src/qto/measure.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-kernel/src/questions/records.ts": {
-    "no-restricted-syntax": {
-      "count": 5
     }
   },
   "packages/bim-kernel/src/reference-contact.ts": {
@@ -1893,11 +1687,6 @@
       "count": 1
     }
   },
-  "packages/bim-kernel/src/submittals/records.ts": {
-    "no-restricted-syntax": {
-      "count": 4
-    }
-  },
   "packages/bim-kernel/src/surfaces/linked-geometry.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 4
@@ -1916,16 +1705,6 @@
   "packages/bim-kernel/src/surfaces/wall-junction-clearance.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 15
-    }
-  },
-  "packages/bim-kernel/src/validity/record-reliance.ts": {
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
-  "packages/bim-kernel/src/view-mapping/outline.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 7
     }
   },
   "packages/bim-kernel/src/words.ts": {

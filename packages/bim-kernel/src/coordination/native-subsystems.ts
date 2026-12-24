@@ -142,6 +142,11 @@ function geometryResult(issues: readonly Issue[]): InterfaceGeometry {
  */
 export function reviewNativeSubsystem(model: ModelState, input: NativeSubsystemRecipe): NativeSubsystemReceipt {
   const recipe = nativeSubsystemSchema.parse(input);
+  return reviewRows(model, recipe, recipe.interfaces.map((spec) => ({ interface: spec }))).receipt;
+}
+
+/** The review of a checked recipe whose interfaces come from `rows`, with each row beside what was found for it. */
+function reviewRows<Row extends { readonly interface: Interface }>(model: ModelState, recipe: NativeSubsystemRecipe, rows: readonly Row[]) {
   const elements = model.elements;
   const validMembers = new Map<string, PartInstance>();
   const members = recipe.members.map((expected): MemberEvidence => {
@@ -174,7 +179,7 @@ export function reviewNativeSubsystem(model: ModelState, input: NativeSubsystemR
     };
   });
 
-  const interfaces = recipe.interfaces.map((spec): InterfaceEvidence => {
+  const reviewInterface = (spec: Interface): InterfaceEvidence => {
     const issues: Issue[] = [];
     const joints: NativeJoint[] = [];
     const issue = (code: IssueCode, subject: string) => issues.push({ code, subject });
@@ -308,14 +313,17 @@ export function reviewNativeSubsystem(model: ModelState, input: NativeSubsystemR
       geometry: geometryResult(issues), continuity, joints, issues,
       ...(validSystem ? { systemVersion: system.version } : {}),
     };
-  });
+  };
+  const reviewed = rows.map((row) => ({ row, evidence: reviewInterface(row.interface) }));
+  const interfaces = reviewed.map(({ evidence }) => evidence);
 
   const stable = {
     format: "mutinybim-native-subsystem-v1" as const, modelId: model.modelId, recipeId: recipe.id,
     status: (members.some((row) => row.issues.length) || interfaces.some((row) => row.issues.length) ? "unresolved" : "layouts_verified") as NativeSubsystemReceipt["status"],
     members, interfaces,
   };
-  return { ...stable, digest: payloadDigest(canonicalBytes({ recipe, ...stable })) };
+  const receipt: NativeSubsystemReceipt = { ...stable, digest: payloadDigest(canonicalBytes({ recipe, ...stable })) };
+  return { receipt, reviewed };
 }
 
 
@@ -337,15 +345,19 @@ export interface NativeSubsystemAssemblyReceipt {
   readonly members: NativeSubsystemReceipt["members"];
 }
 
+interface SubsystemNode {
+  readonly peers: Set<SubsystemNode>;
+}
+
 /** Keep subsystem ownership explicit. Delegate all geometric and service checks to the native interface reviewer. */
 export function reviewNativeSubsystemAssembly(model: ModelState, input: NativeSubsystemAssembly): NativeSubsystemAssemblyReceipt {
   const assembly = assemblySchema.parse(input);
   const owners = new Map<string, string>();
-  const peers = new Map<string, Set<string>>();
+  const nodes = new Map<string, SubsystemNode>();
   const members: NativeSubsystemRecipe["members"] = [];
   for (const subsystem of assembly.subsystems) {
-    if (peers.has(subsystem.id)) throw new Error("Subsystem IDs must be unique.");
-    peers.set(subsystem.id, new Set());
+    if (nodes.has(subsystem.id)) throw new Error("Subsystem IDs must be unique.");
+    nodes.set(subsystem.id, { peers: new Set() });
     for (const item of subsystem.members) {
       if (owners.has(item.id)) throw new Error("Each member must belong to exactly one subsystem.");
       owners.set(item.id, subsystem.id);
@@ -356,7 +368,8 @@ export function reviewNativeSubsystemAssembly(model: ModelState, input: NativeSu
   const consumed = new Map<string, Set<string>>();
   let steps = 0;
   for (const { fromSubsystem, toSubsystem, interface: boundary } of assembly.boundaries) {
-    if (fromSubsystem === toSubsystem || owners.get(boundary.from.elementId) !== fromSubsystem || owners.get(boundary.to.elementId) !== toSubsystem) {
+    const from = nodes.get(fromSubsystem), to = nodes.get(toSubsystem);
+    if (!from || !to || from === to || owners.get(boundary.from.elementId) !== fromSubsystem || owners.get(boundary.to.elementId) !== toSubsystem) {
       throw new Error(`Boundary ${boundary.id} must connect one declared member from each of its two named subsystems.`);
     }
     for (const end of [boundary.from, boundary.to]) {
@@ -366,16 +379,16 @@ export function reviewNativeSubsystemAssembly(model: ModelState, input: NativeSu
       consumed.set(end.elementId, used);
     }
     if (boundary.kind === "route") steps += boundary.path?.length ?? 0;
-    peers.get(fromSubsystem)!.add(toSubsystem);
-    peers.get(toSubsystem)!.add(fromSubsystem);
+    from.peers.add(to);
+    to.peers.add(from);
   }
   if (steps > 200) throw new Error("Review up to 200 native route steps in one assembly.");
-  const reachable = new Set([assembly.subsystems[0]!.id]);
-  for (const group of reachable) for (const other of peers.get(group)!) reachable.add(other);
-  if (reachable.size !== peers.size) throw new Error("The declared boundaries must connect every subsystem in the assembly.");
-  const native = reviewNativeSubsystem(model, { id: assembly.id, members, interfaces: assembly.boundaries.map((row) => row.interface) });
-  const boundaries = native.interfaces.map((result, i) => ({ ...result, fromSubsystem: assembly.boundaries[i]!.fromSubsystem,
-    toSubsystem: assembly.boundaries[i]!.toSubsystem }));
+  const reachable = new Set([...nodes.values()].slice(0, 1));
+  for (const node of reachable) for (const peer of node.peers) reachable.add(peer);
+  if (reachable.size !== nodes.size) throw new Error("The declared boundaries must connect every subsystem in the assembly.");
+  const recipe = nativeSubsystemSchema.parse({ id: assembly.id, members, interfaces: assembly.boundaries.map((row) => row.interface) });
+  const { receipt: native, reviewed } = reviewRows(model, recipe, assembly.boundaries);
+  const boundaries = reviewed.map(({ row, evidence }) => ({ ...evidence, fromSubsystem: row.fromSubsystem, toSubsystem: row.toSubsystem }));
   const accepted = native.status === "layouts_verified" && boundaries.every((row) => row.geometry === "verified" &&
     row.continuity === "reciprocal" && (row.status === "native_route_verified" || row.status === "native_attachment_verified"));
   const body: Omit<NativeSubsystemAssemblyReceipt, "digest"> = {

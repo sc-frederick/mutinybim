@@ -3,6 +3,7 @@ import type { AuthorRef } from "../authorship/types";
 import type { ReadResult } from "../graph/records";
 import { peerReads } from "../elements/feature";
 import { elementsOfKind } from "../store";
+import { readStored } from "../stored-record";
 import type { BimElement, ElementId, ModelElementBase } from "../types";
 import { isCommercialWord, type QuestionOutcomeLinkKind } from "./outcomes";
 import { readReliance, registerRelianceSource, type Reliance } from "../validity";
@@ -87,12 +88,24 @@ function isText(v: unknown): v is string {
   return typeof v === "string" && v.trim().length > 0;
 }
 
-function bad<T>(reason: string): ReadResult<T> {
-  return { ok: false, reason };
-}
-
 function refsOk(v: unknown): boolean {
   return v === undefined || (Array.isArray(v) && v.every((r) => isRecord(r) && isText(r.provider) && isText(r.ref)));
+}
+
+function isQuestion(raw: unknown, refuse: (reason: string) => false): raw is Question {
+  if (!isRecord(raw) || raw.kind !== "question") return refuse("a question record must be an object of kind question");
+  if (!isText(raw.id)) return refuse("a question needs an id");
+  if (!isText(raw.text)) return refuse("a question needs its text");
+  if (!isText(raw.askOf)) return refuse("a question needs who it is asked of");
+  if (!isText(raw.status)) return refuse("a question needs a status");
+  if (!isText(raw.type)) return refuse("a question needs a type");
+  const anchor = raw.anchor;
+  if (!isRecord(anchor) || !Array.isArray(anchor.elementIds)) return refuse("a question needs an anchor with its element list");
+  if (anchor.requirementRefs !== undefined && !(Array.isArray(anchor.requirementRefs) && anchor.requirementRefs.every(isText))) return refuse("a question's requirement references must be a list of names");
+  if (anchor.documentRefs !== undefined && !(Array.isArray(anchor.documentRefs) && anchor.documentRefs.every((d) => isRecord(d) && isText(d.kind) && isText(d.id)))) return refuse("a question's drawing references each need a kind and an id");
+  if (raw.askedBy !== undefined && !isText(raw.askedBy)) return refuse("who asked a question must be text");
+  if (!refsOk(raw.externalRefs)) return refuse("a question's outside references each need a provider and a ref");
+  return true;
 }
 
 /**
@@ -101,20 +114,26 @@ function refsOk(v: unknown): boolean {
  * audience, a status and an anchor with an element list.
  */
 export function readQuestionRecord(raw: unknown): ReadResult<Question> {
-  if (!isRecord(raw) || raw.kind !== "question") return bad("a question record must be an object of kind question");
-  if (!isText(raw.id)) return bad("a question needs an id");
-  if (!isText(raw.text)) return bad("a question needs its text");
-  if (!isText(raw.askOf)) return bad("a question needs who it is asked of");
-  if (!isText(raw.status)) return bad("a question needs a status");
-  if (!isText(raw.type)) return bad("a question needs a type");
-  const anchor = raw.anchor;
-  if (!isRecord(anchor) || !Array.isArray(anchor.elementIds)) return bad("a question needs an anchor with its element list");
-  if (anchor.requirementRefs !== undefined && !(Array.isArray(anchor.requirementRefs) && anchor.requirementRefs.every(isText))) return bad("a question's requirement references must be a list of names");
-  if (anchor.documentRefs !== undefined && !(Array.isArray(anchor.documentRefs) && anchor.documentRefs.every((d) => isRecord(d) && isText(d.kind) && isText(d.id)))) return bad("a question's drawing references each need a kind and an id");
-  if (raw.askedBy !== undefined && !isText(raw.askedBy)) return bad("who asked a question must be text");
-  if (!refsOk(raw.externalRefs)) return bad("a question's outside references each need a provider and a ref");
-  // Checked above; the stored record is returned as it was.
-  return { ok: true, value: raw as unknown as Question };
+  return readStored(raw, isQuestion);
+}
+
+function isAnswerBody(raw: unknown, refuse: (reason: string) => false): raw is QuestionAnswerBody {
+  if (!isRecord(raw)) return refuse("an answer must be an object");
+  if (!isText(raw.questionId)) return refuse("an answer needs the question it answers");
+  if (typeof raw.text !== "string") return refuse("an answer needs its text");
+  if (!isText(raw.by) || !isText(raw.at)) return refuse("an answer needs who answered and when");
+  if (!isText(raw.outcome)) return refuse("an answer needs an outcome");
+  if (isCommercialWord(raw.outcome)) return refuse("an answer's outcome can't be commercial; an answer never links a change order or a price");
+  if (raw.links !== undefined) {
+    if (!Array.isArray(raw.links)) return refuse("an answer's links must be a list");
+    for (const l of raw.links) {
+      if (!isRecord(l) || !isText(l.kind) || !isText(l.ref)) return refuse("each of an answer's links needs a kind and a ref");
+      if (isCommercialWord(l.kind)) return refuse(`an answer can't link "${l.kind}"; an answer never links a change order or a price`);
+    }
+  }
+  if (!refsOk(raw.externalRefs)) return refuse("an answer's outside references each need a provider and a ref");
+  if (raw.author !== undefined && !readAuthorRef(raw.author).ok) return refuse("who answered must name an author");
+  return true;
 }
 
 /**
@@ -123,22 +142,7 @@ export function readQuestionRecord(raw: unknown): ReadResult<Question> {
  * order or a price.
  */
 export function readQuestionAnswerBody(raw: unknown): ReadResult<QuestionAnswerBody> {
-  if (!isRecord(raw)) return bad("an answer must be an object");
-  if (!isText(raw.questionId)) return bad("an answer needs the question it answers");
-  if (typeof raw.text !== "string") return bad("an answer needs its text");
-  if (!isText(raw.by) || !isText(raw.at)) return bad("an answer needs who answered and when");
-  if (!isText(raw.outcome)) return bad("an answer needs an outcome");
-  if (isCommercialWord(raw.outcome)) return bad("an answer's outcome can't be commercial; an answer never links a change order or a price");
-  if (raw.links !== undefined) {
-    if (!Array.isArray(raw.links)) return bad("an answer's links must be a list");
-    for (const l of raw.links) {
-      if (!isRecord(l) || !isText(l.kind) || !isText(l.ref)) return bad("each of an answer's links needs a kind and a ref");
-      if (isCommercialWord(l.kind)) return bad(`an answer can't link "${l.kind}"; an answer never links a change order or a price`);
-    }
-  }
-  if (!refsOk(raw.externalRefs)) return bad("an answer's outside references each need a provider and a ref");
-  if (raw.author !== undefined && !readAuthorRef(raw.author).ok) return bad("who answered must name an author");
-  return { ok: true, value: raw as unknown as QuestionAnswerBody };
+  return readStored(raw, isAnswerBody);
 }
 
 /** Stored records are immutable: a record checked once stays checked while the model keeps the same object. */
@@ -153,7 +157,7 @@ function checkedOnce(el: object, check: () => boolean): boolean {
 }
 
 export function isQuestionAnswerRecord(el: { readonly kind: string } | undefined): el is QuestionAnswerElement {
-  return el !== undefined && el.kind === QUESTION_ANSWER_KIND && checkedOnce(el, () => readQuestionAnswerBody((el as unknown as Raw).answer).ok);
+  return el !== undefined && el.kind === QUESTION_ANSWER_KIND && checkedOnce(el, () => readQuestionAnswerBody(Reflect.get(el, "answer")).ok);
 }
 
 /** The kind key for the store's index: a plain kind string until the element union carries it. */
@@ -241,24 +245,28 @@ export interface QuestionReplyElement extends ModelElementBase {
   readonly schemaVersion?: number;
 }
 
+function isReplyBody(raw: unknown, refuse: (reason: string) => false): raw is QuestionReplyBody {
+  if (!isRecord(raw)) return refuse("a reply must be an object");
+  if (!isText(raw.questionId)) return refuse("a reply needs the question it belongs to");
+  if (typeof raw.text !== "string") return refuse("a reply needs its text");
+  if (!isText(raw.at)) return refuse("a reply needs when it was said");
+  if (!readAuthorRef(raw.author).ok) return refuse("a reply needs who said it");
+  const change = raw.statusChange;
+  if (change !== undefined && (!isRecord(change) || !isText(change.to))) return refuse("a reply's status change needs the status it moved to");
+  const event = raw.event;
+  if (event !== undefined && (!isRecord(event) || !isText(event.kind))) return refuse("a reply's event needs its kind");
+  if (change === undefined && event === undefined && !isText(raw.text)) return refuse("a reply needs its text");
+  if (!refsOk(raw.externalRefs)) return refuse("a reply's outside references each need a provider and a ref");
+  return true;
+}
+
 /** A stored reply body, checked; unknown fields and statuses kept. */
 export function readQuestionReplyBody(raw: unknown): ReadResult<QuestionReplyBody> {
-  if (!isRecord(raw)) return bad("a reply must be an object");
-  if (!isText(raw.questionId)) return bad("a reply needs the question it belongs to");
-  if (typeof raw.text !== "string") return bad("a reply needs its text");
-  if (!isText(raw.at)) return bad("a reply needs when it was said");
-  if (!readAuthorRef(raw.author).ok) return bad("a reply needs who said it");
-  const change = raw.statusChange;
-  if (change !== undefined && (!isRecord(change) || !isText(change.to))) return bad("a reply's status change needs the status it moved to");
-  const event = raw.event;
-  if (event !== undefined && (!isRecord(event) || !isText(event.kind))) return bad("a reply's event needs its kind");
-  if (change === undefined && event === undefined && !isText(raw.text)) return bad("a reply needs its text");
-  if (!refsOk(raw.externalRefs)) return bad("a reply's outside references each need a provider and a ref");
-  return { ok: true, value: raw as unknown as QuestionReplyBody };
+  return readStored(raw, isReplyBody);
 }
 
 export function isQuestionReplyRecord(el: { readonly kind: string } | undefined): el is QuestionReplyElement {
-  return el !== undefined && el.kind === QUESTION_REPLY_KIND && checkedOnce(el, () => readQuestionReplyBody((el as unknown as Raw).reply).ok);
+  return el !== undefined && el.kind === QUESTION_REPLY_KIND && checkedOnce(el, () => readQuestionReplyBody(Reflect.get(el, "reply")).ok);
 }
 
 const REPLY_KIND_KEY = QUESTION_REPLY_KIND as string as BimElement["kind"];

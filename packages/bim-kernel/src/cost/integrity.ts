@@ -94,6 +94,17 @@ function rowKey(line: ScopeLine, measure: string): string {
   return `${scopeKey(line)}\u0000${measure}`;
 }
 
+/** The code and stage pairs a system's totals cover, by `scopeKey`. */
+function scopeOf(system: string, totals: readonly TakeoffTotal[]): Map<string, ScopeLine> {
+  const scope = new Map<string, ScopeLine>();
+  for (const total of totals) {
+    if (!total.group.classification) continue;
+    const line = { system, code: total.group.classification.code, stageId: total.stageId };
+    scope.set(scopeKey(line), line);
+  }
+  return scope;
+}
+
 /** Quantities are sums of measured floats, added in different orders on each side. */
 function coversWhole(quantity: number, whole: number): boolean {
   return whole - quantity <= Math.max(1e-9, Math.abs(whole) * 1e-9);
@@ -112,14 +123,16 @@ export function compareCostSources(
   reader: ReaderParty,
   options: CompareCostSourcesOptions = {},
 ): BidLevelingComparison {
-  if (sourceIds.length === 0) throw new Error("Name at least one price book to compare.");
+  const [firstSourceId] = sourceIds;
+  if (firstSourceId === undefined) throw new Error("Name at least one price book to compare.");
   const uniqueIds = [...new Set(sourceIds)];
   const takeoffBySystem = new Map<string, readonly TakeoffTotal[]>();
   const pricedById = new Map(uniqueIds.map((id) => [id, evaluatePriceTakeoff(model, id, reader, options, takeoffBySystem)] as const));
 
-  const referenceSourceId = options.referenceSourceId ?? uniqueIds[0]!;
-  const refPriced = pricedById.get(referenceSourceId)?.priced;
-  if (!refPriced) throw new Error(`Reference source "${referenceSourceId}" is not in the comparison list.`);
+  const referenceSourceId = options.referenceSourceId ?? firstSourceId;
+  const reference = pricedById.get(referenceSourceId);
+  if (!reference) throw new Error(`Reference source "${referenceSourceId}" is not in the comparison list.`);
+  const { priced: refPriced } = reference;
 
   // The model's own quantity per row, so a bid for part of a row can be told from a bid for all of it.
   const modelled = new Map<string, { value: number; readonly unit: string }>();
@@ -130,22 +143,16 @@ export function compareCostSources(
     else modelled.set(key, { value, unit: measure.unit });
   };
 
-  const scopeBySystem = new Map<string, Map<string, ScopeLine>>();
   for (const [system, totals] of takeoffBySystem) {
-    const scope = new Map<string, ScopeLine>();
     for (const total of totals) {
-      if (!total.group.classification) continue;
-      const line = { system, code: total.group.classification.code, stageId: total.stageId };
-      scope.set(scopeKey(line), line);
-      addModelled(line, total);
+      if (total.group.classification) addModelled({ system, code: total.group.classification.code, stageId: total.stageId }, total);
     }
-    scopeBySystem.set(system, scope);
   }
   const anyNativeScope = [...pricedById.values()].some((r) => r.usesNativeScope);
   const nativeScope = new Map<string, ScopeLine>();
   if (anyNativeScope) {
     for (const row of takeoffTotals(model.elements)) {
-      if (row.group.classification && scopeBySystem.has(row.group.classification.system)) continue;
+      if (row.group.classification && takeoffBySystem.has(row.group.classification.system)) continue;
       const id = nativeLineIdentity(row);
       const line: ScopeLine = { system: id.system, code: id.code, stageId: row.stageId };
       nativeScope.set(scopeKey(line), line);
@@ -153,11 +160,10 @@ export function compareCostSources(
     }
   }
   const gapMap = new Map<string, ScopeLine & { missingInSources: string[]; partialInSources: string[] }>();
-  const sources: BidLevelingSourceColumn[] = uniqueIds.map((id) => {
-    const { priced: p, systems, usesNativeScope, pricedElsewhere } = pricedById.get(id)!;
+  const sources: BidLevelingSourceColumn[] = [...pricedById].map(([id, { priced: p, systemTotals, usesNativeScope, pricedElsewhere }]) => {
     // A book without rates can borrow the comparison's scope only when all
     // classified rates in the comparison point to the same system.
-    const scopeSystems = systems.size === 0 && scopeBySystem.size === 1 ? scopeBySystem.keys() : systems;
+    const scopeTotals = systemTotals.size === 0 && takeoffBySystem.size === 1 ? takeoffBySystem : systemTotals;
     const pricedKeys = new Set(p.lines.map(scopeKey));
     const unpricedKeys = new Set<string>();
     for (const u of p.unpriced) if (u.system !== undefined && u.code !== undefined) unpricedKeys.add(scopeKey({ system: u.system, code: u.code, stageId: u.stageId ?? null }));
@@ -175,10 +181,10 @@ export function compareCostSources(
       if (!gap) gapMap.set(key, (gap = { ...line, missingInSources: [], partialInSources: [] }));
       (partial ? gap.partialInSources : gap.missingInSources).push(id);
     };
-    for (const system of scopeSystems) {
-      for (const [key, line] of scopeBySystem.get(system)!) recordGap(key, line);
+    for (const [system, totals] of scopeTotals) {
+      for (const [key, line] of scopeOf(system, totals)) recordGap(key, line);
     }
-    if (usesNativeScope || (systems.size === 0 && scopeBySystem.size === 0 && anyNativeScope)) {
+    if (usesNativeScope || (systemTotals.size === 0 && takeoffBySystem.size === 0 && anyNativeScope)) {
       for (const [key, line] of nativeScope) recordGap(key, line);
     }
     const sameCurrency = p.total.currency === refPriced.total.currency;
@@ -220,10 +226,9 @@ export function compareCostSources(
   };
   const asUnit = (code: string): UnitCode | null => unitCandidates(code).find((c) => c === code) ?? null;
   // Visit the reference source first so each bucket's canonical `per` unit follows the baseline when available.
-  const orderedIds = [referenceSourceId, ...uniqueIds.filter((id) => id !== referenceSourceId)];
+  const referenceFirst = [[referenceSourceId, reference] as const, ...[...pricedById].filter(([id]) => id !== referenceSourceId)];
   const buckets = new Map<string, Bucket>();
-  for (const id of orderedIds) {
-    const { priced: p } = pricedById.get(id)!;
+  for (const [id, { priced: p }] of referenceFirst) {
     for (const line of p.lines) {
       const key = rowKey(line, line.measure);
       let b = buckets.get(key);
@@ -309,14 +314,14 @@ export function compareCostSources(
       const rowQuantity = present.reduce((max, x) => Math.max(max, x.val.quantity), modelledQuantity(b));
       // Only bids for the whole row compare: a dearer bid for three of five walls would otherwise read as the low one.
       const whole = present.filter((x) => coversWhole(x.val.quantity, rowQuantity));
-      const sameCurrency = whole.length >= 2 && whole.every((x) => x.val.amount.currency === whole[0]!.val.amount.currency);
+      const [first, ...others] = whole;
       let lowestSourceId: string | null = null;
       let spread: Money | null = null;
-      if (sameCurrency) {
-        const sorted = [...whole].sort((a, c) => a.val.amount.minor - c.val.amount.minor);
-        lowestSourceId = sorted[0]!.id;
-        const diff = sorted[sorted.length - 1]!.val.amount.minor - sorted[0]!.val.amount.minor;
-        spread = { minor: diff, currency: sorted[0]!.val.amount.currency };
+      if (first && others.length > 0 && others.every((x) => x.val.amount.currency === first.val.amount.currency)) {
+        const lowest = others.reduce((low, x) => (x.val.amount.minor < low.val.amount.minor ? x : low), first);
+        const highestMinor = Math.max(...whole.map((x) => x.val.amount.minor));
+        lowestSourceId = lowest.id;
+        spread = { minor: highestMinor - lowest.val.amount.minor, currency: first.val.amount.currency };
       }
       return {
         system: b.system,
@@ -476,6 +481,11 @@ export function capturePricingBaseline(model: ModelState, priced: PricedTakeoff)
   return { ...body, baselineDigest: payloadDigest(canonicalBytes(body)) };
 }
 
+/** One element in the baseline, in the model, or in both. */
+type SnapshotPair =
+  | { readonly before: PricedElementSnapshot; readonly after: PricedElementSnapshot | null }
+  | { readonly before: null; readonly after: PricedElementSnapshot };
+
 export interface AuditPricingIntegrityOptions extends PriceTakeoffOptions {
   /** Optional price source & reader to compute live cost impact alongside element drift. */
   readonly reader?: ReaderParty;
@@ -500,7 +510,9 @@ export function auditPricingIntegrity(
     if (snap) currentMap.set(el.id, snap);
   }
 
-  const allIds = [...new Set([...Object.keys(baseline.elements), ...currentMap.keys()])].sort(); // full-scan-ok: baseline.elements is a PricingBaseline snapshot record, not a model element store
+  const pairs = new Map<string, SnapshotPair>();
+  for (const [id, before] of Object.entries(baseline.elements)) pairs.set(id, { before, after: currentMap.get(id) ?? null }); // full-scan-ok: baseline.elements is a PricingBaseline snapshot record, not a model element store
+  for (const [id, after] of currentMap) if (!pairs.has(id)) pairs.set(id, { before: null, after });
   const subject = `pricing_baseline:${baseline.baselineDigest.slice(0, 20)}`;
   const findings: PricingIntegrityFinding[] = [];
   const addedIds: string[] = [];
@@ -508,30 +520,28 @@ export function auditPricingIntegrity(
   const deletedIds: string[] = [];
   const counts = { added: 0, modified: 0, deleted: 0, reclassified: 0, restaged: 0, total: 0 };
 
-  for (const id of allIds) {
-    const before = baseline.elements[id] ?? null;
-    const after = currentMap.get(id) ?? null;
+  for (const [id, { before, after }] of [...pairs].sort(([a], [b]) => (a < b ? -1 : 1))) {
     if (before && after && before.digest === after.digest) continue;
 
     let changeKind: PricingChangeKind;
     let message: string;
     const measureDeltas: Record<string, { readonly before: number; readonly after: number; readonly delta: number }> = {};
 
-    if (!before && after) {
+    if (!before) {
       changeKind = "added";
       counts.added++;
       addedIds.push(id);
       for (const [k, v] of Object.entries(after.measures)) measureDeltas[k] = { before: 0, after: v, delta: v };
       message = `${after.kind} ${id} (${after.classificationKey ?? "unclassified"}) was added after Rev ${baseline.capturedRevision} pricing.`;
-    } else if (before && !after) {
+    } else if (!after) {
       changeKind = "deleted";
       counts.deleted++;
       deletedIds.push(id);
       for (const [k, v] of Object.entries(before.measures)) measureDeltas[k] = { before: v, after: 0, delta: -v };
       message = `${before.kind} ${id} (${before.classificationKey ?? "unclassified"}) was removed or uncoded after Rev ${baseline.capturedRevision} pricing.`;
     } else {
-      const b = before!;
-      const a = after!;
+      const b = before;
+      const a = after;
       const keys = [...new Set([...Object.keys(b.measures), ...Object.keys(a.measures)])].sort();
       for (const k of keys) {
         const bv = b.measures[k] ?? 0;

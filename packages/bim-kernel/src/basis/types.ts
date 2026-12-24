@@ -202,17 +202,21 @@ export function basisRowProblems(rows: readonly BasisRow[]): string[] {
 
 const isText = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
 
+function isStoredBasis(raw: unknown): raw is ValueBasis {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return false;
+  const r = raw as Readonly<Record<string, unknown>>;
+  if (!isText(r.maturity)) return false;
+  if (r.source !== undefined) {
+    if (typeof r.source !== "object" || r.source === null || !isText((r.source as Readonly<Record<string, unknown>>).kind)) return false;
+    const ref = (r.source as Readonly<Record<string, unknown>>).ref;
+    if (ref !== undefined && typeof ref !== "string") return false;
+  }
+  if (r.confidence !== undefined && !isText(r.confidence)) return false;
+  if (r.at !== undefined && typeof r.at !== "string") return false;
+  return true;
+}
+
 /** A stored `ValueBasis`, checked; unknown fields kept. Null (not "not recorded" guessed) when it isn't one. */
 export function readStoredBasis(raw: unknown): ValueBasis | null {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
-  const r = raw as Readonly<Record<string, unknown>>;
-  if (!isText(r.maturity)) return null;
-  if (r.source !== undefined) {
-    if (typeof r.source !== "object" || r.source === null || !isText((r.source as Readonly<Record<string, unknown>>).kind)) return null;
-    const ref = (r.source as Readonly<Record<string, unknown>>).ref;
-    if (ref !== undefined && typeof ref !== "string") return null;
-  }
-  if (r.confidence !== undefined && !isText(r.confidence)) return null;
-  if (r.at !== undefined && typeof r.at !== "string") return null;
-  return r as unknown as ValueBasis;
+  return isStoredBasis(raw) ? raw : null;
 }

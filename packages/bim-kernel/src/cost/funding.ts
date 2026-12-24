@@ -97,20 +97,21 @@ export function reviewFundingScope(model: ModelState, estimatePin: PinnedCostRep
     if (!row.objectIds?.length || [...row.objectIds].sort(byText).join("\u0000") !== ordered.join("\u0000")) {
       throw new Error(`The estimate and funding map give different native objects at ${row.sourceLine}.`);
     }
-    const type = takeoffContribution(model.elements, ordered[0]!, basis.key, takeoffOptions);
-    const contributors = expected.map(({ id, version }) => {
-      const object = live(model, id), value = takeoffContribution(model.elements, id, basis.key, takeoffOptions)?.value;
-      if (!object || object.version !== version || value === undefined) throw new Error(`The saved version or measured quantity for ${id} is not available in ${row.sourceLine}.`);
-      return { id, version, value };
+    const measuredObjects = expected.map(({ id, version }) => {
+      const object = live(model, id), contribution = takeoffContribution(model.elements, id, basis.key, takeoffOptions);
+      if (!object || object.version !== version || contribution?.value === undefined) throw new Error(`The saved version or measured quantity for ${id} is not available in ${row.sourceLine}.`);
+      return { contribution, contributor: { id, version, value: contribution.value } };
     });
-    const measured = type ? { key: type.key, kind: type.measure.kind, unit: type.measure.unit, value: contributors.reduce((sum, item) => sum + item.value, 0), contributors } : null;
+    const contributors = measuredObjects.map(({ contributor }) => contributor);
+    const [first] = measuredObjects;
+    const measured = first ? { key: first.contribution.key, kind: first.contribution.measure.kind, unit: first.contribution.measure.unit, value: contributors.reduce((sum, item) => sum + item.value, 0), contributors } : null;
     return { ...source, mode: "model" as const, declared, quantity: measured, boundary: boundary ? boundaryReview(model, ordered, boundary) : null };
   });
   const statuses = ["declared_eligible", "declared_ineligible", "unreviewed", "unclassified"] as const;
   type Classification = typeof statuses[number];
-  const statusOf = (row: typeof rows[number]): Classification => row.declared?.eligibility ?? "unclassified";
+  const classificationOf = (sourceLine: string): Classification => assigned.get(sourceLine)?.eligibility ?? "unclassified";
   const declaredEstimateTotals = rows.reduce<Record<Classification, MoneyAmount>>((totals, row) => {
-    const status = statusOf(row);
+    const status = classificationOf(row.sourceLine);
     totals[status] = addMoney(totals[status], row.amount);
     return totals;
   }, {
@@ -119,16 +120,12 @@ export function reviewFundingScope(model: ModelState, estimatePin: PinnedCostRep
     unreviewed: zeroMoney(estimate.scope.currency),
     unclassified: zeroMoney(estimate.scope.currency),
   });
-  const bySourceLine = new Map(rows.map((row) => [row.sourceLine, row]));
   const reconciliation = approvedBudget ? reconcileCostReports(approvedBudget, estimatePin, { roundingTolerance: zeroMoney(estimate.scope.currency) }) : null;
   const budgetComparison = reconciliation ? {
     budget: reconciliation.budget,
     overall: reconciliation.overall,
     lines: reconciliation.lines.map(({ category, line, status, budget, estimate: detail, difference }) => {
-      const detailRows = detail?.rows.map(({ sourceLine }) => {
-        const row = bySourceLine.get(sourceLine)!;
-        return { sourceLine, classification: statusOf(row) };
-      }) ?? [];
+      const detailRows = detail?.rows.map(({ sourceLine }) => ({ sourceLine, classification: classificationOf(sourceLine) })) ?? [];
       return { category, line, status, budget, detailedAmount: detail?.amount ?? null, difference, detailRows,
         classifications: statuses.filter((classification) => detailRows.some((row) => row.classification === classification)) };
     }),

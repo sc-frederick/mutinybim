@@ -124,20 +124,18 @@ export function mapConstructionActivities(model: ModelState, input: unknown, cov
     throw new Error("This mapping expects a different committed model revision. Review the current stage evidence before updating its pin.");
   }
 
-  const byActivity = new Map<string, Link[]>();
-  const activityKinds = new Map<string, Activity["kind"]>();
+  const byActivity = new Map<string, { readonly row: Activity; readonly links: Link[] }>();
   for (const row of activities) {
     if (byActivity.has(row.id)) throw new Error(`The activity source repeats activity ${row.id}.`);
-    byActivity.set(row.id, []);
-    activityKinds.set(row.id, row.kind);
+    byActivity.set(row.id, { row, links: [] });
   }
   const seen = new Set<string>();
   const stageIds = new Set<string>();
   const measuredIds = new Map<string, { all: boolean; readonly keys: Set<string> }>();
   for (const link of links) {
-    const activityLinks = byActivity.get(link.activityId);
-    if (!activityLinks) throw new Error(`A mapping link names activity ${link.activityId}, which the cited activity source does not contain.`);
-    if (link.attribution === "primary" && activityKinds.get(link.activityId) !== "work") {
+    const activity = byActivity.get(link.activityId);
+    if (!activity) throw new Error(`A mapping link names activity ${link.activityId}, which the cited activity source does not contain.`);
+    if (link.attribution === "primary" && activity.row.kind !== "work") {
       throw new Error(`Non-geometric activity ${link.activityId} can reference a quantity, but it cannot be its primary work attribution.`);
     }
     const key = `${link.activityId}\u0000${link.stageId}`;
@@ -151,7 +149,7 @@ export function mapConstructionActivities(model: ModelState, input: unknown, cov
       for (const key of link.measures ?? []) selected.keys.add(key);
       measuredIds.set(link.stageId, selected);
     }
-    activityLinks.push(link);
+    activity.links.push(link);
   }
 
   // Use native QTO only when we have a complete snapshot. A partial script slice can hide
@@ -171,22 +169,29 @@ export function mapConstructionActivities(model: ModelState, input: unknown, cov
   const members = stageIds.size ? stageMembersOf(model.elements).byStage : new Map<string, ReadonlySet<string>>();
   const stages = new Map<string, ActivityStageWitness>();
   let review = false;
-  for (const stageId of [...stageIds].sort(compareText)) {
+  const readStage = (stageId: string): ActivityStageWitness => {
     const element = model.elements[stageId];
     if (!isConstructionStage(element)) {
-      stages.set(stageId, { status: coverage.scope === "full" ? "stage_not_in_model" : "stage_not_in_slice", stageId });
       review = true;
-      continue;
+      return { status: coverage.scope === "full" ? "stage_not_in_model" : "stage_not_in_slice", stageId };
     }
     const { name, plannedStart, plannedFinish } = element.stage;
-    stages.set(stageId, { status: "found", stageId, recordVersion: element.version, recordDigest: constructionStageRecordDigest(element), name,
+    return { status: "found", stageId, recordVersion: element.version, recordDigest: constructionStageRecordDigest(element), name,
       ...(plannedStart ? { plannedStart } : {}), ...(plannedFinish ? { plannedFinish } : {}),
-      visibleMemberCount: members.get(stageId)?.size ?? 0, quantities: measured.get(stageId) ?? [] });
-  }
+      visibleMemberCount: members.get(stageId)?.size ?? 0, quantities: measured.get(stageId) ?? [] };
+  };
+  const witnessOf = (stageId: string): ActivityStageWitness => {
+    const known = stages.get(stageId);
+    if (known) return known;
+    const witness = readStage(stageId);
+    stages.set(stageId, witness);
+    return witness;
+  };
+  for (const stageId of [...stageIds].sort(compareText)) witnessOf(stageId);
   const byQuantity = new Map<string, { readonly stageId: string; readonly uses: ActivityQuantityAttribution["uses"][number][] }>();
-  const mapped = activities.map((row): ActivityStageMap["activities"][number] => {
-    const mappedLinks = byActivity.get(row.id)!.map((link): ActivityStageLink => {
-      const stage = stages.get(link.stageId)!;
+  const mapped = [...byActivity.values()].map(({ row, links: rowLinks }): ActivityStageMap["activities"][number] => {
+    const mappedLinks = rowLinks.map((link): ActivityStageLink => {
+      const stage = witnessOf(link.stageId);
       const selected = stage.status === "found" && link.purpose === "quantity_basis" ? stage.quantities.filter((line) => !link.measures || link.measures.includes(line.measure)) : [];
       const available = new Set(selected.map((line) => line.measure));
       const missingMeasures = coverage.scope === "full" && stage.status === "found" ? (link.measures ?? []).filter((measure) => !available.has(measure)) : [];
@@ -212,12 +217,13 @@ export function mapConstructionActivities(model: ModelState, input: unknown, cov
     uses.sort((a, b) => compareText(a.activityId, b.activityId));
     const primary = uses.filter((use) => use.attribution === "primary");
     const undeclared = uses.filter((use) => use.attribution === "undeclared").length;
+    const sole = primary.length === 1 && undeclared === 0 ? primary[0] : undefined;
     const status = primary.length > 1 ? "conflicting_primary"
       : undeclared === uses.length ? "undeclared"
         : undeclared > 0 ? "partially_declared"
-          : primary.length === 1 ? "attributed" : "reference_only";
+          : sole ? "attributed" : "reference_only";
     if (status === "conflicting_primary" || status === "partially_declared") review = true;
-    return { quantityRef, stageId, status, ...(status === "attributed" ? { primaryActivityId: primary[0]!.activityId } : {}), uses };
+    return { quantityRef, stageId, status, ...(sole ? { primaryActivityId: sole.activityId } : {}), uses };
   });
   return { format: "mutiny-activity-stage-map-v1", status: review ? "review_required" : "review_only", plannedOnly: true, model: modelReceipt,
     sources: { activities: activitySource, links: mappingSource, mappingDigest: contentDigest(parsed.data) },

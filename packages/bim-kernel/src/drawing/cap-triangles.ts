@@ -124,12 +124,21 @@ export function mergeHolesIntoRing(outerRaw: readonly Vec2[], holesRaw: readonly
 
 /** Triangles of a ring (one from `mergeHolesIntoRing` included) as index triples into it, counter-clockwise; ear clipping, falling back to a fan. */
 export function triangulatePolygon2(points: readonly Vec2[]): number[] {
-  const n = points.length;
+  return clipEars(points.map(({ x, y }, index) => ({ x, y, index }))).map((p) => p.index);
+}
+
+/** The same triangles as the ring's own points, three at a time in one flat list. */
+export function triangleCorners2(points: readonly Vec2[]): Vec2[] {
+  return clipEars([...points]);
+}
+
+/** Clips `ring` away and returns its own points, three at a time. */
+function clipEars<T extends Vec2>(ring: T[]): T[] {
+  const n = ring.length;
   if (n < 3) return [];
-  const ccw = signedArea2(points) >= 0;
-  const ring = Array.from({ length: n }, (_, i) => (ccw ? i : n - 1 - i));
-  const at = (i: number) => points[ring[i] as number] as Vec2;
-  const out: number[] = [];
+  if (!(signedArea2(ring) >= 0)) ring.reverse();
+  const at = (i: number) => ring[i] as T;
+  const out: T[] = [];
   let guard = n * n;
   while (ring.length > 3 && guard-- > 0) {
     let clipped = false;
@@ -148,7 +157,7 @@ export function triangulatePolygon2(points: readonly Vec2[]): number[] {
         blocked = inTriangle2(q, a, b, c);
       }
       if (blocked) continue;
-      out.push(ring[ia] as number, ring[i] as number, ring[ic] as number);
+      out.push(ring[ia] as T, ring[i] as T, ring[ic] as T);
       ring.splice(i, 1);
       clipped = true;
       break;
@@ -156,9 +165,9 @@ export function triangulatePolygon2(points: readonly Vec2[]): number[] {
     if (!clipped) break;
   }
   if (ring.length === 3) {
-    out.push(ring[0] as number, ring[1] as number, ring[2] as number);
+    out.push(ring[0] as T, ring[1] as T, ring[2] as T);
     return out;
   }
-  for (let i = 1; i + 1 < ring.length; i++) out.push(ring[0] as number, ring[i] as number, ring[i + 1] as number);
+  for (let i = 1; i + 1 < ring.length; i++) out.push(ring[0] as T, ring[i] as T, ring[i + 1] as T);
   return out;
 }

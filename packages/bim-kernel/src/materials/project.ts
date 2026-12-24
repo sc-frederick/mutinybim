@@ -3,7 +3,7 @@ import { canonicalJson } from "../canonical";
 import { catalogKey } from "../catalog/key";
 import { elementValues } from "../store";
 import { KNOWN_MATERIAL_LAYER_FUNCTIONS, asElementId, isMaterialLayerFunction, type BimElement, type ElementId, type MaterialLayer, type MaterialLayerSet } from "../types";
-import { MATERIAL_CUT_HATCHES, MATERIAL_PATTERNS, MATERIAL_RIPPLES, MATERIAL_SURFACE_HATCHES, type MaterialDef, type MaterialTextureMaps } from "./contract";
+import { MATERIAL_CUT_HATCHES, MATERIAL_PATTERNS, MATERIAL_RIPPLES, MATERIAL_SURFACE_HATCHES, type MaterialDef } from "./contract";
 
 /**
  * Project materials and project layer sets: a model's own `kernel.material`
@@ -191,26 +191,18 @@ const finite = (v: unknown): v is number => typeof v === "number" && Number.isFi
 export function materialDefOfEntry(entry: Readonly<Record<string, unknown>>): MaterialDef | null {
   const known = materialCache.get(entry);
   if (known !== undefined) return known;
-  const parsed = projectMaterialEntrySchema.loose().safeParse(entry);
+  const parsed = projectMaterialEntrySchema.strip().safeParse(entry);
   let def: MaterialDef | null = null;
   if (parsed.success) {
-    const { type: _type, provenance: _provenance, ...rest } = parsed.data;
-    const textures: MaterialTextureMaps | undefined = rest.textures ? { ...rest.textures } : undefined;
-    def = stripUnknown({ ...rest, ...(textures ? { textures } : {}) });
+    const { type: _type, provenance: _provenance, ...fields } = parsed.data;
+    for (const [name, value] of Object.entries(fields)) if (value === undefined) Reflect.deleteProperty(fields, name);
+    def = fields;
   } else if (typeof entry.id === "string" && typeof entry.name === "string" && typeof entry.color === "string" && /^#[0-9a-fA-F]{6}$/.test(entry.color)) {
     // Written by a newer peer with a field this release reads differently: keep what reads, drop the rest.
     def = { id: entry.id, name: entry.name, color: entry.color, ...(typeof entry.category === "string" ? { category: entry.category } : {}) };
   }
   materialCache.set(entry, def);
   return def;
-}
-
-const MATERIAL_DEF_FIELDS: ReadonlySet<string> = new Set(Object.keys(projectMaterialEntrySchema.shape).filter((k) => k !== "type" && k !== "provenance"));
-
-function stripUnknown(raw: Readonly<Record<string, unknown>>): MaterialDef {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(raw)) if (MATERIAL_DEF_FIELDS.has(k) && v !== undefined) out[k] = v;
-  return out as unknown as MaterialDef;
 }
 
 /** A stored project layer set as a `MaterialLayerSet`; null when it has no id or no readable layer. */

@@ -238,6 +238,19 @@ describe("architectural overhaul", () => {
     expect(d1.position.y).toBeCloseTo(0, 2);
   });
 
+  it("moves a slab's first corner with both of its edges when both walls there move", () => {
+    const m = runAll([
+      { type: "create_level", levelId: "L1", name: "Level 1", elevationMm: 0 },
+      { type: "create_element", elementId: "w-first", kind: "wall", levelId: "L1", size: { thicknessMm: 200, heightMm: 3000 }, placement: { kind: "line", start: { x: 0, y: 0 }, end: { x: 4000, y: 0 } } },
+      { type: "create_element", elementId: "w-last", kind: "wall", levelId: "L1", size: { thicknessMm: 200, heightMm: 3000 }, placement: { kind: "line", start: { x: 0, y: 4000 }, end: { x: 0, y: 0 } } },
+      { type: "create_element", elementId: "slab", kind: "slab", levelId: "L1", size: { thicknessMm: 200 }, placement: { kind: "area", outline: [{ x: 0, y: 0 }, { x: 4000, y: 0 }, { x: 4000, y: 4000 }, { x: 0, y: 4000 }] } },
+      { type: "move_elements", ids: ["w-first", "w-last"], delta: { x: -300, y: -500 } },
+    ]);
+    const slab = m.elements["slab"];
+    if (slab?.kind !== "slab") throw new Error("expected a slab");
+    expect(slab.outline).toEqual([{ x: -300, y: -500 }, { x: 4000, y: -500 }, { x: 4000, y: 4000 }, { x: -300, y: 4000 }]);
+  });
+
   it("stretches floor slabs, ceilings, and roofs whose boundary edges lie along a moved exterior wall", () => {
     const m = runAll([
       { type: "create_level", levelId: "L1", name: "Level 1", elevationMm: 0 },

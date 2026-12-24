@@ -1,7 +1,7 @@
 import type { TriangleMesh } from "@permitzip/bim-geometry";
 import { meshBounds } from "./mat4";
 import { parseContentDigest } from "../authorship/canonical";
-import { sha384Digest } from "../authorship/sha384";
+import { contentDigestOfSync } from "../authorship/content-digest";
 import { mergeHolesIntoRing, signedArea2, triangulatePolygon2 } from "../drawing/cap-triangles";
 import { asElementId, type BimElement, type ElementId, type ModelElementBase, type Vec2 } from "../types";
 import { addImportedBodyFallback, importedBodiesChanged } from "./bodies";
@@ -380,7 +380,7 @@ export function meshFileOf(mesh: MeshFileMesh): { readonly bytes: Uint8Array; re
   const bytes = encodeMeshFile(checked.positions, checked.indices);
   const box = boundsOf(checked.positions);
   const info: MeshFileInfo = {
-    digest: sha384Digest(bytes),
+    digest: contentDigestOfSync(bytes, "sha384"),
     format: MESH_FILE_FORMAT,
     bytes: bytes.length,
     vertices: checked.positions.length / 3,
@@ -464,7 +464,7 @@ export class MeshFileBodies {
 
   /** Keep a file read from storage under the digest it was asked for. Returns why not, when it isn't kept. */
   add(digest: string, bytes: Uint8Array): string | null {
-    if (sha384Digest(bytes) !== digest) return "the file doesn't match its digest";
+    if (contentDigestOfSync(bytes, "sha384") !== digest) return "the file doesn't match its digest";
     const mesh = decodeMeshFile(bytes);
     if (typeof mesh === "string") return mesh;
     // Whoever wrote it, a file is drawn only as an import writes one: one closed solid, every corner once, wound out.

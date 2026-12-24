@@ -5,6 +5,7 @@ import { joinsChangeNothing, lineJoinsOf, type LineJoins } from "../joins/solve"
 import type { PhaseStanding } from "../organization/standing";
 import { wallBaseAtMm, wallBodyProfile } from "../placement/wall-span";
 import { hostedIds } from "../qto/hosted";
+import { closedEdges, last } from "../sequences";
 import type { Tilt } from "../geometry";
 import type { BimElement, Opening, Vec2, Wall, WallBodyPoint } from "../types";
 import { openingSillMm } from "./rows";
@@ -193,7 +194,7 @@ function elevationPieces(host: BimElement, voids: readonly HostVoid[], height: n
 export function netWallFaceM2(wall: Wall, voids: readonly HostVoid[], grossM2: number): number {
   if (!voids.length) return grossM2;
   const profile = wallBodyProfile(wall);
-  const length = profile && wall.bodyProfile === profile ? profile[profile.length - 1]!.atMm : Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y);
+  const length = profile && wall.bodyProfile === profile ? last(profile).atMm : Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y);
   // A single contained void on a flat wall needs no decomposition.
   const [only] = voids;
   if (!profile && voids.length === 1 && only && only.profile.every((p) => p.x >= 0 && p.x <= length && p.y >= 0 && p.y <= wall.height)) {
@@ -242,10 +243,7 @@ export function hostSolidBlocks(elements: Elements, host: BimElement, heightMm: 
   const j = lineJoinsOf(elements, host.id, undefined, standing);
   if (!j) return null;
   const voids = hostVoidsOf(elements, host.id, standing);
-  if ((profile && profile.length >= 2) || voids.some(v => v.profile.length !== 4 || v.profile.some((p, i) => {
-    const q = v.profile[(i+1) % v.profile.length]!;
-    return p.x !== q.x && p.y !== q.y;
-  }))) return polygonBlocks(j, host, voids, heightMm, profile);
+  if ((profile && profile.length >= 2) || voids.some(v => v.profile.length !== 4 || closedEdges(v.profile).some(([p, q]) => p.x !== q.x && p.y !== q.y))) return polygonBlocks(j, host, voids, heightMm, profile);
   if (voids.length === 0 && joinsChangeNothing(j)) return null;
   const spans = voids.map(spanOf).filter((s) => s.b > s.a && s.hi > s.lo).sort((x, y) => x.a - y.a);
   const out: HostBlock[] = [];
@@ -309,11 +307,10 @@ export function voidAboveWallTop(wall: Wall, hole: HostVoid): boolean {
   const span = spanOf(hole);
   if (!profile) return span.hi > wall.height + 0.5;
   const base = wallBaseAtMm(wall, (span.a + span.b) / 2);
+  const edges = closedEdges(hole.profile);
   for (const st of stretchesOf(profile)) {
     if (st.b <= span.a || st.a >= span.b) continue;
-    for (let i = 0; i < hole.profile.length; i++) {
-      const p = hole.profile[i]!;
-      const q = hole.profile[(i + 1) % hole.profile.length]!;
+    for (const [p, q] of edges) {
       // The two adjoining edges already test the ends of a vertical edge.
       if (p.x === q.x) continue;
       const left = Math.max(st.a, Math.min(p.x, q.x));
@@ -394,17 +391,22 @@ export function planGapsOf(elements: Elements, hostId: string, cutMm: number = P
       if (y < span.lo || y > span.hi) return [];
       const hits: number[] = [];
       const gaps: { a: number; b: number }[] = [];
-      v.profile.forEach((p, i) => {
-        const q = v.profile[(i + 1) % v.profile.length]!;
-        if (p.y === q.y) return;
+      for (const [p, q] of closedEdges(v.profile)) {
+        if (p.y === q.y) continue;
         // Include the top edge at an exact head cut, matching rectangular openings.
         const cross = y === span.hi ? (p.y < y) !== (q.y < y) : (p.y <= y) !== (q.y <= y);
         if (cross) hits.push(p.x + (q.x - p.x) * (y - p.y) / (q.y - p.y));
-      });
+      }
       hits.sort((a, b) => a - b);
-      for (let i = 1; i < hits.length; i += 2) {
-        const a = hits[i-1]!, b = hits[i]!;
-        if (b > a) gaps.push({ a, b });
+      // The cut enters the void at one crossing and leaves at the next.
+      let from: number | undefined;
+      for (const x of hits) {
+        if (from === undefined) {
+          from = x;
+          continue;
+        }
+        if (x > from) gaps.push({ a: from, b: x });
+        from = undefined;
       }
       return gaps;
     })

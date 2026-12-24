@@ -1,4 +1,4 @@
-import { canonicalBytes, sha384Digest } from "@permitzip/bim-kernel";
+import { canonicalBytes, contentDigestOfSync } from "@permitzip/bim-kernel";
 import { defineCalc, type CalcOutput } from "@permitzip/bim-pack/runtime";
 import { LICENSED_REVIEW_NOTICE, bar, type BarSize, type CalcIssue, type CalcStep, type CalcValue, type Citation } from "./aci-concrete";
 import { PAD_METHODS, ROD_TABLE, SMALLEST_ROD, methodCite, type MethodEvidence, type PadMethodId, type PadMethodRegistry } from "./pad-assembly-basis";
@@ -332,7 +332,7 @@ function displayer(units: "imperial" | "si") {
 }
 
 function fingerprintOf(input: PadParsed): string {
-  return sha384Digest(canonicalBytes({ calc: PAD_ASSEMBLY_CALC_ID, version: PAD_ASSEMBLY_CALC_VERSION, input }));
+  return contentDigestOfSync(canonicalBytes({ calc: PAD_ASSEMBLY_CALC_ID, version: PAD_ASSEMBLY_CALC_VERSION, input }), "sha384");
 }
 
 const REQUIRED_CHECKS: readonly { readonly key: string; readonly what: string; readonly when: (n: PadNorm) => boolean }[] = [

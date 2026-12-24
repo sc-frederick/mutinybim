@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { convert, isUnitCode, UNITS, unitAllowed, type Kind, type UnitCode } from "@permitzip/bim-units";
 import { canonicalBytes, CONTENT_DIGEST_RE, payloadDigest } from "../authorship/canonical";
+import { consecutivePairs } from "../sequences";
 
 const label = z.string().min(1).max(240).refine((value) => value === value.trim() && !/\p{Cc}/u.test(value));
 const digest = z.string().regex(CONTENT_DIGEST_RE);
@@ -97,7 +98,7 @@ function normalizedRating(input: z.infer<typeof claim>) {
   const convertBound = (value: number | null) => value === null ? null : inUnit(value, input.range.unit, kind, unit);
   const values = { minimum: convertBound(input.range.minimum), typical: convertBound(input.range.typical), maximum: convertBound(input.range.maximum) };
   const defined = [values.minimum, values.typical, values.maximum].filter((v): v is number => v !== null);
-  if (!defined.length || defined.some((value, i) => value < 0 || (i > 0 && value < defined[i - 1]!))) {
+  if (!defined.length || defined.some((value) => value < 0) || consecutivePairs(defined).some(([lower, upper]) => upper < lower)) {
     throw new Error(`Catalog claim ${input.id} needs one or more non-negative bounds in minimum, typical, maximum order.`);
   }
   const at = normalizedConditions(input.conditions);
@@ -171,6 +172,9 @@ function conditionExtent(rating: ReturnType<typeof normalizedRating>, context: R
   return outside ? "outside" as const : "inside" as const;
 }
 
+/** A status that gives no comparable range. */
+const unranged = (status: string) => ({ status, range: null });
+
 /** Find exact comparable evidence; a nameplate rating remains a separate reference. */
 export function reviewComponentRatings(input: PinnedComponentCatalog, request: unknown) {
   const catalog = validated(input.catalog);
@@ -184,6 +188,7 @@ export function reviewComponentRatings(input: PinnedComponentCatalog, request: u
     const known = ratings.filter((rating) => rating.metric === metricId);
     const exact = known.filter((rating) => hash(rating.conditions) === hash(context));
     const candidates = exact.filter((rating) => query.purpose === "design_comparison" ? rating.basis !== "nameplate" : rating.basis === "nameplate");
+    const [candidate] = candidates;
     const rangeCount = new Set(candidates.map((rating) => hash(rating.range))).size;
     const designCandidates = known.filter((rating) => rating.basis !== "nameplate");
     const coverage = designCandidates.flatMap((rating) => {
@@ -198,9 +203,10 @@ export function reviewComponentRatings(input: PinnedComponentCatalog, request: u
     const absentExact = query.purpose === "design_comparison" && coverage.some((row) => row.match === "inside") ? "inside_extent_without_sample"
       : query.purpose === "design_comparison" && coverage.length > 0 && coverage.length === designCandidates.length ? "outside_tested_extent"
       : query.purpose === "design_comparison" && installationDiffers ? "installation_differs" : "conditions_differ";
-    const status = !known.length ? "missing" : query.purpose === "design_comparison" && !conditionComplete(metricId, context) ? "conditions_required"
-      : !exact.length ? absentExact : !candidates.length ? "other_basis_only" : rangeCount > 1 ? "conflicting" : "comparable";
-    return { metric: metricId, status, range: status === "comparable" ? candidates[0]!.range : null,
+    const outcome = !known.length ? unranged("missing") : query.purpose === "design_comparison" && !conditionComplete(metricId, context) ? unranged("conditions_required")
+      : !exact.length ? unranged(absentExact) : !candidate ? unranged("other_basis_only") : rangeCount > 1 ? unranged("conflicting")
+      : { status: "comparable", range: candidate.range };
+    return { metric: metricId, status: outcome.status, range: outcome.range,
       evidence: exact.map(({ id, basis, source, range, uncertainty, extent }) => ({ id, basis, source, range, uncertainty, extent })),
       coverage: query.purpose === "design_comparison" ? coverage : [], otherConditions: known.length - exact.length };
   });

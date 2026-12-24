@@ -116,6 +116,14 @@ function durationOf(stage: ConstructionStageElement): number | null {
   return Math.max(0, isoToDayIndex(finish) - isoToDayIndex(stage.stage.plannedStart));
 }
 
+/** A stage's planned dates as day numbers, or null when it has none. */
+function plannedSpan(stage: ConstructionStageElement): { readonly start: number; readonly finish: number; readonly duration: number } | null {
+  const duration = durationOf(stage);
+  if (!stage.stage.plannedStart || duration === null) return null;
+  const start = isoToDayIndex(stage.stage.plannedStart);
+  return { start, finish: stage.stage.kind === "milestone" ? start : start + duration, duration };
+}
+
 function requiredSuccessorStart(
   predStart: number,
   predFinish: number,
@@ -192,6 +200,22 @@ function findCycles(stageIds: readonly string[], predsByStage: ReadonlyMap<strin
   return cycles;
 }
 
+/** A stage with planned dates, and the earliest dates its predecessors allow. All are day numbers. */
+interface EarlyStage {
+  readonly id: string;
+  readonly start: number;
+  readonly finish: number;
+  readonly duration: number;
+  earlyStart: number;
+  earlyFinish: number;
+}
+
+/** The same stage, with the latest dates that keep the project's finish. */
+interface ScheduledStage extends EarlyStage {
+  lateStart: number;
+  lateFinish: number;
+}
+
 /**
  * Pure deterministic Critical Path Method (CPM) + WBS Phase Rollup + Baseline Variance engine.
  * Handles every industry Gantt edge case: FS/SS/FF/SF links with positive lag or negative lead,
@@ -220,53 +244,34 @@ export function computeGanttSchedule(
 
   const cycles = findCycles(ids, predsByStage);
 
-  const scheduledIds: string[] = [];
+  const early = new Map<string, EarlyStage>();
   const unscheduledStageIds: string[] = [];
-  const startDay = new Map<string, number>();
-  const finishDay = new Map<string, number>();
-  const durDay = new Map<string, number>();
-
   for (const s of ordered) {
     const sid = String(s.id);
-    const d = durationOf(s);
-    if (s.stage.plannedStart && d !== null) {
-      const sd = isoToDayIndex(s.stage.plannedStart);
-      const fd = s.stage.kind === "milestone" ? sd : sd + d;
-      scheduledIds.push(sid);
-      startDay.set(sid, sd);
-      finishDay.set(sid, fd);
-      durDay.set(sid, d);
-    } else {
-      unscheduledStageIds.push(sid);
-    }
+    const span = plannedSpan(s);
+    if (span) early.set(sid, { id: sid, ...span, earlyStart: span.start, earlyFinish: span.finish });
+    else unscheduledStageIds.push(sid);
   }
+  const planned = [...early.values()];
 
-  const projectStartDay = scheduledIds.length > 0 ? Math.min(...scheduledIds.map((id) => startDay.get(id)!)) : null;
-  const projectFinishDay = scheduledIds.length > 0 ? Math.max(...scheduledIds.map((id) => finishDay.get(id)!)) : null;
+  const projectStartDay = planned.length > 0 ? Math.min(...planned.map((s) => s.start)) : null;
+  const projectFinishDay = planned.length > 0 ? Math.max(...planned.map((s) => s.finish)) : null;
 
   // Forward pass (CPM early start / early finish) — relax up to N passes (safe even if cycles exist)
-  const es = new Map<string, number>();
-  const ef = new Map<string, number>();
-  for (const sid of scheduledIds) {
-    es.set(sid, startDay.get(sid)!);
-    ef.set(sid, finishDay.get(sid)!);
-  }
   if (cycles.length === 0) {
-    for (let pass = 0; pass < scheduledIds.length; pass++) {
+    for (let pass = 0; pass < planned.length; pass++) {
       let changed = false;
-      for (const sid of scheduledIds) {
-        const d = durDay.get(sid)!;
-        let nextEs = es.get(sid)!;
-        for (const dep of predsByStage.get(sid) ?? []) {
-          const ps = es.get(dep.predecessorId);
-          const pf = ef.get(dep.predecessorId);
-          if (ps === undefined || pf === undefined) continue;
-          const req = requiredSuccessorStart(ps, pf, d, dep.type, dep.lagDays ?? 0);
+      for (const stage of planned) {
+        let nextEs = stage.earlyStart;
+        for (const dep of predsByStage.get(stage.id) ?? []) {
+          const pred = early.get(dep.predecessorId);
+          if (!pred) continue;
+          const req = requiredSuccessorStart(pred.earlyStart, pred.earlyFinish, stage.duration, dep.type, dep.lagDays ?? 0);
           if (req > nextEs) nextEs = req;
         }
-        if (nextEs !== es.get(sid)) {
-          es.set(sid, nextEs);
-          ef.set(sid, nextEs + d);
+        if (nextEs !== stage.earlyStart) {
+          stage.earlyStart = nextEs;
+          stage.earlyFinish = nextEs + stage.duration;
           changed = true;
         }
       }
@@ -274,33 +279,25 @@ export function computeGanttSchedule(
     }
   }
 
-  const cpmHorizon = scheduledIds.length > 0 ? Math.max(...scheduledIds.map((id) => ef.get(id)!)) : 0;
+  const cpmHorizon = planned.length > 0 ? Math.max(...planned.map((s) => s.earlyFinish)) : 0;
 
   // Backward pass (CPM late start / late finish)
-  const ls = new Map<string, number>();
-  const lf = new Map<string, number>();
-  for (const sid of scheduledIds) {
-    const d = durDay.get(sid)!;
-    lf.set(sid, cpmHorizon);
-    ls.set(sid, cpmHorizon - d);
-  }
+  const scheduled = new Map(planned.map((s): [string, ScheduledStage] => [s.id, { ...s, lateStart: cpmHorizon - s.duration, lateFinish: cpmHorizon }]));
+  const latestFirst = [...scheduled.values()].reverse();
   if (cycles.length === 0) {
-    for (let pass = 0; pass < scheduledIds.length; pass++) {
+    for (let pass = 0; pass < latestFirst.length; pass++) {
       let changed = false;
-      for (let i = scheduledIds.length - 1; i >= 0; i--) {
-        const sid = scheduledIds[i]!;
-        const d = durDay.get(sid)!;
-        let nextLf = lf.get(sid)!;
-        for (const { successorId, dep } of succsByStage.get(sid) ?? []) {
-          const sls = ls.get(successorId);
-          const slf = lf.get(successorId);
-          if (sls === undefined || slf === undefined) continue;
-          const reqLf = maxPredecessorFinish(sls, slf, d, dep.type, dep.lagDays ?? 0);
+      for (const stage of latestFirst) {
+        let nextLf = stage.lateFinish;
+        for (const { successorId, dep } of succsByStage.get(stage.id) ?? []) {
+          const succ = scheduled.get(successorId);
+          if (!succ) continue;
+          const reqLf = maxPredecessorFinish(succ.lateStart, succ.lateFinish, stage.duration, dep.type, dep.lagDays ?? 0);
           if (reqLf < nextLf) nextLf = reqLf;
         }
-        if (nextLf !== lf.get(sid)) {
-          lf.set(sid, nextLf);
-          ls.set(sid, nextLf - d);
+        if (nextLf !== stage.lateFinish) {
+          stage.lateFinish = nextLf;
+          stage.lateStart = nextLf - stage.duration;
           changed = true;
         }
       }
@@ -312,8 +309,7 @@ export function computeGanttSchedule(
   const stageAnalyses: GanttStageAnalysis[] = ordered.map((s) => {
     const sid = String(s.id);
     const kind = s.stage.kind ?? "task";
-    const d = durDay.get(sid) ?? null;
-    const scheduled = d !== null && Boolean(s.stage.plannedStart);
+    const timing = scheduled.get(sid);
     const plannedStart = s.stage.plannedStart?.slice(0, 10);
     const plannedFinish = kind === "milestone" ? plannedStart : (s.stage.plannedFinish ?? s.stage.plannedStart)?.slice(0, 10);
     const baselineStart = s.stage.baselineStart?.slice(0, 10);
@@ -332,24 +328,25 @@ export function computeGanttSchedule(
 
     let totalFloatDays: number | null = null;
     let freeFloatDays: number | null = null;
-    if (scheduled && cycles.length === 0) {
-      totalFloatDays = (ls.get(sid) ?? 0) - (es.get(sid) ?? 0);
-      const succs = (succsByStage.get(sid) ?? []).filter((e) => es.has(e.successorId));
+    if (timing && cycles.length === 0) {
+      totalFloatDays = timing.lateStart - timing.earlyStart;
+      const succs = (succsByStage.get(sid) ?? []).flatMap(({ successorId, dep }) => {
+        const succ = scheduled.get(successorId);
+        return succ ? [{ succ, dep }] : [];
+      });
       if (succs.length === 0) {
-        freeFloatDays = cpmHorizon - (ef.get(sid) ?? 0);
+        freeFloatDays = cpmHorizon - timing.earlyFinish;
       } else {
         let minGap = Infinity;
-        for (const { successorId, dep } of succs) {
-          const sl = es.get(successorId)!;
-          const sf = ef.get(successorId)!;
-          const maxF = maxPredecessorFinish(sl, sf, d!, dep.type, dep.lagDays ?? 0);
-          const gap = maxF - (ef.get(sid) ?? 0);
+        for (const { succ, dep } of succs) {
+          const maxF = maxPredecessorFinish(succ.earlyStart, succ.earlyFinish, timing.duration, dep.type, dep.lagDays ?? 0);
+          const gap = maxF - timing.earlyFinish;
           if (gap < minGap) minGap = gap;
         }
         freeFloatDays = Number.isFinite(minGap) ? Math.max(0, minGap) : 0;
       }
     }
-    const isCritical = scheduled && totalFloatDays !== null && totalFloatDays <= 0;
+    const isCritical = totalFloatDays !== null && totalFloatDays <= 0;
     if (isCritical) criticalSet.add(sid);
 
     return {
@@ -358,10 +355,10 @@ export function computeGanttSchedule(
       order: s.stage.order,
       kind,
       ...(s.stage.phaseId ? { phaseId: s.stage.phaseId } : {}),
-      scheduled,
+      scheduled: timing !== undefined,
       ...(plannedStart ? { plannedStart } : {}),
       ...(plannedFinish ? { plannedFinish } : {}),
-      durationDays: d,
+      durationDays: timing?.duration ?? null,
       ...(baselineStart ? { baselineStart } : {}),
       ...(baselineFinish ? { baselineFinish } : {}),
       startVarianceDays,
@@ -370,10 +367,14 @@ export function computeGanttSchedule(
       percentComplete: s.stage.percentComplete ?? 0,
       segments: s.stage.segments ?? [],
       dependencies: predsByStage.get(sid) ?? [],
-      ...(scheduled && es.has(sid) ? { earlyStart: dayIndexToIso(es.get(sid)!) } : {}),
-      ...(scheduled && ef.has(sid) ? { earlyFinish: dayIndexToIso(ef.get(sid)!) } : {}),
-      ...(scheduled && ls.has(sid) ? { lateStart: dayIndexToIso(ls.get(sid)!) } : {}),
-      ...(scheduled && lf.has(sid) ? { lateFinish: dayIndexToIso(lf.get(sid)!) } : {}),
+      ...(timing
+        ? {
+            earlyStart: dayIndexToIso(timing.earlyStart),
+            earlyFinish: dayIndexToIso(timing.earlyFinish),
+            lateStart: dayIndexToIso(timing.lateStart),
+            lateFinish: dayIndexToIso(timing.lateFinish),
+          }
+        : {}),
       totalFloatDays,
       freeFloatDays,
       isCritical,
@@ -385,18 +386,16 @@ export function computeGanttSchedule(
   const edges: GanttDependencyEdge[] = [];
   for (const s of stageAnalyses) {
     for (const dep of s.dependencies) {
-      const ps = startDay.get(dep.predecessorId);
-      const pf = finishDay.get(dep.predecessorId);
-      const ss = startDay.get(s.id);
-      const sd = durDay.get(s.id);
+      const pred = scheduled.get(dep.predecessorId);
+      const succ = scheduled.get(s.id);
       const lag = dep.lagDays ?? 0;
       let violated = false;
       let violationDays = 0;
-      if (ps !== undefined && pf !== undefined && ss !== undefined && sd !== undefined) {
-        const reqStart = requiredSuccessorStart(ps, pf, sd, dep.type, lag);
-        if (ss < reqStart) {
+      if (pred && succ) {
+        const reqStart = requiredSuccessorStart(pred.start, pred.finish, succ.duration, dep.type, lag);
+        if (succ.start < reqStart) {
           violated = true;
-          violationDays = reqStart - ss;
+          violationDays = reqStart - succ.start;
         }
       }
       edges.push({
@@ -421,19 +420,20 @@ export function computeGanttSchedule(
   }
   for (const s of stageAnalyses) {
     if (!s.phaseId) continue;
-    if (!byPhase.has(s.phaseId)) {
+    const kids = byPhase.get(s.phaseId);
+    if (kids) kids.push(s);
+    else {
       phaseOrder.push(s.phaseId);
-      byPhase.set(s.phaseId, []);
+      byPhase.set(s.phaseId, [s]);
     }
-    byPhase.get(s.phaseId)!.push(s);
   }
   const phaseRollups: GanttPhaseRollup[] = [];
   for (const phaseId of phaseOrder) {
     const kids = byPhase.get(phaseId) ?? [];
     if (kids.length === 0) continue;
-    const dated = kids.filter((k) => k.plannedStart && k.plannedFinish);
-    const minS = dated.length > 0 ? Math.min(...dated.map((k) => isoToDayIndex(k.plannedStart!))) : null;
-    const maxF = dated.length > 0 ? Math.max(...dated.map((k) => isoToDayIndex(k.plannedFinish!))) : null;
+    const dated = kids.flatMap((k) => (k.plannedStart && k.plannedFinish ? [{ start: isoToDayIndex(k.plannedStart), finish: isoToDayIndex(k.plannedFinish) }] : []));
+    const minS = dated.length > 0 ? Math.min(...dated.map((k) => k.start)) : null;
+    const maxF = dated.length > 0 ? Math.max(...dated.map((k) => k.finish)) : null;
     const totalWeight = kids.reduce((acc, k) => acc + Math.max(1, k.durationDays ?? 1), 0);
     const weightedPct = kids.reduce((acc, k) => acc + k.percentComplete * Math.max(1, k.durationDays ?? 1), 0);
     phaseRollups.push({
@@ -522,28 +522,23 @@ export function previewStageCascadeShift(
 
   for (const s of stages) {
     const sid = String(s.id);
-    const d = durationOf(s);
-    if (!s.stage.plannedStart || d === null) continue;
-    const sd = isoToDayIndex(s.stage.plannedStart);
-    const fd = s.stage.kind === "milestone" ? sd : sd + d;
-    origStart.set(sid, sd);
-    origFinish.set(sid, fd);
-    nextStart.set(sid, sd);
-    nextFinish.set(sid, fd);
-    durs.set(sid, d);
+    const span = plannedSpan(s);
+    if (!span) continue;
+    origStart.set(sid, span.start);
+    origFinish.set(sid, span.finish);
+    const shifted = sid === rootStageId;
+    nextStart.set(sid, shifted ? span.start + delta : span.start);
+    nextFinish.set(sid, shifted ? span.start + delta + span.duration : span.finish);
+    durs.set(sid, span.duration);
   }
 
-  const rStart = origStart.get(rootStageId)!;
-  const rDur = durs.get(rootStageId)!;
-  nextStart.set(rootStageId, rStart + delta);
-  nextFinish.set(rootStageId, rStart + delta + rDur);
   reasons.set(rootStageId, `Shifted ${delta > 0 ? `+${delta}` : delta}d directly`);
 
   const queue: string[] = [rootStageId];
   let guardCount = 0;
-  while (queue.length > 0 && guardCount < stages.length * stages.length + 10) {
+  for (const predId of queue) {
+    if (guardCount >= stages.length * stages.length + 10) break;
     guardCount++;
-    const predId = queue.shift()!;
     const ps = nextStart.get(predId);
     const pf = nextFinish.get(predId);
     if (ps === undefined || pf === undefined) continue;

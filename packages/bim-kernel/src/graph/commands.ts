@@ -4,6 +4,7 @@ import { directTouchedIdsOf, finish, guard, refuse, withReportingSettings, type 
 import { TrackedReader } from "../model";
 import { GLOBAL_PARTITION } from "../partition";
 import { draftElements, elementsOfKind } from "../store";
+import { withStoredFields } from "../stored-record";
 import { asElementId, type BimElement, type ElementId, type ModelState } from "../types";
 import { relianceFor } from "../validity";
 import { checkRuleWords } from "./conformance";
@@ -673,23 +674,19 @@ function setStrictProvenance(model: ModelState, c: Extract<GraphCommand, { type:
   }, { ...model.settings, strictProvenance: c.enabled });
 }
 
+const isRecordBody = (v: unknown): v is Readonly<Record<string, unknown>> => typeof v === "object" && v !== null && !Array.isArray(v);
+
 function mutateRecordBody(
   el: BimElement,
-  updater: (body: Record<string, unknown>) => Record<string, unknown>,
+  /** The fields to write over the body; undefined removes one. */
+  changes: (body: Readonly<Record<string, unknown>>) => Readonly<Record<string, unknown>>,
 ): { readonly next: BimElement; readonly field: string } {
   const key = recordPayloadKeyOf(el.kind);
   if (key === null) refuse("wrong_kind", `Record ${el.id} (${el.kind}) does not support unified record metadata.`);
-  if (key === "") {
-    const next = updater({ ...(el as unknown as Record<string, unknown>) }) as unknown as BimElement;
-    return { next, field: "metadata" };
-  }
-  const currentBody = (el as unknown as Record<string, unknown>)[key];
-  if (!currentBody || typeof currentBody !== "object" || Array.isArray(currentBody)) {
-    refuse("invalid_value", `Record ${el.id} is missing its ${key} body.`);
-  }
-  const nextBody = updater({ ...(currentBody as Record<string, unknown>) });
-  const next = { ...(el as unknown as Record<string, unknown>), [key]: nextBody } as unknown as BimElement;
-  return { next, field: key };
+  if (key === "") return { next: withStoredFields(el, changes({ ...el })), field: "metadata" };
+  const body: unknown = Reflect.get(el, key);
+  if (!isRecordBody(body)) refuse("invalid_value", `Record ${el.id} is missing its ${key} body.`);
+  return { next: withStoredFields(el, { [key]: withStoredFields(body, changes(body)) }), field: key };
 }
 
 function linkRecords(model: ModelState, c: Extract<GraphCommand, { type: "link_records" }>): ExecuteResult {
@@ -707,10 +704,7 @@ function linkRecords(model: ModelState, c: Extract<GraphCommand, { type: "link_r
       l.relation === c.link.relation &&
       (l.target.lineageId ?? "") === (c.link.target.lineageId ?? "");
     const updated = c.remove ? current.filter((l) => !matches(l)) : [...current.filter((l) => !matches(l)), c.link];
-    const out = { ...body };
-    if (updated.length > 0) out.links = updated;
-    else delete out.links;
-    return out;
+    return { links: updated.length > 0 ? updated : undefined };
   });
   put(e, next, field);
   e.summary.push(`${c.remove ? "Unlinked" : "Linked"} ${el.id} ${c.link.relation} ${c.link.target.kind}:${c.link.target.id}`);
@@ -726,28 +720,24 @@ function setRecordNotes(model: ModelState, c: Extract<GraphCommand, { type: "set
     refuse("invalid_value", "Provide publicNote and/or privateNote to update.");
   }
   const { next, field } = mutateRecordBody(el, (body) => {
-    const out = { ...body };
-    if (c.publicNote === null) delete out.publicNote;
-    else if (c.publicNote !== undefined) out.publicNote = c.publicNote;
-    if (c.privateNote !== undefined) {
-      const current = Array.isArray(out.privateNotes) ? (out.privateNotes as readonly PartyPrivateNote[]) : [];
-      const rest = current.filter((n) => n.partyId !== c.privateNote!.partyId);
-      const updated =
-        c.privateNote.text === null
-          ? rest
-          : [
-              ...rest,
-              {
-                partyId: c.privateNote.partyId,
-                text: c.privateNote.text,
-                ...(c.privateNote.updatedBy ? { updatedBy: c.privateNote.updatedBy } : {}),
-                ...(c.privateNote.updatedAt ? { updatedAt: c.privateNote.updatedAt } : {}),
-              },
-            ];
-      if (updated.length > 0) out.privateNotes = updated;
-      else delete out.privateNotes;
-    }
-    return out;
+    const publicNote = c.publicNote === undefined ? {} : { publicNote: c.publicNote ?? undefined };
+    const { privateNote } = c;
+    if (privateNote === undefined) return publicNote;
+    const current = Array.isArray(body.privateNotes) ? (body.privateNotes as readonly PartyPrivateNote[]) : [];
+    const rest = current.filter((n) => n.partyId !== privateNote.partyId);
+    const updated =
+      privateNote.text === null
+        ? rest
+        : [
+            ...rest,
+            {
+              partyId: privateNote.partyId,
+              text: privateNote.text,
+              ...(privateNote.updatedBy ? { updatedBy: privateNote.updatedBy } : {}),
+              ...(privateNote.updatedAt ? { updatedAt: privateNote.updatedAt } : {}),
+            },
+          ];
+    return { ...publicNote, privateNotes: updated.length > 0 ? updated : undefined };
   });
   put(e, next, field);
   e.summary.push(`Updated notes on ${el.id}`);
@@ -767,10 +757,7 @@ function attachRecordEvidence(model: ModelState, c: Extract<GraphCommand, { type
   const { next, field } = mutateRecordBody(el, (body) => {
     const current = Array.isArray(body.evidence) ? (body.evidence as readonly typeof anchor[]) : [];
     const updated = c.remove ? current.filter((x) => keyOf(x) !== targetKey) : [...current.filter((x) => keyOf(x) !== targetKey), anchor];
-    const out = { ...body };
-    if (updated.length > 0) out.evidence = updated;
-    else delete out.evidence;
-    return out;
+    return { evidence: updated.length > 0 ? updated : undefined };
   });
   put(e, next, field);
   e.summary.push(`${c.remove ? "Removed" : "Attached"} document evidence ${anchor.assetRef} on ${el.id}`);

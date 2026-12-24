@@ -176,11 +176,9 @@ export function writeGlb(scene: ExportMeshScene): Uint8Array {
     const useUint16 = vCount <= 65534;
     const idxBuf = new ArrayBuffer(iCount * (useUint16 ? 2 : 4));
     const idxView = new DataView(idxBuf);
-    if (useUint16) {
-      for (let i = 0; i < iCount; i++) idxView.setUint16(i * 2, node.indices[indexStart + i]! - vertexStart, true);
-    } else {
-      for (let i = 0; i < iCount; i++) idxView.setUint32(i * 4, node.indices[indexStart + i]! - vertexStart, true);
-    }
+    const groupIndices = node.indices.subarray(indexStart, indexStart + iCount);
+    if (useUint16) groupIndices.forEach((index, i) => idxView.setUint16(i * 2, index - vertexStart, true));
+    else groupIndices.forEach((index, i) => idxView.setUint32(i * 4, index - vertexStart, true));
     const idxSpan = appendBin(new Uint8Array(idxBuf));
     const idxBvIdx = bufferViews.length;
     bufferViews.push({ buffer: 0, byteOffset: idxSpan.byteOffset, byteLength: idxSpan.byteLength, target: 34963 });

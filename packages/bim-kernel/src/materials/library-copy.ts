@@ -11,6 +11,7 @@ import {
   projectMaterialOf,
   type ProjectAssetProvenance,
   type ProjectAssetSourceScope,
+  type ProjectMaterialEntry,
 } from "./project";
 import { registeredMaterialById } from "./registry";
 
@@ -82,6 +83,8 @@ function fieldOf(raw: Raw, key: string): unknown {
   return isRecord(raw.metadata) ? raw.metadata[key] : undefined;
 }
 
+const isProjectMaterialEntry = (entry: unknown): entry is ProjectMaterialEntry => projectMaterialEntrySchema.safeParse(entry).success;
+
 /**
  * The project material record a library material is copied to, or null when
  * the row has no id, name or `#rrggbb` colour. Reads a `MaterialDef` or a
@@ -93,7 +96,7 @@ function fieldOf(raw: Raw, key: string): unknown {
 export function projectMaterialEntryFromLibrary(
   row: unknown,
   opts?: { readonly scope?: ProjectAssetSourceScope; readonly revision?: number },
-): { readonly id: string; readonly entry: Readonly<Record<string, unknown>> } | null {
+): { readonly id: string; readonly entry: ProjectMaterialEntry & Readonly<Record<string, unknown>> } | null {
   if (!isRecord(row)) return null;
   const itemId = typeof row.id === "string" ? row.id.trim() : "";
   const name = typeof row.name === "string" ? row.name.trim() : "";
@@ -122,7 +125,7 @@ export function projectMaterialEntryFromLibrary(
   const checked = projectAssetProvenanceSchema.safeParse(provenance);
   if (checked.success && Object.keys(checked.data).length > 0) entry.provenance = checked.data;
   else if (!checked.success && provenance.source) entry.provenance = { source: provenance.source };
-  return projectMaterialEntrySchema.safeParse(entry).success ? { id, entry } : null;
+  return isProjectMaterialEntry(entry) ? { id, entry } : null;
 }
 
 /** Whether `ref` is an add-on's material by its exact id (any case): not a name match. */
@@ -148,17 +151,17 @@ export function applyLibraryMaterialCommand(
   const raw = material as Raw;
   const ref = typeof raw.id === "string" ? raw.id.trim() : "";
   if (!ref || elementIds.length === 0) return null;
-  const assign = (materialId: string): Command => ({ type: "set_element_values", elementIds: [...elementIds], values: { "material.id": materialId } }) as Command;
+  const assign = (materialId: string) => ({ type: "set_element_values", elementIds: [...elementIds], values: { "material.id": materialId } }) satisfies Command;
   if (isRegisteredId(ref)) return { command: assign(ref), materialId: ref, copied: false };
   if (isProjectAssetRef(ref) && projectMaterialOf(elements, ref)) return { command: assign(ref.toLowerCase()), materialId: ref.toLowerCase(), copied: false };
   const copy = projectMaterialEntryFromLibrary(material, opts?.scope ? { scope: opts.scope } : undefined);
   if (!copy) return null;
   if (projectMaterialOf(elements, copy.id)) return { command: assign(copy.id), materialId: copy.id, copied: false };
-  const command = {
+  const command: Command = {
     type: "batch_edits",
     label: opts?.label ?? `Apply material ${typeof raw.name === "string" ? raw.name : copy.id}`,
     commands: [{ type: "save_catalog_entry", entry: copy.entry }, assign(copy.id)],
-  } as unknown as Command;
+  };
   return { command, materialId: copy.id, copied: true };
 }
 
@@ -189,7 +192,7 @@ export function libraryMaterialBody(
   const metadata: Record<string, unknown> = {};
   for (const key of COPIED_FIELDS) {
     if (key === "category" || key === "roughness" || key === "metalness" || key === "pattern") continue;
-    const value = (def as unknown as Raw)[key];
+    const value = def[key];
     if (value !== undefined) metadata[key] = value;
   }
   if (def.textures) {

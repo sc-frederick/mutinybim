@@ -1,6 +1,7 @@
 import { peerReads } from "../elements/feature";
 import { registerSchemaStep, schemaSteps } from "../schema-version/registry";
 import { KINDS_ADDON_OWNED_FEATURE, elementKindTable, type ElementKindItem, type ElementKindTable, type ElementKindValue } from "../registry/element-kind-point";
+import { withStoredFields } from "../stored-record";
 import type { BimElement, ParamValue } from "../types";
 
 /**
@@ -139,9 +140,7 @@ export function liftKindRecord(el: BimElement, row: ElementKindItem): BimElement
     drop.push(spec.stored);
   }
   if (values === null) return el;
-  const out: Record<string, unknown> = { ...el, values };
-  for (const name of drop) delete out[name];
-  return out as unknown as BimElement;
+  return withStoredFields(el, { values, ...Object.fromEntries(drop.map((name) => [name, undefined])) });
 }
 
 /** `el` as an older peer stores it: every parameter value its row has a flat field for, back in that field. The reverse of `liftKindRecord`. */
@@ -157,11 +156,7 @@ export function lowerKindRecord(el: BimElement, row: ElementKindItem): BimElemen
     delete rest[spec.key];
   }
   if (Object.keys(flat).length === 0) return el;
-  const out: Record<string, unknown> = { ...el, ...flat };
-  if (Object.keys(rest).length > 0) out.values = rest;
-  else delete out.values;
-  delete out.schemaVersion;
-  return out as unknown as BimElement;
+  return withStoredFields(el, { ...flat, values: Object.keys(rest).length > 0 ? rest : undefined, schemaVersion: undefined });
 }
 
 /** Whether `el` holds a flat field its row would lift (a record still at the first schema version). */

@@ -3,9 +3,11 @@ import { MATERIAL_BOTTOM_ID_KEY, MATERIAL_EXTERIOR_ID_KEY, MATERIAL_ID_KEY, MATE
 import { PROJECT_LAYER_SET_ENTRY_TYPE, PROJECT_LAYER_SET_ID_PREFIX, PROJECT_MATERIAL_ENTRY_TYPE, PROJECT_MATERIAL_ID_PREFIX, projectLayerSetEntrySchema, projectMaterialEntrySchema } from "../materials/project";
 import type { PartTypeDefinition } from "../parts";
 import { elementValues } from "../store";
+import { withStoredFields } from "../stored-record";
 import type { BimElement } from "../types";
 import type { CatalogEntryTypeRow, CatalogEntryUse } from "./entry-point";
 import { catalogKey } from "./key";
+import type { ServiceCatalogElement } from "./types";
 
 /**
  * Catalog rows for a model's own materials and layer sets
@@ -59,11 +61,12 @@ function partTypeNames(def: PartTypeDefinition, keys: readonly string[], key: st
   return namedKeys(def.typeValues, keys, key).length > 0 || (body && bodyNames(def, key));
 }
 
-function layerSetEntryNames(el: BimElement, key: string): boolean {
-  if (el.kind !== "service_catalog") return false;
+/** The layers of a stored layer set, when one of them names `key`. */
+function layersNaming(el: ServiceCatalogElement, key: string): readonly unknown[] | null {
   const entry: object = el.entry;
-  if (!("type" in entry) || entry.type !== PROJECT_LAYER_SET_ENTRY_TYPE || !("layers" in entry) || !Array.isArray(entry.layers)) return false;
-  return (entry.layers as readonly unknown[]).some((l) => isRecord(l) && names(l.materialId, key));
+  if (!("type" in entry) || entry.type !== PROJECT_LAYER_SET_ENTRY_TYPE || !("layers" in entry) || !Array.isArray(entry.layers)) return null;
+  const layers: readonly unknown[] = entry.layers;
+  return layers.some((l) => isRecord(l) && names(l.materialId, key)) ? layers : null;
 }
 
 function finder(keys: readonly string[], body: boolean) {
@@ -73,7 +76,7 @@ function finder(keys: readonly string[], body: boolean) {
       const used =
         namedKeys(valuesOf(el), keys, key).length > 0 ||
         (el.kind === "part_type" && partTypeNames(el.definition, keys, key, body)) ||
-        (body && layerSetEntryNames(el, key));
+        (body && el.kind === "service_catalog" && layersNaming(el, key) !== null);
       if (used) out.push({ id: el.id, name: useName(el) });
     }
     return out;
@@ -105,10 +108,10 @@ function renamer(keys: readonly string[], body: boolean) {
       const definition = renamedDefinition(el.definition, keys, key, name, body);
       return definition === el.definition ? null : { element: { ...el, definition } };
     }
-    if (body && el.kind === "service_catalog" && layerSetEntryNames(el, key)) {
-      const entry = el.entry as unknown as Values & { readonly layers: readonly unknown[] };
-      const next = { ...entry, layers: entry.layers.map((l) => (isRecord(l) && names(l.materialId, key) ? { ...l, materialId: name } : l)) };
-      return { element: { ...el, entry: next as unknown as typeof el.entry }, authored: { field: "catalog", value: canonicalJson(next) } };
+    const layers = body && el.kind === "service_catalog" ? layersNaming(el, key) : null;
+    if (el.kind === "service_catalog" && layers) {
+      const next = withStoredFields(el.entry, { layers: layers.map((l) => (isRecord(l) && names(l.materialId, key) ? { ...l, materialId: name } : l)) });
+      return { element: { ...el, entry: next }, authored: { field: "catalog", value: canonicalJson(next) } };
     }
     const values = valuesOf(el);
     const hit = namedKeys(values, keys, key);

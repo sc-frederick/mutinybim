@@ -8,6 +8,9 @@ import { readStoredPackPins } from "./packs/pin";
  */
 import type { ConnectorDisposition, PartTypeDefinition } from "./parts";
 import type { ClearanceOverrides } from "./part-model/clearance";
+import type { FindingDispositionElement } from "./findings/record";
+import type { QuestionAnswerElement } from "./questions/records";
+import type { DivergenceElement, SubmittalElement } from "./submittals/types";
 import type { PartHost } from "./spatial";
 import type { PortRef, RunElement } from "./routing/types";
 import type { OrganizationElementRecord } from "./organization/model";
@@ -381,6 +384,9 @@ export interface WallBodyPoint {
   readonly topMm: number;
 }
 
+/** A wall's body from start to end, so at least two stations. */
+export type WallBodyProfile = readonly [WallBodyPoint, WallBodyPoint, ...WallBodyPoint[]];
+
 export interface Slab extends ModelElementBase, ElementCore {
   readonly kind: "slab";
   readonly outline: readonly Vec2[];
@@ -722,7 +728,7 @@ export type OrganizationElement = OrganizationElementRecord;
 /** The engineers' spaces, zones and the PDF / CAD pages they trace over (spaces/types.ts). */
 export type SpatialDesignElement = Space | Zone | DrawingUnderlay | SpaceSeparator;
 
-export type BimElement = AddOnElement | BuildingElement | DocumentElement | PartElement | RunElement | OrganizationElement | SiteElement | ServiceLink | ServiceCatalogElement | LoadPointElement | SpatialDesignElement | Question | GraphElement | ConstructionStageElement | ReferencePlane;
+export type BimElement = AddOnElement | BuildingElement | DocumentElement | PartElement | RunElement | OrganizationElement | SiteElement | ServiceLink | ServiceCatalogElement | LoadPointElement | SpatialDesignElement | Question | GraphElement | ConstructionStageElement | ReferencePlane | FindingDispositionElement | QuestionAnswerElement | SubmittalElement | DivergenceElement;
 export type ElementKind = BimElement["kind"];
 
 /** The connector end names stored models have used since round 1. */

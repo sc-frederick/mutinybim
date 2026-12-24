@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ProjectMaterialEntry } from "../materials/project";
 import type { ModelElementBase } from "../types";
 import { withConnectionFieldDefaults, type ConnectionTypeFields } from "./connection-field-point";
 import { quantityBagSchema } from "../quantities";
@@ -190,6 +191,7 @@ export interface CatalogEntryTypes {
   load_policy: LoadPolicyEntry;
   load_template: LoadTemplateEntry;
   lint_settings: LintSettingsEntry;
+  material: ProjectMaterialEntry;
 }
 
 export type CatalogEntryType = keyof CatalogEntryTypes & string;
