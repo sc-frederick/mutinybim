@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync } from "node:fs";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { resolveNecEdition, type ProjectCodeAdoption, type ProjectElectricalAdoption } from "@permitzip/bim-calc";
 import { readActiveCodeAdoptions, type ModelState } from "@permitzip/bim-kernel";
 import type { BimToolPack } from "@permitzip/bim-mcp";
@@ -191,8 +191,13 @@ export function localToolPacksHost(local: { readonly caller: ResolveBimCaller; r
 /** The tool names a registration makes, without serving anything. */
 function namesOf(register: (server: McpServer) => void): string[] {
   const names: string[] = [];
-  const recorder = { registerTool: (name: string) => (names.push(name), recorder) };
-  register(recorder as unknown as McpServer);
+  const server = new McpServer({ name: "tool-names", version: "0" });
+  const registerTool = server.registerTool.bind(server);
+  server.registerTool = (name, config, handler) => {
+    names.push(name);
+    return registerTool(name, config, handler);
+  };
+  register(server);
   return names;
 }
 

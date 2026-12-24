@@ -10,6 +10,7 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { z } from "zod";
 import { linkedIfcKind, type LinkedSurfaceElement, type LinkedSurfaceSource } from "@permitzip/bim-kernel";
 import type { IfcReference } from "@permitzip/bim-script/model-files";
 import type { LinkedPointSample } from "@permitzip/bim-script";
@@ -17,6 +18,51 @@ import type { Column, Probe } from "./elevations";
 
 type Index = { elements: LinkedSurfaceElement[]; skipped: number; columns?: Column[] };
 export type Read = (id: string, bytes: number, adjustment: IfcReference["adjustment"], points?: readonly Probe[]) => Promise<Index>;
+/** An occurrence as the reader prints it: no name when the file gives none, and no kind. */
+type ReadElement = Omit<LinkedSurfaceElement, "name" | "kind"> & { readonly name?: string };
+const numbers = z.array(z.number());
+const readElementSchema: z.ZodType<ReadElement> = z.looseObject({
+  globalId: z.string(),
+  ifcClass: z.string(),
+  box: z.tuple([z.number(), z.number(), z.number(), z.number(), z.number(), z.number()]),
+  trianglesMm: numbers.optional(),
+  footprint: numbers.optional(),
+  footprintSource: z.string().optional(),
+  footprintHoles: z.array(numbers).optional(),
+  name: z.string().optional(),
+  number: z.string().optional(),
+  typeName: z.string().optional(),
+  storey: z.string().nullable().optional(),
+  isExternal: z.boolean().optional(),
+  uValueWPerM2K: z.number().optional(),
+  shgc: z.number().optional(),
+  hostGlobalId: z.string().optional(),
+  occupancyType: z.string().optional(),
+  occupants: z.number().optional(),
+});
+const columnSchema: z.ZodType<Column> = z.looseObject({
+  hits: z.array(z.looseObject({ globalId: z.string(), ifcClass: z.string(), zMm: numbers })),
+  partial: z.boolean(),
+});
+/** What the reader prints. One unreadable occurrence counts as skipped, and one unreadable column as partial, so neither hides the rest. */
+const readerAnswerSchema = z.looseObject({
+  elements: z.array(z.unknown()),
+  skipped: z.number(),
+  columns: z.array(columnSchema.catch({ hits: [], partial: true })).optional(),
+});
+
+/** The reader's answer as an index. A file that names an occurrence keeps that name; the class stands in only where it gives none. */
+export function indexFrom(stdout: string): Index {
+  const answer = readerAnswerSchema.safeParse(JSON.parse(stdout));
+  if (!answer.success) throw new Error("The reference reader's answer isn't readable.");
+  const { elements: listed, skipped, columns } = answer.data;
+  const elements = listed.flatMap((item) => {
+    const { data: el } = readElementSchema.safeParse(item);
+    return el ? [{ ...el, name: el.name || el.ifcClass, kind: linkedIfcKind(el.ifcClass) }] : [];
+  });
+  return { skipped: skipped + listed.length - elements.length, ...(columns ? { columns } : {}), elements };
+}
+
 const unavailable = { sources: [], note: "Linked IFC geometry unavailable or changed. Linked clashes are unverified." } as const;
 
 /** Where a host keeps each linked version's Fragments file: the hosted app's managed files, or the local demo's folder. */
@@ -49,12 +95,7 @@ export function fragmentReader(files: FragmentFiles): Read {
             timeout: 30000, killSignal: "SIGKILL", maxBuffer: 12 * 1024 ** 2, env: { PATH: process.env.PATH, TMPDIR: folder },
           });
         // Keep the fragment worker independent of the full model runtime.
-        const raw = JSON.parse(stdout) as { elements: (Omit<LinkedSurfaceElement, "name" | "kind"> & { name?: string })[]; skipped: number; columns?: Column[] };
-        return {
-          skipped: raw.skipped, ...(raw.columns ? { columns: raw.columns } : {}),
-          // A file that names an occurrence keeps that name. The class stands in only where it gives none.
-          elements: raw.elements.map(el => ({ ...el, name: el.name || el.ifcClass, kind: linkedIfcKind(el.ifcClass) })),
-        };
+        return indexFrom(stdout);
       } finally { await rm(folder, { recursive: true, force: true }); }
     } finally { active--; }
   };

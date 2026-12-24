@@ -16,6 +16,7 @@ import * as kit from "@permitzip/bim-script";
 import { stripTypeScriptTypes } from "node:module";
 import { getHeapStatistics } from "node:v8";
 import { runInNewContext } from "node:vm";
+import { z } from "zod";
 import { OPT_IN_ADDONS } from "./opt-in-packs";
 import { NEVER_FINISHED_WORDS, UNAWAITED_WORDS, type ChildLine } from "./protocol";
 
@@ -52,6 +53,9 @@ function bindKit(clause: string): string {
   return `const { ${names.join(", ")} } = __kit;`;
 }
 
+/** The add-on pins are read apart, with the slice's own schema. */
+const discoverySchema = z.looseObject({ discover: z.string(), offset: z.number().int().min(0), addOns: z.unknown().optional() });
+
 function isDefinition(value: unknown): value is kit.ScriptDefinition {
   return typeof value === "object" && value !== null && "manifest" in value && "runWith" in value && typeof (value as { runWith: unknown }).runWith === "function";
 }
@@ -60,8 +64,9 @@ async function runOnce(raw: string): Promise<ChildLine> {
   const request: unknown = JSON.parse(raw);
   if (typeof request !== "object" || request === null) throw new Error("The run request isn't an object.");
   if ("discover" in request) {
-    const { discover: source, offset, addOns } = request as kit.DiscoveryRequest;
-    if (typeof source !== "string" || !Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid discovery request.");
+    const asked = discoverySchema.safeParse(request);
+    if (!asked.success) throw new Error("Invalid discovery request.");
+    const { discover: source, offset, addOns } = asked.data;
     const pins = kit.modelSliceSchema.shape.addOns.unwrap().parse(addOns);
     const packs = await (await import("./addons")).installRunAddOns(pins);
     const output = withPackSet(packs, () => discover(source, offset));

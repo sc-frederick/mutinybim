@@ -64,11 +64,15 @@ export function prepareRun(options: SuperviseOptions, discovery = false) {
       resolve(result);
     };
     const onLine = (line: string) => {
-      let msg: ChildLine;
+      let msg: unknown;
       try {
-        msg = JSON.parse(line) as ChildLine;
+        msg = JSON.parse(line);
       } catch (err) {
         console.error("[script-runner] the child printed a line that isn't JSON", { err, head: line.slice(0, 120) });
+        return done({ ok: false, code: "runner_error", message: "the script process printed something that isn't a result", ms: ms() });
+      }
+      if (!isChildLine(msg)) {
+        console.error("[script-runner] the child printed a line that isn't a result", { head: line.slice(0, 120) });
         return done({ ok: false, code: "runner_error", message: "the script process printed something that isn't a result", ms: ms() });
       }
       if ("ready" in msg) {
@@ -138,6 +142,18 @@ export function prepareRun(options: SuperviseOptions, discovery = false) {
     },
     dispose() { child.kill("SIGKILL"); },
   };
+}
+
+/**
+ * A line a script printed itself can hold anything, so this checks the fields every line of its kind has. A refusal's
+ * optional fields are checked where they're read, and by the host. Written by hand to keep the supervisor's bundle small.
+ */
+function isChildLine(line: unknown): line is ChildLine {
+  if (typeof line !== "object" || line === null) return false;
+  if ("ready" in line) return line.ready === true && "heapLimitMb" in line && typeof line.heapLimitMb === "number";
+  if (!("ok" in line)) return false;
+  if (line.ok === true) return "output" in line;
+  return line.ok === false && "message" in line && typeof line.message === "string";
 }
 
 function isRequestFile(value: unknown): value is ScriptRunnerRequestFile {

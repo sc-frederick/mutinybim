@@ -3,16 +3,10 @@ import { canonicalBytes, payloadDigest } from "@permitzip/bim-kernel/audience";
 import { assessExternalPlot, externalPlotExpectationSchema,
   type ExternalPlotEvidence, type PlotPointMm } from "@permitzip/bim-kernel/external-plot";
 import { pdfPointsToMm, receivedMediaBox } from "@permitzip/bim-sheets/external-plot-page";
-import { loadPdfjs, type PdfTextItemLike } from "../support/cut-sheet/pdfjs";
+import { isPlacedPdfText, loadPdfjs } from "../support/cut-sheet/pdfjs";
 
 export const MAX_EXTERNAL_PLOT_BYTES = 25 * 1024 * 1024;
 const MAX_PAGE_TEXT_ITEMS = 30_000;
-
-function isPlacedText(item: unknown): item is PdfTextItemLike {
-  if (typeof item !== "object" || item === null) return false;
-  const transform: unknown = Reflect.get(item, "transform");
-  return typeof Reflect.get(item, "str") === "string" && Array.isArray(transform) && Number.isFinite(transform[4]) && Number.isFinite(transform[5]);
-}
 
 const norm = (text: string): string => text.normalize("NFKC").replace(/\s+/gu, " ").trim();
 
@@ -26,10 +20,10 @@ type TextAt = PlotPointMm & { readonly text: string };
 
 function wordsInBlock(items: readonly TextAt[]): string[] {
   const ordered = [...items].sort((a, b) => a.yMm - b.yMm || a.xMm - b.xMm);
-  const rows: TextAt[][] = [];
+  const rows: [TextAt, ...TextAt[]][] = [];
   for (const text of ordered) {
     const row = rows.at(-1);
-    if (row && Math.abs(row[0]!.yMm - text.yMm) <= 1) row.push(text);
+    if (row && Math.abs(row[0].yMm - text.yMm) <= 1) row.push(text);
     else rows.push([text]);
   }
   return [...items.map((item) => item.text), ...rows.map((row) => row.sort((a, b) => a.xMm - b.xMm).map((text) => text.text).join(" "))];
@@ -55,23 +49,27 @@ export async function inspectReceivedPlot(original: Uint8Array, input: unknown) 
     const visiblePaper = { widthMm: pdfPointsToMm(viewport.width), heightMm: pdfPointsToMm(viewport.height) };
     const content = await page.getTextContent();
     if (content.items.length > MAX_PAGE_TEXT_ITEMS) throw new Error("This PDF page has too much selectable text for one plot receipt.");
-    const text = content.items.filter(isPlacedText).flatMap((t): TextAt[] => {
+    const text = content.items.filter(isPlacedPdfText).flatMap((t): TextAt[] => {
       const content = norm(t.str);
       if (!content) return [];
-      const [x, y] = viewport.convertToViewportPoint(t.transform[4]!, t.transform[5]!);
+      const [x, y] = viewport.convertToViewportPoint(t.transform[4], t.transform[5]);
       const xMm = pdfPointsToMm(x), yMm = pdfPointsToMm(y);
       return xMm >= 0 && xMm <= visiblePaper.widthMm && yMm >= 0 && yMm <= visiblePaper.heightMm ? [{ xMm, yMm, text: content }] : [];
     });
     const box = expected.titleBlock.region;
     const block = wordsInBlock(text.filter(({ xMm, yMm }) => xMm >= box.left * visiblePaper.widthMm && xMm <= box.right * visiblePaper.widthMm &&
       yMm >= box.top * visiblePaper.heightMm && yMm <= box.bottom * visiblePaper.heightMm));
-    const a = text.filter((t) => t.text === norm(expected.scale.firstLabel));
-    const b = text.filter((t) => t.text === norm(expected.scale.secondLabel));
+    /** Where a label is printed, when it is printed exactly once. */
+    const anchor = (label: string): PlotPointMm | undefined => {
+      const [at, ...repeats] = text.filter((t) => t.text === norm(label));
+      return at && repeats.length === 0 ? { xMm: at.xMm, yMm: at.yMm } : undefined;
+    };
+    const first = anchor(expected.scale.firstLabel), second = anchor(expected.scale.secondLabel);
     const evidence: ExternalPlotEvidence = {
       page: expected.page, visiblePaper, mediaPaper,
       titleBlock: { number: hasText(expected.titleBlock.numberText, block), title: hasText(expected.titleBlock.titleText, block),
         revision: hasText(expected.titleBlock.revisionText, block) },
-      scaleAnchors: a.length === 1 && b.length === 1 ? [{ xMm: a[0]!.xMm, yMm: a[0]!.yMm }, { xMm: b[0]!.xMm, yMm: b[0]!.yMm }] : null,
+      scaleAnchors: first && second ? [first, second] : null,
     };
     const receipt = {
       schema: "external-plot-receipt/v1" as const, renderOrigin: "external_author_pdf" as const, number: expected.sheetNumber,

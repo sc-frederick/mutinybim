@@ -89,9 +89,19 @@ const classOf = (item: ItemData): string => {
   return typeof value === "string" ? value.toUpperCase() : "";
 };
 
-function inChunks(ids: readonly number[], each: (chunk: number[]) => void): void {
-  for (let i = 0; i < ids.length; i += CHUNK) each(ids.slice(i, i + CHUNK));
+/** Reads the items in chunks, and hands back each one the file answered for, with what it holds. */
+function readEach<T extends { readonly id: number }>(read: ReadItems, items: readonly T[], config: Partial<ItemsDataConfig>, each: (item: T, data: ItemData) => void): void {
+  for (let i = 0; i < items.length; i += CHUNK) {
+    const chunk = items.slice(i, i + CHUNK);
+    read(chunk.map((item) => item.id), config).forEach((data, at) => {
+      const item = chunk[at];
+      if (item !== undefined) each(item, data);
+    });
+  }
 }
+
+/** Each id once, as an item to read. */
+const distinct = (ids: Iterable<number>): { readonly id: number }[] => [...new Set(ids)].map((id) => ({ id }));
 
 /**
  * A thermal transmittance is read only when the project says what unit it is
@@ -174,82 +184,74 @@ export function readStated(read: ReadItems, items: readonly StatedItem[], unitAs
   const isDetailed = new Set(detailed.map((item) => item.id));
   const classes = new Map(items.map((item) => [item.id, item.ifcClass]));
 
-  inChunks(items.filter((item) => !isDetailed.has(item.id)).map((item) => item.id), (chunk) => {
-    read(chunk, NAMES).forEach((item, i) => {
-      const name = textOf(item, "Name");
-      if (name) facts.set(chunk[i]!, { name });
-    });
+  readEach(read, items.filter((item) => !isDetailed.has(item.id)), NAMES, ({ id }, item) => {
+    const name = textOf(item, "Name");
+    if (name) facts.set(id, { name });
   });
   if (!detailed.length) return facts;
 
   /** Per occurrence: its own sets, its type, the opening it fills. Ids only, read in bulk below. */
   const ownSets = new Map<number, number[]>(), typeOf = new Map<number, number>(), fills = new Map<number, number>();
   const setNames = new Map<number, string>();
-  inChunks(detailed.map((item) => item.id), (chunk) => {
-    read(chunk, OCCURRENCE).forEach((item, i) => {
-      const id = chunk[i]!;
-      const found: StatedFacts = {};
-      const name = textOf(item, "Name"), longName = textOf(item, "LongName");
-      if (classes.get(id) === "IFCSPACE") {
-        // A room's Name is its number; its LongName is what people call it.
-        if (longName ?? name) found.name = longName ?? name;
-        if (name) found.number = name;
-      } else if (name) found.name = name;
-      for (const definition of related(item, "IsDefinedBy")) {
-        const definitionId = idOf(definition), cls = classOf(definition), definitionName = textOf(definition, "Name");
-        if (definitionId === undefined) continue;
-        if (cls === "IFCPROPERTYSET") {
-          if (!definitionName || !WANTED_SET(definitionName)) continue;
-          setNames.set(definitionId, definitionName);
-          (ownSets.get(id) ?? ownSets.set(id, []).get(id)!).push(definitionId);
-        } else if (cls.endsWith("TYPE") || cls.endsWith("STYLE")) {
-          typeOf.set(id, definitionId);
-          if (definitionName) found.typeName = definitionName;
-        }
+  readEach(read, detailed, OCCURRENCE, ({ id }, item) => {
+    const found: StatedFacts = {};
+    const name = textOf(item, "Name"), longName = textOf(item, "LongName");
+    if (classes.get(id) === "IFCSPACE") {
+      // A room's Name is its number; its LongName is what people call it.
+      if (longName ?? name) found.name = longName ?? name;
+      if (name) found.number = name;
+    } else if (name) found.name = name;
+    const own = ownSets.get(id) ?? [];
+    ownSets.set(id, own);
+    for (const definition of related(item, "IsDefinedBy")) {
+      const definitionId = idOf(definition), cls = classOf(definition), definitionName = textOf(definition, "Name");
+      if (definitionId === undefined) continue;
+      if (cls === "IFCPROPERTYSET") {
+        if (!definitionName || !WANTED_SET(definitionName)) continue;
+        setNames.set(definitionId, definitionName);
+        own.push(definitionId);
+      } else if (cls.endsWith("TYPE") || cls.endsWith("STYLE")) {
+        typeOf.set(id, definitionId);
+        if (definitionName) found.typeName = definitionName;
       }
-      const container = [...related(item, "ContainedInStructure"), ...related(item, "Decomposes")].find((c) => classOf(c) === "IFCBUILDINGSTOREY");
-      const storey = textOf(container, "Name");
-      if (storey) found.storey = storey;
-      const wall = related(item, "VoidsElements")[0];
-      const wallId = typeof attribute(wall, "_guid")?.value === "string" ? String(attribute(wall, "_guid")!.value) : undefined;
-      if (wallId && wallId.length <= NAME_MAX) found.hostGlobalId = wallId;
-      const opening = related(item, "FillsVoids")[0];
-      const openingId = opening && idOf(opening);
-      if (openingId !== undefined) fills.set(id, openingId);
-      facts.set(id, found);
-    });
+    }
+    const container = [...related(item, "ContainedInStructure"), ...related(item, "Decomposes")].find((c) => classOf(c) === "IFCBUILDINGSTOREY");
+    const storey = textOf(container, "Name");
+    if (storey) found.storey = storey;
+    const wallId: unknown = attribute(related(item, "VoidsElements")[0], "_guid")?.value;
+    if (typeof wallId === "string" && wallId && wallId.length <= NAME_MAX) found.hostGlobalId = wallId;
+    const opening = related(item, "FillsVoids")[0];
+    const openingId = opening && idOf(opening);
+    if (openingId !== undefined) fills.set(id, openingId);
+    facts.set(id, found);
   });
 
   const typeSets = new Map<number, number[]>();
-  inChunks([...new Set(typeOf.values())], (chunk) => {
-    read(chunk, TYPE_SETS).forEach((type, i) => {
-      for (const set of related(type, "HasPropertySets")) {
-        const setId = idOf(set), name = textOf(set, "Name");
-        if (setId === undefined || !name || !WANTED_SET(name) || classOf(set) !== "IFCPROPERTYSET") continue;
-        setNames.set(setId, name);
-        (typeSets.get(chunk[i]!) ?? typeSets.set(chunk[i]!, []).get(chunk[i]!)!).push(setId);
-      }
-    });
+  readEach(read, distinct(typeOf.values()), TYPE_SETS, ({ id }, type) => {
+    const setIds: number[] = [];
+    typeSets.set(id, setIds);
+    for (const set of related(type, "HasPropertySets")) {
+      const setId = idOf(set), name = textOf(set, "Name");
+      if (setId === undefined || !name || !WANTED_SET(name) || classOf(set) !== "IFCPROPERTYSET") continue;
+      setNames.set(setId, name);
+      setIds.push(setId);
+    }
   });
 
   const sets = new Map<number, SetValues>();
-  inChunks([...setNames.keys()], (chunk) => {
-    read(chunk, SET_VALUES).forEach((set, i) => {
-      const values = new Map<string, ItemAttribute>();
-      for (const property of related(set, "HasProperties")) {
-        const name = textOf(property, "Name"), nominal = attribute(property, "NominalValue");
-        if (name && nominal && !values.has(name)) values.set(name, nominal);
-      }
-      sets.set(chunk[i]!, { name: setNames.get(chunk[i]!)!, values });
-    });
+  readEach(read, [...setNames].map(([id, name]) => ({ id, name })), SET_VALUES, ({ id, name: setName }, set) => {
+    const values = new Map<string, ItemAttribute>();
+    for (const property of related(set, "HasProperties")) {
+      const name = textOf(property, "Name"), nominal = attribute(property, "NominalValue");
+      if (name && nominal && !values.has(name)) values.set(name, nominal);
+    }
+    sets.set(id, { name: setName, values });
   });
 
   const hosts = new Map<number, string>();
-  inChunks([...new Set(fills.values())], (chunk) => {
-    read(chunk, VOIDED).forEach((opening, i) => {
-      const guid: unknown = attribute(related(opening, "VoidsElements")[0], "_guid")?.value;
-      if (typeof guid === "string" && guid && guid.length <= NAME_MAX) hosts.set(chunk[i]!, guid);
-    });
+  readEach(read, distinct(fills.values()), VOIDED, ({ id }, opening) => {
+    const guid: unknown = attribute(related(opening, "VoidsElements")[0], "_guid")?.value;
+    if (typeof guid === "string" && guid && guid.length <= NAME_MAX) hosts.set(id, guid);
   });
 
   const siThermal = statesSiThermalUnit(read, unitAssignments);

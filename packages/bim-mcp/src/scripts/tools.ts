@@ -1484,7 +1484,8 @@ async function checkRun(
   };
   let reportPlacement: (() => Promise<typeof placement>) | undefined;
   let reportClashes: (() => Promise<ClashReport>) | undefined;
-  const discardStep = output.kind === "edits" && output.batches.length === 1 ? discardOfBatch(output.batches[0]!) : null;
+  const onlyBatch = output.kind === "edits" && output.batches.length === 1 ? output.batches[0] : undefined;
+  const discardStep = onlyBatch ? discardOfBatch(onlyBatch) : null;
   if (discardStep && run.branchBase && !run.branchBase.ok) return { refused: run.branchBase.reason, kernel_code: "invalid_value", element_ids: [...discardStep.ids] };
   const branchBase = run.branchBase?.ok ? run.branchBase.base : undefined;
   const check = timedWork("apply a script's edits", elementCount(run.head.elements), () => checkScriptOutput(run.head, output, {
@@ -1980,6 +1981,19 @@ function staleBaseToolResult(
   });
 }
 
+const answerRecordSchema = z.record(z.string(), z.unknown());
+
+/** The JSON object a tool answered with, or null when its first block is something else. */
+function answerRecord(result: ToolResult): Record<string, unknown> | null {
+  const first = result.content[0];
+  if (first?.type !== "text") return null;
+  try {
+    return answerRecordSchema.safeParse(JSON.parse(first.text)).data ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** A saved result with the branch rule's note when it landed without asking. */
 function withRuleNote(result: ToolResult, approved: { by?: string }): ToolResult {
   return approved.by === "branch_rule" ? withSavedFields(result, { approved_by: "branch_rule", approval_note: BRANCH_RULE_NOTE }) : result;
@@ -1990,19 +2004,12 @@ function withRebasedField(result: ToolResult, rebasedFrom: number | undefined): 
 }
 
 function withSavedFields(result: ToolResult, fields: Record<string, unknown>): ToolResult {
-  if (result.isError) return result;
-  const first = result.content[0];
-  if (!first || first.type !== "text") return result;
-  try {
-    const parsed = JSON.parse(first.text) as Record<string, unknown>;
-    if (parsed.status !== "saved") return result;
-    return {
-      ...result,
-      content: [{ type: "text", text: stringifyToolJson({ ...parsed, ...fields }) }, ...result.content.slice(1)],
-    };
-  } catch {
-    return result;
-  }
+  const answer = result.isError ? null : answerRecord(result);
+  if (answer?.status !== "saved") return result;
+  return {
+    ...result,
+    content: [{ type: "text", text: stringifyToolJson({ ...answer, ...fields }) }, ...result.content.slice(1)],
+  };
 }
 
 function checkLines(check: OutputCheck, liveProblem?: string | null) {
@@ -2334,13 +2341,12 @@ function indexAnswer(index: ReturnType<typeof optInHint> & {
   };
   // Reserve space for either null or the widest possible offset.
   let space = REFERENCE_INDEX_LIMIT - 1 - JSON.stringify(page).length - Math.max(0, String(rows.length).length - 4);
-  for (let i = start; i < rows.length; i++) {
-    const row = rows[i]!;
+  for (let i = 0, row = rows[start]; row !== undefined; row = rows[start + ++i]) {
     const entry = "name" in row ? row.name : row;
-    space -= JSON.stringify(entry).length + (i > start ? 1 : 0);
+    space -= JSON.stringify(entry).length + (i > 0 ? 1 : 0);
     if (space < 0) {
-      if (i === start) return failure(`${excess} Check the script runner status and add-on metadata.`);
-      page.next_offset = i;
+      if (i === 0) return failure(`${excess} Check the script runner status and add-on metadata.`);
+      page.next_offset = start + i;
       break;
     }
     entries.push(entry);
@@ -2489,30 +2495,24 @@ function parseSavedEditResult(result: ToolResult): { readonly saved: true; reado
   if (result.isError) {
     return { saved: false, reason: rawText || "Writeback edit returned an error." };
   }
-  try {
-    const parsed = JSON.parse(rawText) as Record<string, unknown>;
-    if (parsed.status === "saved") {
-      return {
-        saved: true,
-        ...(typeof parsed.revision === "number" ? { revision: parsed.revision } : {}),
-      };
-    }
-    const msg = typeof parsed.message === "string" ? parsed.message : `Writeback edit returned status "${String(parsed.status ?? "unknown")}".`;
-    return { saved: false, reason: msg };
-  } catch {
-    return { saved: false, reason: rawText || "Writeback edit returned a non-JSON response." };
+  const answer = answerRecord(result);
+  if (!answer) return { saved: false, reason: rawText || "Writeback edit returned a non-JSON response." };
+  if (answer.status === "saved") {
+    return {
+      saved: true,
+      ...(typeof answer.revision === "number" ? { revision: answer.revision } : {}),
+    };
   }
+  const msg = typeof answer.message === "string" ? answer.message : `Writeback edit returned status "${String(answer.status ?? "unknown")}".`;
+  return { saved: false, reason: msg };
 }
 
 function extractDeclinedMessage(declined: ToolResult): string | undefined {
   const first = declined.content[0];
   if (!first || first.type !== "text") return undefined;
-  try {
-    const parsed = JSON.parse(first.text) as Record<string, unknown>;
-    return typeof parsed.message === "string" ? parsed.message : undefined;
-  } catch {
-    return first.text;
-  }
+  const answer = answerRecord(declined);
+  if (!answer) return first.text;
+  return typeof answer.message === "string" ? answer.message : undefined;
 }
 
 async function applyAnalysisWritebacks(args: {
@@ -2526,12 +2526,11 @@ async function applyAnalysisWritebacks(args: {
   readonly requireGate: boolean;
 }): Promise<{ readonly results: readonly ScriptAnalysisResult[]; readonly anyWritebackSaved: boolean }> {
   const { helpers, server, extra, modelArgs, model, requests, results, requireGate } = args;
-  let currentRevision = model.revision;
+  let currentRevision: number = model.revision;
   let anyWritebackSaved = false;
   const out: ScriptAnalysisResult[] = [];
 
-  for (let i = 0; i < results.length; i += 1) {
-    const res = results[i]!;
+  for (const [i, res] of results.entries()) {
     const req = requests[i];
     const commands = res.writebackCommands;
     if (
@@ -2552,10 +2551,9 @@ async function applyAnalysisWritebacks(args: {
       for (let offset = 0; offset < group.length; offset += MAX_EDIT_BATCH_STEPS) chunks.push(group.slice(offset, offset + MAX_EDIT_BATCH_STEPS) as Command[]);
     }
 
-    const parsedBatches: Command[] = [];
+    const parsedBatches: { readonly command: Command; readonly commandCount: number }[] = [];
     let schemaValid = true;
-    for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx += 1) {
-      const chunk = chunks[chunkIdx]!;
+    for (const [chunkIdx, chunk] of chunks.entries()) {
       const suffix = chunks.length > 1 ? ` (${chunkIdx + 1}/${chunks.length})` : "";
       const batchCandidate = {
         type: "batch_edits",
@@ -2567,7 +2565,7 @@ async function applyAnalysisWritebacks(args: {
         schemaValid = false;
         break;
       }
-      parsedBatches.push(parsedBatch.data);
+      parsedBatches.push({ command: parsedBatch.data, commandCount: chunk.length });
     }
     if (!schemaValid) {
       out.push({
@@ -2621,9 +2619,7 @@ async function applyAnalysisWritebacks(args: {
     let lastSavedRevision: number | undefined;
     const chunkWarnings: string[] = [];
 
-    for (let chunkIdx = 0; chunkIdx < parsedBatches.length; chunkIdx += 1) {
-      const batchCommand = parsedBatches[chunkIdx]!;
-      const chunkLen = chunks[chunkIdx]!.length;
+    for (const [chunkIdx, { command, commandCount }] of parsedBatches.entries()) {
       const expectedRev = currentRevision;
       const editTarget: ModelArgs = {
         project_id: modelArgs.project_id,
@@ -2638,7 +2634,7 @@ async function applyAnalysisWritebacks(args: {
         { analysis_writeback: res.engine, index: i, chunk: chunkIdx, base_revision: expectedRev },
         (live) =>
           live.revision === expectedRev && live.modelId === model.modelId
-            ? { ok: true, command: batchCommand }
+            ? { ok: true, command }
             : {
                 ok: false,
                 code: "stale_base",
@@ -2648,10 +2644,10 @@ async function applyAnalysisWritebacks(args: {
       const outcome = parseSavedEditResult(editResult);
       if (outcome.saved) {
         anyWritebackSaved = true;
-        committedCount += chunkLen;
-        const nextRev = outcome.revision ?? Number(expectedRev) + 1;
+        committedCount += commandCount;
+        const nextRev = outcome.revision ?? expectedRev + 1;
         lastSavedRevision = outcome.revision ?? nextRev;
-        currentRevision = (nextRev as unknown) as typeof currentRevision;
+        currentRevision = nextRev;
       } else {
         chunkWarnings.push(
           chunks.length > 1
@@ -2899,13 +2895,7 @@ async function replayLanding(helpers: ScriptToolHost, extra: unknown, args: Mode
 }
 
 function toolResultStatus(result: ToolResult): unknown {
-  const first = result.content[0];
-  if (!first || first.type !== "text") return undefined;
-  try {
-    return (JSON.parse(first.text) as Record<string, unknown>).status;
-  } catch {
-    return undefined;
-  }
+  return answerRecord(result)?.status;
 }
 
 function isSavedToolResult(result: ToolResult): boolean {
@@ -2916,6 +2906,11 @@ function isSavedToolResult(result: ToolResult): boolean {
 function wasDeclined(result: ToolResult): boolean {
   const status = toolResultStatus(result);
   return status === "not_approved" || status === "revision_requested";
+}
+
+/** The entry kept longest, once there are more than the ledger keeps. */
+function oldestPastLimit<T>(kept: ReadonlyMap<string, T>): [string, T] | undefined {
+  return kept.size > MAX_LANDED_PREVIEWS ? kept.entries().next().value : undefined;
 }
 
 function createLandedPreviewLedger(): LandedPreviewLedger {
@@ -2953,15 +2948,17 @@ function createLandedPreviewLedger(): LandedPreviewLedger {
       landed.delete(oldest);
       if (!evicted) return;
       evictedAnalyses.set(oldest, evicted);
-      if (evictedAnalyses.size <= MAX_LANDED_PREVIEWS) return;
-      const [digest, base] = evictedAnalyses.entries().next().value!;
+      const compacted = oldestPastLimit(evictedAnalyses);
+      if (!compacted) return;
+      const [digest, base] = compacted;
       evictedAnalyses.delete(digest);
       overflow = Symbol();
       forgottenThrough.set(base.scope, Math.max(base.revision, forgottenThrough.get(base.scope) ?? -1));
-      if (forgottenThrough.size > MAX_LANDED_PREVIEWS) {
+      const discarded = oldestPastLimit(forgottenThrough);
+      if (discarded) {
         // Bound even the number of distinct scopes. Keep a conservative floor
         // for discarded scopes rather than ever guessing a retry is safe.
-        const [scope, through] = forgottenThrough.entries().next().value!;
+        const [scope, through] = discarded;
         forgottenThrough.delete(scope);
         fallbackThrough = Math.max(fallbackThrough, through);
       }
@@ -3185,8 +3182,8 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
               ...index,
               // Before dropping namespace hints, use an actual function when
               // its name costs less than the representative search topic.
-              kit: catalog.map((entry, i) => {
-                const line = index.kit[i]!;
+              kit: catalog.map((entry) => {
+                const line = formatKitNamespaceLine(entry);
                 if (!entry.namespace || !entry.names.length) return line;
                 const name = entry.names.reduce((a, b) => a.length <= b.length ? a : b);
                 const sample = formatKitNamespaceLine({ ...entry, topics: [name] });
@@ -3312,11 +3309,12 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
               const strict = scriptPreflight(checkedSource, { strictProvenance: true });
               const noteFindings = strict.findings.filter((f) => f.rule === "provenance");
               const noteWarnings = strict.warnings.filter((w) => w.rule === "provenance");
-              if (noteFindings.length > 0) {
+              const [firstNote] = noteFindings;
+              if (firstNote) {
                 const listed = Array.isArray(body.findings) ? (body.findings as { line: number; rule: string; message: string }[]) : [];
                 body.findings = capped([...listed, ...noteFindings].sort((a, b) => a.line - b.line), MAX_FINDINGS).shown;
                 if (!body.excerpt) {
-                  const excerpt = buildLineExcerpt(checkedSource, noteFindings[0]!.line);
+                  const excerpt = buildLineExcerpt(checkedSource, firstNote.line);
                   if (excerpt) {
                     body.excerpt = excerpt;
                     if (scriptId) body.fix_hint = inspectHint(scriptId);
@@ -5199,14 +5197,9 @@ type LandingLine = { readonly head: { readonly modelId: string }; readonly branc
 /** A saved answer with the line it landed on: `{ model_id, branch: "main" | { id, name } }`. Other answers unchanged. */
 function withLandedOn(result: ToolResult, ran: LandingLine | undefined): ToolResult {
   const first = result.content[0];
-  if (!ran || result.isError || !first || first.type !== "text" || !first.text.trimStart().startsWith("{")) return result;
-  let body: Record<string, unknown>;
-  try {
-    body = JSON.parse(first.text) as Record<string, unknown>;
-  } catch {
-    return result;
-  }
-  if (body.status !== "saved" || "landed_on" in body) return result;
+  if (!ran || result.isError || !first || first.type !== "text") return result;
+  const body = answerRecord(result);
+  if (body?.status !== "saved" || "landed_on" in body) return result;
   // A discussion has its own pull_id and version. Posting there edits neither model.
   if (body.kind === "branch_action" && body.action === "pull_comment") return result;
   const modelId = ran.head.modelId;

@@ -66,6 +66,13 @@ describe("local-runner", () => {
     }
   }, 120_000);
 
+  it("refuses a lookup with no query or page in words", async () => {
+    for (const bad of [{ offset: -1 }, { offset: 0.5 }, { discover: 7 }]) {
+      const request = { discover: "k => 1", offset: 0, addOns: [], ...bad } as Parameters<LocalScriptRunner["discover"]>[0];
+      expect(await runner.discover(request)).toMatchObject({ ok: false, code: "script_error", message: "Invalid discovery request." });
+    }
+  });
+
   it("claims a fresh process per overlapping run and kills the unused standby on dispose", async () => {
     await runner.availability();
     const spawn = jest.spyOn(childProcess, "spawn");

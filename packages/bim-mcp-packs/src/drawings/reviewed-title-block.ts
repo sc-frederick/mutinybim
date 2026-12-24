@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { canonicalBytes, payloadDigest, reviewedTitleProfileSchema, reviewTitleBlockFields, titleReviewFields, type TitleFieldObservation } from "@permitzip/bim-kernel";
 import { z } from "zod";
-import { loadPdfjs, type PdfTextItemLike } from "../support/cut-sheet/pdfjs";
+import { isPlacedPdfText, loadPdfjs } from "../support/cut-sheet/pdfjs";
 
 const fraction = z.number().min(0).max(1);
 const box = z.object({ left: fraction, top: fraction, right: fraction, bottom: fraction }).strict().refine(
@@ -24,12 +24,6 @@ export const receivedTitleBlockReviewSchema = z.object({
 export type ReceivedTitleBlockReview = z.infer<typeof receivedTitleBlockReviewSchema>;
 export const MAX_TITLE_BLOCK_PDF_BYTES = 20 * 1024 * 1024;
 
-function isPlaced(item: unknown): item is PdfTextItemLike {
-  if (typeof item !== "object" || item === null) return false;
-  const transform: unknown = Reflect.get(item, "transform");
-  return typeof Reflect.get(item, "str") === "string" && Array.isArray(transform) && Number.isFinite(transform[4]) && Number.isFinite(transform[5]);
-}
-
 /** Compare selectable value cells on exact original PDF bytes. Never renders, changes or authenticates this PDF. */
 export async function inspectReceivedTitleBlock(input: ReceivedTitleBlockReview, original: Uint8Array) {
   const request = receivedTitleBlockReviewSchema.parse(input);
@@ -46,8 +40,8 @@ export async function inspectReceivedTitleBlock(input: ReceivedTitleBlockReview,
     const viewport = page.getViewport({ scale: 1 });
     const text = await page.getTextContent();
     if (text.items.length > 30_000) throw new Error("The selected page has too much text to review.");
-    const placed = text.items.filter(isPlaced).flatMap((t) => {
-      const [x, y] = viewport.convertToViewportPoint(t.transform[4]!, t.transform[5]!);
+    const placed = text.items.filter(isPlacedPdfText).flatMap((t) => {
+      const [x, y] = viewport.convertToViewportPoint(t.transform[4], t.transform[5]);
       const value = t.str.trim();
       return value ? [{ text: value, x: x / viewport.width, y: y / viewport.height }] : [];
     });

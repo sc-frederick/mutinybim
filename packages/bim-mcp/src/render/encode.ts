@@ -9,6 +9,8 @@ import { crc32, deflateSync } from "node:zlib";
  */
 
 const PNG_SIGNATURE = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+/** "IHDR", the type of a PNG's first chunk. */
+const IHDR_TAG = 0x49484452;
 
 function u32(n: number): Uint8Array {
   const b = new Uint8Array(4);
@@ -56,10 +58,13 @@ export function encodePng(rgb: Uint8Array, width: number, height: number, text: 
   for (let y = 0; y < height; y += 1) {
     const o = y * (stride + 1);
     raw[o] = 1; // Sub filter
-    const r = y * stride;
-    for (let x = 0; x < stride; x += 1) {
-      const left = x >= 3 ? rgb[r + x - 3]! : 0;
-      raw[o + 1 + x] = (rgb[r + x]! - left) & 0xff;
+    // The last three bytes, oldest first: the oldest is the same channel of the pixel to the left.
+    let a = 0, b = 0, c = 0;
+    let at = o + 1;
+    for (const value of rgb.subarray(y * stride, (y + 1) * stride)) {
+      raw[at] = (value - a) & 0xff;
+      at += 1;
+      a = b; b = c; c = value;
     }
   }
   const texts = Object.entries(text).map(([k, val]) => chunk("tEXt", latin1(`${k}\0${val}`)));
@@ -80,8 +85,8 @@ export function readPngHeader(bytes: Uint8Array): { readonly width: number; read
   if (bytes.length < 33) return null;
   for (let i = 0; i < PNG_SIGNATURE.length; i += 1) if (bytes[i] !== PNG_SIGNATURE[i]) return null;
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (String.fromCharCode(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!) !== "IHDR") return null;
-  return { width: v.getUint32(16, false), height: v.getUint32(20, false), bitDepth: bytes[24]!, colorType: bytes[25]! };
+  if (v.getUint32(12, false) !== IHDR_TAG) return null;
+  return { width: v.getUint32(16, false), height: v.getUint32(20, false), bitDepth: v.getUint8(24), colorType: v.getUint8(25) };
 }
 
 export interface ZipEntry {

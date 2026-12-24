@@ -39,8 +39,8 @@ export function examplePage(
   const examples: string[] = [];
   const page = { ...extra, count, examples, next_offset: null as number | null };
   let size = JSON.stringify(page).length - 4; // omit the initial null
-  for (let i = offset; i < count; i++) {
-    const name = catalog[i]!.name;
+  for (let i = offset, row = catalog[i]; row !== undefined; row = catalog[++i]) {
+    const name = row.name;
     size += JSON.stringify(name).length + (examples.length ? 1 : 0);
     const next = i + 1 < count ? i + 1 : null;
     if (size + JSON.stringify(next).length >= limit) {

@@ -15,15 +15,12 @@ export class OccurrenceFaces {
       return;
     }
     for (let i = 0; i < count; i++) {
-      const n = indices ? indices[i]! : i;
-      if (!Number.isInteger(n) || n < 0 || n * 3 + 2 >= positions.length) {
-        this.complete = false;
-        return;
-      }
+      const n = indices ? indices[i] : i;
+      if (n === undefined || !Number.isInteger(n)) { this.complete = false; return; }
       const offset = this.xyz.length;
       for (let j = 0; j < 3; j++) {
-        const value = positions[n * 3 + j]!;
-        if (!Number.isFinite(value)) { this.complete = false; return; }
+        const value = positions[n * 3 + j];
+        if (value === undefined || !Number.isFinite(value)) { this.complete = false; return; }
         this.xyz[offset + j] = value;
       }
     }
