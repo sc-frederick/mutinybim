@@ -11,6 +11,7 @@ import {
   organizationOf,
   phaseCreatedOf,
   phaseDemolishedOf,
+  storedField,
   type BimElement,
   type ModelState,
 } from "@permitzip/bim-kernel";
@@ -235,7 +236,7 @@ const ALL = "all";
 type Raw = Readonly<Record<string, unknown>>;
 
 function valuesOf(el: BimElement): Raw {
-  const v: unknown = (el as unknown as Raw).values;
+  const v = storedField(el, "values");
   return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Raw) : {};
 }
 
@@ -350,11 +351,16 @@ const roundMinor = (x: number): number => Math.sign(x) * Math.round(Math.abs(x))
 const ratio = (a: MoneyAmount, b: MoneyAmount): number | null => (b.minor === 0 ? null : a.minor / b.minor);
 
 interface Tally {
+  readonly column: string;
+  readonly building: string;
+  readonly levelId: string;
+  readonly use: string;
   m2: number;
   floors: string[];
 }
 
 interface Counted {
+  readonly column: string;
   count: number;
   ids: string[];
   mix: Map<string, number>;
@@ -370,8 +376,7 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
   const stallKeys = input.stallCountKeys ?? [DEVELOPMENT_VALUE.parkingStalls, CIVIL_STALL_COUNT_KEY];
   const ignore = new Set(input.ignore ?? []);
   const groups = input.groups ? new Set(input.groups) : null;
-  const uses = Object.keys(input.uses).sort(cmp);
-  const useOf = (u: string) => input.uses[u]!;
+  const uses = Object.entries(input.uses).map(([use, given]) => ({ use, given })).sort((a, b) => cmp(a.use, b.use));
   const elements = model.elements;
   const org = organizationOf(model);
   const warnings: ProFormaWarning[] = [];
@@ -400,7 +405,7 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
   const inScope = (el: BimElement): boolean => !groups || groups.has(groupIdOf(org, el));
 
   // 1. Gross floor area: every floor tagged with a use, measured by the takeoff's own rule.
-  const tallies = new Map<string, Tally>(); // column \0 building \0 level \0 use
+  const tallies = new Map<string, Tally>();
   const levelById = new Map<string, { id: string; name: string; elevationMm: number }>();
   const untagged: string[] = [];
   const unmapped = new Map<string, string[]>();
@@ -429,8 +434,9 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
     }
     const lvl = elementLevel(elements, el);
     if (lvl) levelById.set(lvl.id, { id: lvl.id, name: lvl.name, elevationMm: lvl.elevationMm });
-    const key = [columnOf(el), buildingOf(el), lvl?.id ?? "", use].join("\u0000");
-    const t = tallies.get(key) ?? { m2: 0, floors: [] };
+    const at = { column: columnOf(el), building: buildingOf(el), levelId: lvl?.id ?? "", use };
+    const key = [at.column, at.building, at.levelId, use].join("\u0000");
+    const t = tallies.get(key) ?? { ...at, m2: 0, floors: [] };
     t.m2 += m2;
     t.floors.push(el.id);
     tallies.set(key, t);
@@ -443,19 +449,21 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
   if (demolished.length) warnings.push({ code: "demolished", message: `${demolished.length} floor${demolished.length === 1 ? " is" : "s are"} demolished in a phase and left out.`, ids: capIds(demolished) });
 
   // 2. Dwelling units and parking stalls the model counts.
+  const pricedPer = (u: ProFormaUseInput, per: string) => [u.hardCost?.per, u.rent?.per, (u.opex as ProFormaRate | undefined)?.per].includes(per);
   const singleUse = (per: string): string | null => {
-    const hits = uses.filter((u) => [useOf(u).hardCost?.per, useOf(u).rent?.per, (useOf(u).opex as ProFormaRate | undefined)?.per].includes(per));
-    return hits.length === 1 ? hits[0]! : null;
+    const [only, ...others] = uses.filter(({ given }) => pricedPer(given, per));
+    return only && others.length === 0 ? only.use : null;
   };
   const unitUse = singleUse("unit");
   const stallUse = singleUse("stall");
-  const unitCounts = new Map<string, Counted>(); // column \0 use
+  const unitCounts = new Map<string, Counted>();
   const stallCounts = new Map<string, Counted>();
   const unassignedUnits: string[] = [];
   const unassignedStalls: string[] = [];
   const negativeStalls: string[] = [];
-  const add = (into: Map<string, Counted>, key: string, id: string, n: number, type?: string) => {
-    const c: Counted = into.get(key) ?? { count: 0, ids: [], mix: new Map() };
+  const add = (into: Map<string, Counted>, column: string, use: string, id: string, n: number, type?: string) => {
+    const key = `${column}\u0000${use}`;
+    const c: Counted = into.get(key) ?? { column, count: 0, ids: [], mix: new Map() };
     c.count += n;
     c.ids.push(id);
     if (type !== undefined) c.mix.set(type, (c.mix.get(type) ?? 0) + n);
@@ -478,7 +486,7 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
     if (unitType !== null) {
       const use = own !== null && input.uses[own] ? own : unitUse;
       if (use === null) unassignedUnits.push(el.id);
-      else add(unitCounts, `${columnOf(el)}\u0000${use}`, el.id, 1, unitType);
+      else add(unitCounts, columnOf(el), use, el.id, 1, unitType);
     }
     if (stalls !== null) {
       if (stalls < 0) {
@@ -487,7 +495,7 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
       }
       const use = own !== null && input.uses[own] ? own : stallUse;
       if (use === null) unassignedStalls.push(el.id);
-      else add(stallCounts, `${columnOf(el)}\u0000${use}`, el.id, Math.round(stalls));
+      else add(stallCounts, columnOf(el), use, el.id, Math.round(stalls));
     }
   }
   if (unassignedUnits.length) warnings.push({ code: "unassigned_count", message: `${unassignedUnits.length} dwelling unit${unassignedUnits.length === 1 ? "" : "s"} could not be given a use: tag ${unassignedUnits.length === 1 ? "it" : "them"} with ${occKey}, or price exactly one use per "unit".`, ids: capIds(unassignedUnits) });
@@ -495,13 +503,10 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
   if (negativeStalls.length) warnings.push({ code: "negative_count", message: `${negativeStalls.length} stall count${negativeStalls.length === 1 ? " is" : "s are"} below zero and left out.`, ids: capIds(negativeStalls) });
 
   // 3. The columns: every key the model or an input names, in phase or stage order, then by name.
-  const keys = new Set<string>();
-  for (const k of tallies.keys()) keys.add(k.split("\u0000")[0]!);
-  for (const k of unitCounts.keys()) keys.add(k.split("\u0000")[0]!);
-  for (const k of stallCounts.keys()) keys.add(k.split("\u0000")[0]!);
+  const keys = new Set([...tallies.values(), ...unitCounts.values(), ...stallCounts.values()].map((t) => t.column));
   const inputKeys = new Set<string>();
-  for (const u of uses) {
-    for (const c of [useOf(u).units, useOf(u).stalls]) if (c !== undefined && typeof c === "object") for (const k of Object.keys(c)) inputKeys.add(k);
+  for (const { given } of uses) {
+    for (const c of [given.units, given.stalls]) if (c !== undefined && typeof c === "object") for (const k of Object.keys(c)) inputKeys.add(k);
   }
   if (input.land && !("minor" in input.land)) for (const k of Object.keys(input.land)) inputKeys.add(k);
   for (const k of inputKeys) {
@@ -518,18 +523,17 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
   // GSF per (column, use) and per column.
   const gsf = new Map<string, number>();
   const gsfIds = new Map<string, string[]>();
-  for (const [k, t] of tallies) {
-    const [col, , , use] = k.split("\u0000");
-    const key = `${col}\u0000${use}`;
+  for (const t of tallies.values()) {
+    const key = `${t.column}\u0000${t.use}`;
     gsf.set(key, (gsf.get(key) ?? 0) + t.m2);
     gsfIds.set(key, [...(gsfIds.get(key) ?? []), ...t.floors]);
   }
   const gsfOf = (col: string, use: string) => gsf.get(`${col}\u0000${use}`) ?? 0;
-  const columnGsf = (col: string) => uses.reduce((a, u) => a + gsfOf(col, u), 0);
+  const columnGsf = (col: string) => uses.reduce((a, { use }) => a + gsfOf(col, use), 0);
 
   const sources: ProFormaSource[] = [];
   for (const col of columnKeys) {
-    for (const use of uses) {
+    for (const { use } of uses) {
       const m2 = gsfOf(col, use);
       if (m2 > 0) {
         const ids = gsfIds.get(`${col}\u0000${use}`) ?? [];
@@ -541,13 +545,13 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
   // Units and stalls: the model's count, else the input's, and say which.
   const resolveCount = (quantity: "units" | "stalls", counted: Map<string, Counted>, inputOf: (u: ProFormaUseInput) => ProFormaCountInput | undefined, perWord: string) => {
     const out = new Map<string, number>();
-    for (const use of uses) {
-      const given = inputOf(useOf(use));
+    for (const { use, given: assumed } of uses) {
+      const given = inputOf(assumed);
       const allocated = typeof given === "number" ? apportion(Math.round(given), columnKeys, (k) => gsfOf(k, use)) : null;
       if (typeof given === "number" && columnKeys.length > 1 && columnKeys.every((k) => gsfOf(k, use) === 0)) {
         warnings.push({ code: "missing_count", message: `uses["${use}"].${quantity} is a total, but the model has no "${use}" floor area to spread it by, so it is split evenly over the columns.` });
       }
-      const priced = [useOf(use).hardCost?.per, useOf(use).rent?.per, (useOf(use).opex as ProFormaRate | undefined)?.per].includes(perWord);
+      const priced = pricedPer(assumed, perWord);
       for (const col of columnKeys) {
         const model = counted.get(`${col}\u0000${use}`);
         const fromInput = allocated ? allocated.get(col) : given !== undefined && typeof given === "object" ? given[col] : undefined;
@@ -556,7 +560,7 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
           out.set(key, model.count);
           sources.push({ quantity, column: col, use, source: "model", count: model.count, elementIds: capIds(model.ids), elementCount: model.ids.length });
           if (fromInput !== undefined && Math.round(fromInput) !== model.count) {
-            warnings.push({ code: "count_conflict", message: `${labelOf(col)}, ${useOf(use).label ?? use}: the model counts ${model.count} ${quantity}, the input says ${Math.round(fromInput)}. The model's count is used; update the model or the input.`, ids: capIds(model.ids) });
+            warnings.push({ code: "count_conflict", message: `${labelOf(col)}, ${assumed.label ?? use}: the model counts ${model.count} ${quantity}, the input says ${Math.round(fromInput)}. The model's count is used; update the model or the input.`, ids: capIds(model.ids) });
           }
         } else if (fromInput !== undefined && fromInput > 0) {
           out.set(key, Math.round(fromInput));
@@ -564,7 +568,7 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
         } else if (priced && gsfOf(col, use) > 0) {
           out.set(key, 0);
           sources.push({ quantity, column: col, use, source: "none", count: 0 });
-          warnings.push({ code: "missing_count", message: `${labelOf(col)}, ${useOf(use).label ?? use}: a rate is per ${perWord}, but neither the model nor the input gives any ${quantity}. Tag them in the model or give uses["${use}"].${quantity}.` });
+          warnings.push({ code: "missing_count", message: `${labelOf(col)}, ${assumed.label ?? use}: a rate is per ${perWord}, but neither the model nor the input gives any ${quantity}. Tag them in the model or give uses["${use}"].${quantity}.` });
         }
       }
     }
@@ -604,8 +608,7 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
   const perYear = (r: ProFormaIncomeRate) => (r.period === "month" ? 12 : 1);
   const vacancyShare = input.vacancy ?? 0;
   const softShare = input.softCostShare ?? 0;
-  const useLine = (col: string, use: string): ProFormaUseLine => {
-    const u = useOf(use);
+  const useLine = (col: string, use: string, u: ProFormaUseInput): ProFormaUseLine => {
     const hardCost = u.hardCost ? multiplyMoney(checkMoney("hardCost", u.hardCost.amount, currency), qtyFor(u.hardCost, col, use, 1)) : zeroM;
     const grossPotentialRent = u.rent ? multiplyMoney(checkMoney("rent", u.rent.amount, currency), qtyFor(u.rent, col, use, u.efficiency ?? 1) * perYear(u.rent)) : zeroM;
     const vacancy = multiplyMoney(grossPotentialRent, u.vacancy ?? vacancyShare);
@@ -630,13 +633,13 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
   const target = input.targetProfit ?? null;
   if (!target) warnings.push({ code: "no_target_profit", message: "No targetProfit given, so the residual land value leaves no developer profit." });
   // A cost nobody gave is not a cost of zero: the figures stand, and say what they leave out. A given 0 is an answer.
-  const earning = uses.filter((u) => useOf(u).rent);
-  const named = (list: readonly string[]) => list.map((u) => useOf(u).label ?? u).join(", ");
-  const noOpex = input.opex ? [] : earning.filter((u) => !useOf(u).opex);
+  const earning = uses.filter(({ given }) => given.rent);
+  const named = (list: typeof uses) => list.map(({ use, given }) => given.label ?? use).join(", ");
+  const noOpex = input.opex ? [] : earning.filter(({ given }) => !given.opex);
   if (noOpex.length) warnings.push({ code: "no_opex", message: `No opex given for ${named(noOpex)}, so net operating income and value take off no operating cost.` });
-  const noVacancy = input.vacancy !== undefined ? [] : earning.filter((u) => useOf(u).vacancy === undefined);
+  const noVacancy = input.vacancy !== undefined ? [] : earning.filter(({ given }) => given.vacancy === undefined);
   if (noVacancy.length) warnings.push({ code: "no_vacancy", message: `No vacancy given for ${named(noVacancy)}, so all of the rent counts as collected.` });
-  if (input.softCostShare === undefined && uses.some((u) => useOf(u).hardCost)) warnings.push({ code: "no_soft_cost", message: "No softCostShare given, so total development cost has no soft cost." });
+  if (input.softCostShare === undefined && uses.some(({ given }) => given.hardCost)) warnings.push({ code: "no_soft_cost", message: "No softCostShare given, so total development cost has no soft cost." });
   const figures = (lines: readonly ProFormaUseLine[], land: MoneyAmount): ProFormaFigures => {
     const sum = (pick: (l: ProFormaUseLine) => MoneyAmount) => lines.reduce((a, l) => addMoney(a, pick(l)), zeroM);
     const hardCost = sum((l) => l.hardCost);
@@ -671,24 +674,24 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
       residualLandValue,
     };
   };
-  const mixOf = (counted: Iterable<[string, Counted]>, col: string | null): Record<string, number> => {
+  const unitMixOf = (col: string | null): Record<string, number> => {
     const mix = new Map<string, number>();
-    for (const [k, c] of counted) {
-      if (col !== null && k.split("\u0000")[0] !== col) continue;
+    for (const c of unitCounts.values()) {
+      if (col !== null && c.column !== col) continue;
       for (const [t, n] of c.mix) mix.set(t, (mix.get(t) ?? 0) + n);
     }
     return Object.fromEntries([...mix].sort((a, b) => cmp(a[0], b[0])));
   };
   const columns: ProFormaColumn[] = columnKeys.map((key) => {
-    const byUse = uses.map((u) => useLine(key, u));
-    return { key, label: labelOf(key), byUse, unitMix: mixOf(unitCounts, key), ...figures(byUse, landBy.get(key) ?? zeroM) };
+    const byUse = uses.map(({ use, given }) => useLine(key, use, given));
+    return { key, label: labelOf(key), byUse, unitMix: unitMixOf(key), ...figures(byUse, landBy.get(key) ?? zeroM) };
   });
-  const totalByUse: ProFormaUseLine[] = uses.map((use) => {
-    const of = columns.map((c) => c.byUse.find((l) => l.use === use)!);
+  const totalByUse: ProFormaUseLine[] = uses.map(({ use, given }) => {
+    const of = columns.flatMap((c) => c.byUse.filter((l) => l.use === use));
     const s = (pick: (l: ProFormaUseLine) => MoneyAmount) => of.reduce((a, l) => addMoney(a, pick(l)), zeroM);
     return {
       use,
-      label: useOf(use).label ?? use,
+      label: given.label ?? use,
       gsf: measure("area", of.reduce((a, l) => a + l.gsf.value, 0), "m2"),
       units: of.reduce((a, l) => a + l.units, 0),
       stalls: of.reduce((a, l) => a + l.stalls, 0),
@@ -701,12 +704,12 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
     };
   });
   const totalLand = columns.reduce((a, c) => addMoney(a, c.land), zeroM);
-  const total = { byUse: totalByUse, unitMix: mixOf(unitCounts, null), ...figures(totalByUse, totalLand) };
+  const total = { byUse: totalByUse, unitMix: unitMixOf(null), ...figures(totalByUse, totalLand) };
 
   // 5. Areas by building and level, for the printed breakdown.
-  const areas: ProFormaAreaRow[] = [...tallies]
-    .map(([k, t]) => {
-      const [column, building, levelId, use] = k.split("\u0000") as [string, string, string, string];
+  const areas: ProFormaAreaRow[] = [...tallies.values()]
+    .map((t) => {
+      const { column, building, levelId, use } = t;
       const lvl = levelId ? levelById.get(levelId) : undefined;
       return { column, building, level: lvl ? { id: lvl.id, name: lvl.name } : null, use, area: measure("area", t.m2, "m2"), floors: t.floors.length, elementIds: capIds(t.floors), elevation: lvl?.elevationMm ?? 0 };
     })
@@ -723,20 +726,20 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
     sources,
     warnings,
     assumptions: { capRate: cap, vacancy: vacancyShare, softCostShare: softShare, targetProfit: target },
-    table: summaryTable(columns, total, uses.map((u) => ({ use: u, label: useOf(u).label ?? u })), input.areaUnit ?? "ft2"),
+    table: summaryTable(columns, total, input.areaUnit ?? "ft2"),
   };
 }
 
 const pct = (x: number | null) => (x === null ? "—" : `${(x * 100).toFixed(2)}%`);
 const whole = (n: number) => Math.round(n).toLocaleString("en-US");
 
-function summaryTable(columns: readonly ProFormaColumn[], total: ProFormaFigures & { readonly byUse: readonly ProFormaUseLine[] }, uses: readonly { use: string; label: string }[], areaUnit: string) {
+function summaryTable(columns: readonly ProFormaColumn[], total: ProFormaFigures & { readonly byUse: readonly ProFormaUseLine[] }, areaUnit: string) {
   const all: readonly (ProFormaFigures & { readonly byUse: readonly ProFormaUseLine[] })[] = [...columns, total];
   const unitLabel = areaUnit === "ft2" ? "SF" : areaUnit === "m2" ? "m²" : areaUnit;
   const area = (m: Measure) => whole(convert(m.value, "m2", areaUnit as UnitCode));
   const row = (label: string, cell: (f: ProFormaFigures & { readonly byUse: readonly ProFormaUseLine[] }) => string): string[] => [label, ...all.map(cell)];
   const rows: string[][] = [
-    ...uses.map(({ use, label }) => row(`GSF ${label} (${unitLabel})`, (f) => area(f.byUse.find((l) => l.use === use)!.gsf))),
+    ...total.byUse.map(({ use, label }) => [`GSF ${label} (${unitLabel})`, ...all.flatMap((f) => f.byUse.filter((l) => l.use === use)).map((l) => area(l.gsf))]),
     row(`GSF total (${unitLabel})`, (f) => area(f.gsf)),
     row("Dwelling units", (f) => whole(f.units)),
     row("Parking stalls", (f) => whole(f.stalls)),

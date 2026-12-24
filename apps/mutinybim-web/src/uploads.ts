@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { managedUploadTarget } from "./upload-target";
-import type { ObjectRange, ObjectStore } from "@permitzip/bim-object-store";
+import type { DirectUploadStore, ObjectRange } from "@permitzip/bim-object-store";
 import { valueOrThrow } from "@permitzip/bim-object-store/result";
 import type { PersonalBuckets } from "./personal-buckets";
 import type { ManagedFiles } from "./managed-files";
@@ -51,13 +51,13 @@ export function byteRange(header: string, total: number): ObjectRange | null {
 export type UploadBackend = {
   readonly id: string;
   readonly origin?: string;
-} & ({ store: ObjectStore; managed?: never } | { managed: ManagedFiles; store?: never });
+} & ({ store: DirectUploadStore; managed?: never } | { managed: ManagedFiles; store?: never });
 export type HostedUploads = ReturnType<typeof createUploads>;
 
 /** Locations are resolved from trusted records. A change of default affects new files only. */
 export function createUploads(db: WebRest, current: UploadBackend, previous: readonly UploadBackend[] = [], personal?: PersonalBuckets) {
   const stores = new Map([current, ...previous].map(b => [b.id, b]));
-  if (current.id.startsWith("personal-") || (current.store && (!current.store.signPutUrl || !current.store.getRange)) || stores.size !== previous.length + 1) {
+  if (current.id.startsWith("personal-") || stores.size !== previous.length + 1) {
     throw new Error("Uploads require distinct backends, direct PUT and byte ranges.");
   }
   async function backend(id: string): Promise<UploadBackend> {
@@ -103,7 +103,7 @@ export function createUploads(db: WebRest, current: UploadBackend, previous: rea
       const { id, result } = await reserve(user, model, input.name, input.size, input.category, undefined, selected.id);
       if (result !== "reserved") return result === "full" ? "full" : null;
       if (selected.managed) return managedUploadTarget(model, id);
-      const target = valueOrThrow(await selected.store.signPutUrl!(id, input.size, 900));
+      const target = valueOrThrow(await selected.store.signPutUrl(id, input.size, 900));
       return { id, ...target };
     },
     async receive(user: string, model: string, id: string, size: number, body: AsyncIterable<Uint8Array>, authorized: () => Promise<boolean>) {
@@ -128,7 +128,7 @@ export function createUploads(db: WebRest, current: UploadBackend, previous: rea
     async open(item: Upload, range?: ObjectRange) {
       const { store, managed } = await backend(item.storage_backend_id);
       if (managed) return managed.open(item.id, item.size_bytes, range);
-      const read = range ? await store.getRange?.(item.id, range) : await store.get(item.id);
+      const read = range ? await store.getRange(item.id, range) : await store.get(item.id);
       const object = read && valueOrThrow(read);
       if (!object) return null;
       if (object.info.sizeBytes === (range ? range.end - range.start + 1 : item.size_bytes)) return object;

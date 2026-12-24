@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 import { toast } from "sonner";
+import { z } from "zod";
 import type { EditorLinkedModelsPort, EditorReferenceInfo, EditorReferencesPort } from "@permitzip/bim-editor-host";
+import { readAnswer } from "@permitzip/bim-editor/contracts/read-answer";
 import { uploadFile } from "./upload";
+
+const sessionReference: z.ZodType<EditorReferenceInfo> = z.looseObject({
+  id: z.string(), label: z.string(), discipline: z.string(), bytes: z.number(), url: z.string(),
+  ifcPlacement: z.array(z.array(z.number())).nullable(), source: z.string().optional(),
+  parametersSource: z.string().optional(), versionIds: z.array(z.string()).optional(),
+});
 
 export function hostedReferences(model: string, writable: boolean) {
   const base = "/api/models/" + encodeURIComponent(model) + "/uploads/ifc";
@@ -51,9 +59,12 @@ export function hostedReferences(model: string, writable: boolean) {
     linkedModels, references,
     async sessionReferences(_project: string, signal?: AbortSignal): Promise<EditorReferenceInfo[]> {
       try {
-        const response = await fetch(base + "?session", { signal, cache: "no-store" });
-        if (!response.ok) throw new Error("Missing references");
-        return (await response.json() as EditorReferenceInfo[]).filter(ref => valid(ref.url));
+        const rows = await readAnswer(fetch(base + "?session", { signal, cache: "no-store" }), z.array(z.unknown()), "load the linked models");
+        // One link this page can't read must not take the others with it.
+        const refs = rows.flatMap(row => sessionReference.safeParse(row).data ?? []);
+        if (rows.length && !refs.length) throw new Error("No readable references");
+        if (refs.length < rows.length) toast.warning("Some linked models could not be read and are missing here. Reload before coordinating against them.");
+        return refs.filter(ref => valid(ref.url));
       } catch {
         signal?.throwIfAborted();
         toast.warning("Linked models are unavailable. Reload before coordinating against them.");

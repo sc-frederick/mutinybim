@@ -54,7 +54,7 @@ import { loadOptInAddOns } from "./opt-in";
 import { loadConfig, servedModelId, type ServedModels } from "./config";
 import { OPENING_ELSEWHERE, RECONNECTING, REFRESHING_SIGN_IN, REVOKED, WRONG_MODEL } from "./messages";
 import { connect, LeaseHeldError, loadHeadTimed, PostgresCommitStore, type QuerySql } from "./pg-store";
-import { PgBranchRegistry, loadBranchHead, type BaseSource } from "./pg-branches";
+import { PgBranchRegistry, loadBranchHead, type SnapshotBaseSource } from "./pg-branches";
 import { PgLineageStore } from "./lineages/store";
 import { PgLineageCheckpointStore, lineageCheckpointer } from "./lineages/checkpoints";
 import { connectionLineageFor, copyLine, recheckCopyRights } from "./lineages/admission";
@@ -237,7 +237,7 @@ async function storedChangesSince(modelId: string, revision: number, db: QuerySq
  * it (shared element objects, copy on write), otherwise one consistent read of
  * the base's stored head. Never leases the base.
  */
-function baseSourceFor(baseModelId: string): BaseSource {
+function baseSourceFor(baseModelId: string): SnapshotBaseSource {
   return {
     async head(): Promise<ModelState> {
       const live = models.get(baseModelId);
@@ -282,7 +282,7 @@ function baseSourceFor(baseModelId: string): BaseSource {
  * here is rebuilt the way its own runtime would open it (its parent's state
  * at its pin, its checkpoint, its own changesets), in one read-only snapshot.
  */
-function lineageSourceFor(modelId: string): BaseSource {
+function lineageSourceFor(modelId: string): SnapshotBaseSource {
   const plain = baseSourceFor(modelId);
   return {
     async head(): Promise<ModelState> {
@@ -299,7 +299,7 @@ function lineageSourceFor(modelId: string): BaseSource {
     async snapshotSince(revision: number, callerTx?: QuerySql): Promise<{ readonly head: ModelState; readonly changes: readonly Changeset[] }> {
       const live = models.get(modelId);
       const ref = live || !parseBranchModelId(modelId) ? null : await pgBranches.get(modelId);
-      if (!ref) return plain.snapshotSince!(revision, callerTx);
+      if (!ref) return plain.snapshotSince(revision, callerTx);
       const parent = lineageSourceFor(await pgLineages.parentModelIdOf(ref));
       if (callerTx) {
         const head = (await loadBranchHead(callerTx, modelId, ref.baseRevision, parent)).model;

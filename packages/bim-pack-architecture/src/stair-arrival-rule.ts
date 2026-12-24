@@ -2,11 +2,11 @@
 import { elementLevel, fineLengthText, hostedIds, slabCutKinds, unitSystemOf, type BimElement, type ModelState, type UnitSystem } from "@permitzip/bim-kernel";
 import { clip, feet, type RuleDef } from "@permitzip/bim-lint";
 import { asStair, stairGeometry, STAIR_KIND } from "./kinds";
-import { checkStairArrival, type StairArrivalResult } from "./stair-arrival";
+import { checkStairArrival, type CheckedArrival } from "./stair-arrival";
 
 export const STAIR_ARRIVAL_RULE = "architecture.stair_arrival";
 
-function message(result: StairArrivalResult, units: UnitSystem): string {
+function message(result: Exclude<CheckedArrival, { readonly status: "unbound" }>, units: UnitSystem): string {
   if (result.status === "unknown") return "Stair arrival not checked. " + result.reason;
   if (result.status === "missing") return "This stair's upper slab is missing. Choose another slab or clear the arrival binding.";
   const length = (value: number) => {
@@ -18,8 +18,8 @@ function message(result: StairArrivalResult, units: UnitSystem): string {
     const gap = result.gapMm === undefined ? "No slab ahead at the marker" : `${length(result.gapMm)} gap at the marker`;
     return `Stair exit lacks slab contact across ${length(result.uncoveredWidthMm)}. ${gap}. ${tolerance}`;
   }
-  const difference = result.slabTopMm! - result.arrivalMm!;
-  return `Slab top is ${length(Math.abs(difference))} ${difference > 0 ? "above" : "below"} the intended stair arrival at ${length(result.arrivalMm!)}. ${tolerance}`;
+  const difference = result.slabTopMm - result.arrivalMm;
+  return `Slab top is ${length(Math.abs(difference))} ${difference > 0 ? "above" : "below"} the intended stair arrival at ${length(result.arrivalMm)}. ${tolerance}`;
 }
 
 function typeId(el: BimElement | undefined) {

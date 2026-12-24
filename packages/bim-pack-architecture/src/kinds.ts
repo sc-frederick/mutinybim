@@ -1,4 +1,5 @@
-import { areaConvexPieces, elementsOfKind, isConvexRing, nextStoryLevel, planHostHoles, planRings, pointInOutline, segmentSpansInOutline, signedPolygonArea, type TrackKindRead, type BimElement, type ElementKindItem, type FacePair, type KindSolidContext, type KindSolidShape, type PlanGraphic, type SectionGraphic, type SurfaceFaceRow, type Vec2 } from "@permitzip/bim-kernel";
+import { areaConvexPieces, asElementId, elementsOfKind, isConvexRing, nextStoryLevel, planHostHoles, planRings, pointInOutline, segmentSpansInOutline, signedPolygonArea, type TrackKindRead, type BimElement, type ElementKindItem, type FacePair, type KindSolidContext, type KindSolidShape, type ModelElementBase, type ParamValue, type PlanGraphic, type SectionGraphic, type SurfaceFaceRow, type Vec2 } from "@permitzip/bim-kernel";
+import { last, type NonEmpty } from "@permitzip/bim-kernel/sequences";
 import { creationOnlyValueRefusal } from "./creation-only";
 import { SLOPE_ZONE_KEY_PREFIX, isSlopeZoneKey, parseSlopeZones, slopeZoneValues, storedZones, translatedZones, zoneBlocks, zonedRiseAt, zonePlane, type RoofSlopeZone } from "./roof-zones";
 
@@ -57,6 +58,9 @@ export interface RoofRecord {
   readonly zones?: readonly RoofSlopeZone[];
 }
 
+/** One of this add-on's records as the model keeps it. */
+export type InModel<R> = ModelElementBase & R & { readonly values?: Readonly<Record<string, ParamValue>> };
+
 export type StairForm = "straight" | "l_shape" | "u_shape";
 export type StairTurn = "left" | "right";
 
@@ -84,6 +88,13 @@ export interface StairRecord {
   readonly landingDepthMm?: number;
   /** Open stairwell gap between parallel switchback flights (U-shape), mm. Default: 150 mm. */
   readonly wellGapMm?: number;
+}
+
+declare module "@permitzip/bim-kernel/types" {
+  interface AddOnElementTypes {
+    [ROOF_KIND]: InModel<RoofRecord>;
+    [STAIR_KIND]: InModel<StairRecord>;
+  }
 }
 
 export interface StairFlightLayout {
@@ -154,7 +165,7 @@ export function asRoof(el: BimElement): RoofRecord | null {
 }
 
 /** A stored record as a stair, or null. */
-export function asStair(el: BimElement): StairRecord | null {
+export function asStair(el: { readonly id: string; readonly kind: string; readonly values?: unknown }): StairRecord | null {
   const r: Record<string, unknown> = { ...el };
   if (r.kind !== STAIR_KIND || typeof r.levelId !== "string" || !isVec(r.start) || !isVec(r.end) || num(r.widthMm) === null) return null;
   const vals = typeof r.values === "object" && r.values !== null ? (r.values as Record<string, unknown>) : undefined;
@@ -220,11 +231,14 @@ export function stairGeometry(s: StairRecord, elements: Elements): StairGeometry
   return { heightMm, runMm, risers, riserMm: heightMm / risers, treads, treadMm: runMm / treads, topLevelId };
 }
 
+/** A stair worked out from its record, which always has a flight. */
+export type BuiltStairLayout = StairLayout & { readonly flights: NonEmpty<StairFlightLayout> };
+
 /**
  * Resolve every flight, landing platform, guardrail edge, and continuous walk
  * path for a straight, 90° L-shape, or 180° U-shape switchback stair.
  */
-export function stairLayout(s: StairRecord, g: StairGeometry, z0: number): StairLayout {
+export function stairLayout(s: StairRecord, g: StairGeometry, z0: number): BuiltStairLayout {
   const form: StairForm = s.form ?? "straight";
   const w = s.widthMm;
   const halfW = w / 2;
@@ -623,23 +637,24 @@ export const ROOF_KIND_ROW: ElementKindItem = {
       const levelName = lvl?.kind === "level" ? lvl.name : input.levelId;
       return {
         ...roof,
+        id: asElementId(input.id),
         ...(input.typeId ? { typeId: input.typeId } : {}),
         ...(values && Object.keys(values).length > 0 ? { values } : {}),
         partition: { level: levelName, zone: "*", discipline: "architecture" },
         version: 0,
         authoredRev: {},
-      } as unknown as BimElement;
+      };
     },
     // A same-level move: the saved roof on a new outline. Its thickness, base offset, form and slope stay as stored.
     relocate(saved, placement) {
       if (placement.kind !== "area") return { refused: "A roof moves as an area: give its corners" };
       const roof = asRoof(saved);
-      if (!roof) return { refused: "This roof's record is missing its outline or thickness, so it can't be moved; draw it again" };
+      if (saved.kind !== ROOF_KIND || !roof) return { refused: "This roof's record is missing its outline or thickness, so it can't be moved; draw it again" };
       if (placement.outline.length < 3) return { refused: "A roof needs at least 3 corners" };
       // Slope zones follow a roof that slides; a reshaped outline no longer matches them.
       const zones = roof.zones ? translatedZones(roof.outline, placement.outline, roof.zones) : undefined;
       if (zones === null) return { refused: "This roof falls to its drains in slope zones, which only follow a move that keeps its shape. Slide it without reshaping it, or delete it and make it again with new zones" };
-      return { ...saved, outline: placement.outline, ...(placement.holes.length || roof.holes ? { holes: placement.holes } : {}), ...(zones ? { zones } : {}) } as unknown as BimElement;
+      return { ...saved, outline: placement.outline, ...(placement.holes.length || roof.holes ? { holes: placement.holes } : {}), ...(zones ? { zones } : {}) };
     },
   },
   planGraphics(el, ctx) {
@@ -995,6 +1010,12 @@ function checkedStairRun(s: StairRecord, elements: Elements, trackRead?: TrackKi
   return s;
 }
 
+/** The thin walk line between its two drawn ends. */
+function walkLine(from: Vec2, between: readonly Vec2[], to: Vec2): PlanGraphic {
+  if (between.length === 0) return { form: "line", a: from, b: to, pen: "thin" };
+  return { form: "polyline", points: [from, ...between, to], closed: false, pen: "thin" };
+}
+
 export const STAIR_KIND_ROW: ElementKindItem = {
   displaySupplement: stairDisplaySupplement,
   kind: STAIR_KIND,
@@ -1049,7 +1070,7 @@ export const STAIR_KIND_ROW: ElementKindItem = {
       if (v === null) delete merged[k];
       else merged[k] = v;
     }
-    const next = asStair({ ...el, values: merged } as unknown as BimElement);
+    const next = asStair({ ...el, values: merged });
     if (!next) return null;
     if (
       next.flight1Risers !== undefined &&
@@ -1113,17 +1134,17 @@ export const STAIR_KIND_ROW: ElementKindItem = {
       if ("refused" in stair) return stair;
       const lvl = elements[input.levelId];
       const levelName = lvl?.kind === "level" ? lvl.name : input.levelId;
-      return { ...stair, ...(input.values ? { values: input.values } : {}), partition: { level: levelName, zone: "*", discipline: "architecture" }, version: 0, authoredRev: {} } as unknown as BimElement;
+      return { ...stair, id: asElementId(input.id), ...(input.values ? { values: input.values } : {}), partition: { level: levelName, zone: "*", discipline: "architecture" }, version: 0, authoredRev: {} };
     },
     // A same-level move: the saved stair, whatever it keeps (risers, landing, form, an import's own fields), on a new run,
     // checked by the same rules as a new stair. Only its foot and top change.
     relocate(saved, placement, elements, trackRead) {
       if (placement.kind !== "line") return { refused: "A stair moves as a run: give its foot, then its top" };
       const s = asStair(saved);
-      if (!s) return { refused: "This stair's record is missing its run or width, so it can't be moved; draw it again" };
+      if (saved.kind !== STAIR_KIND || !s) return { refused: "This stair's record is missing its run or width, so it can't be moved; draw it again" };
       const stair = checkedStairRun({ ...s, start: placement.start, end: placement.end }, elements, trackRead);
       if ("refused" in stair) return stair;
-      return { ...saved, start: stair.start, end: stair.end } as unknown as BimElement;
+      return { ...saved, start: stair.start, end: stair.end };
     },
   },
   planGraphics(el, ctx) {
@@ -1180,8 +1201,7 @@ export const STAIR_KIND_ROW: ElementKindItem = {
         ...(isBottom ? { tone: "halftone" as const } : {}),
       });
     }
-    for (let fi = 0; fi < layout.flights.length; fi++) {
-      const f = layout.flights[fi]!;
+    for (const [fi, f] of layout.flights.entries()) {
       const halftoneFlight = isBottom && fi > 0;
       out.push({
         form: "polyline",
@@ -1194,14 +1214,13 @@ export const STAIR_KIND_ROW: ElementKindItem = {
     }
 
     // 2. Treads (plus AIA angled zigzag cut break on bottom-floor Flight 1)
-    const f0 = layout.flights[0]!;
-    const fLast = layout.flights[layout.flights.length - 1]!;
+    const f0 = layout.flights[0];
+    const fLast = last(layout.flights);
     const multiFlight = layout.flights.length > 1;
     const arrowLen = Math.min(240, f0.treadMm * 0.9);
     const arrowSide = Math.min(0.28, 160 / Math.max(1, halfW));
 
-    for (let fi = 0; fi < layout.flights.length; fi++) {
-      const f = layout.flights[fi]!;
+    for (const [fi, f] of layout.flights.entries()) {
       if (isTop) {
         for (let i = 1; i < f.treads; i++) {
           const d = i * f.treadMm;
@@ -1237,14 +1256,10 @@ export const STAIR_KIND_ROW: ElementKindItem = {
     // 3. Continuous walk centerline + V arrowhead + white-haloed UP / DN label
     if (isTop) {
       // Walk path drawn from top of last flight back down to bottom of first flight
-      const rev = [...layout.walkPath].reverse();
-      if (rev.length >= 2) {
+      if (layout.walkPath.length >= 2) {
         const tipD = f0.treadMm * 0.35;
         const startD = fLast.runMm - fLast.treadMm * 0.35;
-        rev[0] = flightAt(fLast, startD, 0);
-        rev[rev.length - 1] = flightAt(f0, tipD, 0);
-        if (rev.length === 2) out.push({ form: "line", a: rev[0]!, b: rev[1]!, pen: "thin" });
-        else out.push({ form: "polyline", points: rev, closed: false, pen: "thin" });
+        out.push(walkLine(flightAt(fLast, startD, 0), layout.walkPath.slice(1, -1).reverse(), flightAt(f0, tipD, 0)));
         out.push({ form: "line", a: flightAt(f0, tipD + arrowLen, arrowSide), b: flightAt(f0, tipD, 0), pen: "medium" });
         out.push({ form: "line", a: flightAt(f0, tipD + arrowLen, -arrowSide), b: flightAt(f0, tipD, 0), pen: "medium" });
       }
@@ -1256,14 +1271,10 @@ export const STAIR_KIND_ROW: ElementKindItem = {
       return out;
     }
 
-    const fwd = [...layout.walkPath];
-    if (fwd.length >= 2) {
+    if (layout.walkPath.length >= 2) {
       const startD = f0.treadMm * 0.4;
       const tipD = fLast.runMm - fLast.treadMm * 0.25;
-      fwd[0] = flightAt(f0, startD, 0);
-      fwd[fwd.length - 1] = flightAt(fLast, tipD, 0);
-      if (fwd.length === 2) out.push({ form: "line", a: fwd[0]!, b: fwd[1]!, pen: "thin" });
-      else out.push({ form: "polyline", points: fwd, closed: false, pen: "thin" });
+      out.push(walkLine(flightAt(f0, startD, 0), layout.walkPath.slice(1, -1), flightAt(fLast, tipD, 0)));
       out.push({ form: "line", a: flightAt(fLast, tipD - arrowLen, arrowSide), b: flightAt(fLast, tipD, 0), pen: "medium" });
       out.push({ form: "line", a: flightAt(fLast, tipD - arrowLen, -arrowSide), b: flightAt(fLast, tipD, 0), pen: "medium" });
     }

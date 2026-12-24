@@ -1,27 +1,35 @@
 import {
-  MATERIAL_ID_KEY, activeClassRegistry, classSolidsFace, clipPolygonToPieces, decomposePolygonConvex,
+  MATERIAL_ID_KEY, activeClassRegistry, asElementId, classSolidsFace, clipPolygonToPieces, decomposePolygonConvex,
   distance, dot, elementsOfKind, hostVoidsOf, isParallel, levelOf, materialOf, measureElement, perp, rectangularBeamPrism,
-  scale, signedPolygonArea, statedBeamDimensions, sub, tiltedZ, unit, type BimElement, type ElementKindItem, type Vec2,
+  scale, signedPolygonArea, statedBeamDimensions, sub, tiltedZ, unit, type BimElement, type ElementKindItem, type ParamValue, type Vec2,
 } from "@permitzip/bim-kernel";
 import { aabbOfPoints, aabbOverlap, elementShape, loftConvex, penetration } from "@permitzip/bim-lint";
-import { asRoof, roofBlocks, roofFacets } from "./kinds";
+import { asRoof, roofBlocks, roofFacets, type InModel } from "./kinds";
 
 export const RAFTER_INSULATION_KIND = "architecture.rafter_insulation";
 export const INSULATION_THICKNESS = "architecture.insulation_thickness_mm";
 const EPS = 0.005; // Plan coordinates are rounded to 0.001 mm by create_element.
 type Elements = Readonly<Record<string, BimElement>>;
 type Values = Readonly<Record<string, unknown>>;
-interface Field {
+interface Fitted {
   readonly levelId: string;
-  readonly outline: readonly Vec2[];
+  readonly outline: readonly [Vec2, Vec2, Vec2, Vec2];
   readonly baseOffsetMm: number;
   readonly rise: Vec2;
-  readonly values: Values;
+}
+interface Field extends Fitted {
+  readonly values: Readonly<Record<string, ParamValue>>;
+}
+
+declare module "@permitzip/bim-kernel/types" {
+  interface AddOnElementTypes {
+    [RAFTER_INSULATION_KIND]: InModel<Field & { readonly kind: typeof RAFTER_INSULATION_KIND }>;
+  }
 }
 
 function read(el: BimElement): Field | null {
-  const f = el as unknown as Field;
-  return Array.isArray(f.outline) && f.outline.length === 4 && f.rise && f.values && Number.isFinite(f.baseOffsetMm) ? f : null;
+  if (el.kind !== RAFTER_INSULATION_KIND) return null;
+  return Array.isArray(el.outline) && el.outline.length === 4 && el.rise && el.values && Number.isFinite(el.baseOffsetMm) ? el : null;
 }
 
 function rafter(elements: Elements, id: unknown) {
@@ -75,14 +83,14 @@ function covered(outline: readonly Vec2[], face: readonly Vec2[]) {
 
 // The two end cuts are plumb, like the beams. Parallel planes separated by d
 // along their unit normal are d / normal.z apart at a fixed plan point.
-function blockOf(f: Field, floorMm: number, thickness: number) {
-  const tilt = { at: f.outline[0]!, rise: f.rise };
+function blockOf(f: Fitted, floorMm: number, thickness: number) {
+  const tilt = { at: f.outline[0], rise: f.rise };
   const z0 = floorMm + f.baseOffsetMm;
   const z1 = z0 + thickness * Math.hypot(1, f.rise.x, f.rise.y);
   return { outline: f.outline, z0, z1, tilt0: tilt, tilt1: tilt };
 }
 
-function fit(elements: Elements, levelId: string, outline: readonly Vec2[], values: Values): Field | string {
+function fit(elements: Elements, levelId: string, outline: readonly Vec2[], values: Values): Fitted | string {
   const level = elements[levelId], roofId = values["architecture.roof_id"];
   const host = typeof roofId === "string" && elements[roofId];
   const roof = host && asRoof(host);
@@ -129,7 +137,7 @@ function fit(elements: Elements, levelId: string, outline: readonly Vec2[], valu
     return "Keep both edges inside one roof facet without openings.";
 
   const baseOffsetMm = tiltedZ(a.block.z0, a.block.tilt0, p) - level.elevationMm;
-  const field = { levelId, outline, rise: face.rise, baseOffsetMm, values };
+  const field: Fitted = { levelId, outline: [p, q, r, s], rise: face.rise, baseOffsetMm };
   const block = blockOf(field, level.elevationMm, thickness);
   const bottom = outline.map(pt => ({ ...pt, z: tiltedZ(block.z0, block.tilt0, pt) }));
   const top = outline.map(pt => ({ ...pt, z: tiltedZ(block.z1, block.tilt1, pt) }));
@@ -163,11 +171,12 @@ export const RAFTER_INSULATION_ROW: ElementKindItem = {
     placements: ["area"],
     make(input, elements) {
       if (input.placement.kind !== "area" || input.placement.holes.length) return { refused: "Supply two edges without holes." };
-      const field = fit(elements, input.levelId, input.placement.outline, input.values ?? {});
+      const values = input.values ?? {};
+      const field = fit(elements, input.levelId, input.placement.outline, values);
       if (typeof field === "string") return { refused: field };
       const level = elements[input.levelId];
-      return { ...field, id: input.id, kind: RAFTER_INSULATION_KIND, version: 0, authoredRev: {},
-        partition: { level: level?.kind === "level" ? level.name : input.levelId, zone: "*", discipline: "architecture" } } as unknown as BimElement;
+      return { ...field, values, id: asElementId(input.id), kind: RAFTER_INSULATION_KIND, version: 0, authoredRev: {},
+        partition: { level: level?.kind === "level" ? level.name : input.levelId, zone: "*", discipline: "architecture" } };
     },
   },
   validateValues(el, incoming, elements) {

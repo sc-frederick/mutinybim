@@ -553,7 +553,7 @@ export class HostedMerges {
   }
 
   private async pulls(login: MergeLogin | AgentMergeLogin, request: PullRequestAction): Promise<PullRequestResult> {
-    const { person, owner, leads } = await this.access(login);
+    const { person, owner, leads, labelOf } = await this.access(login);
     const viewerId = person.id;
     const by: PullAuthor = {
       author: { id: viewerId, name: person.display_name },
@@ -562,7 +562,7 @@ export class HostedMerges {
     const canConfigure = !by.agent && viewerId === owner;
     const stored = this.read();
     const scopes = await this.models.mergeScopes(this.modelId);
-    const candidates = new Map<string, PullPerson>([[owner, { id: owner, name: leads[0]!.label }]]);
+    const candidates = new Map<string, PullPerson>([[owner, { id: owner, name: labelOf(owner) }]]);
     if (!by.agent) {
       for (const row of await this.db.modelEditors(this.modelId)) {
         candidates.set(row.id, { id: row.id, name: row.display_name });
@@ -721,7 +721,7 @@ export class HostedMerges {
         events: prior?.events ?? [], threads: prior?.threads ?? [],
       }, by, preview, draft ? "draft" : "opened",
       [title, body, reviewerIds.map(id => candidates.get(id)?.name).join(", ")].filter(Boolean).join("\n"));
-      next = { id: randomUUID(), proposedBy: viewerId, created: pull.events[0]!.createdAt, preview, pull, targetId: created.targetId,
+      next = { id: randomUUID(), proposedBy: viewerId, created: pull.events[0].createdAt, preview, pull, targetId: created.targetId,
         decisions: [], receipts: existing?.receipts ?? [] };
     } else {
       const r = stored.reviews.find(row => (row.pull?.id ?? row.id) === request.id);

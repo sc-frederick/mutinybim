@@ -76,14 +76,14 @@ function readReports(value: unknown) {
 }
 
 function compare(sources: AcousticReport[], mountValid: boolean, complete: boolean) {
-  if (!mountValid) return "Not proven / mount";
-  if (!complete) return "Not proven / inputs";
-  if (!sources.length) return "Not proven / no match";
-  const first = sources[0]!;
-  if (sources.some((s) => s.bands.includes(null))) return "Not proven / bands";
-  if (sources.some((s) => s.bands.some((v, i) => v !== first.bands[i]))) return "Not proven / conflict";
-  if (sources.some((s) => s.basis === "assumed")) return "Assumed";
-  return "Source match";
+  const notProven = (why: string) => ({ basis: `Not proven / ${why}`, bands: null });
+  if (!mountValid) return notProven("mount");
+  if (!complete) return notProven("inputs");
+  const [first] = sources;
+  if (!first) return notProven("no match");
+  if (sources.some((s) => s.bands.includes(null))) return notProven("bands");
+  if (sources.some((s) => s.bands.some((v, i) => v !== first.bands[i]))) return notProven("conflict");
+  return { basis: sources.some((s) => s.basis === "assumed") ? "Assumed" : "Source match", bands: first.bands };
 }
 
 const tolerance = 0.001; // mm, the rounding of kernel wall frames
@@ -160,13 +160,12 @@ export function installedTreatment(el: BimElement, elements: Elements) {
     && s.thicknessMm === thicknessMm && s.backing === backing && s.gapMm === gap);
   const valid = typeof widthMm === "number" && widthMm > 0 && typeof lengthMm === "number" && lengthMm > 0
     && typeof thicknessMm === "number" && thicknessMm > 0 && role.safeParse(treatment).success;
-  const basis = compare(matching, !!bounds, valid && !!sources && typeof gap === "number" && typeof backing === "string" && !!backing.trim());
+  const { basis, bands } = compare(matching, !!bounds, valid && !!sources && typeof gap === "number" && typeof backing === "string" && !!backing.trim());
   const row = {
     id: String(el.id), mark: el.mark, typeId: String(el.typeId), product: def.typeName,
     role: String(treatment), mountId: face?.elementId ?? el.planeId ?? null,
     gapMm: typeof gap === "number" ? gap : null, backing: typeof backing === "string" ? backing : null,
-    cut: valid ? { widthMm, lengthMm, thicknessMm } : null, basis,
-    bands: basis === "Source match" || basis === "Assumed" ? matching[0]!.bands : null,
+    cut: valid ? { widthMm, lengthMm, thicknessMm } : null, basis, bands,
     reports: sources ?? [],
   };
   return { row, bounds, wall };

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { InvalidObjectKey, ObjectStoreUnavailable, ObjectTooLarge, type ObjectStoreError } from "./errors";
 import { parseObjectKey, type ObjectKey } from "./object-key";
-import type { ObjectInfo, ObjectRange, ObjectStore, SignReadUrlOptions } from "./object-store";
+import type { DirectUploadStore, ObjectInfo, ObjectRange, ObjectStore, SignReadUrlOptions } from "./object-store";
 import { err, ok, type Result } from "./result";
 import { discard } from "./streams";
 
@@ -29,6 +29,8 @@ function rekeyed(error: ObjectStoreError | ObjectTooLarge, key: string): ObjectS
  * @param folder - The folder the view is rooted at.
  * @returns The view.
  */
+export function scopedObjectStore(store: DirectUploadStore, folder: ObjectKey): DirectUploadStore;
+export function scopedObjectStore(store: ObjectStore, folder: ObjectKey): ObjectStore;
 export function scopedObjectStore(store: ObjectStore, folder: ObjectKey): ObjectStore {
   const prefix = `${folder}/`;
   const outer = <T extends ObjectInfo>(info: T): T => ({ ...info, key: info.key.slice(prefix.length) });

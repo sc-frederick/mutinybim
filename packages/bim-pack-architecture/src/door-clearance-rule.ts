@@ -229,7 +229,7 @@ function doorIndex(ctx: RuleContext): DoorIndex {
 
 function doorsNear(ctx: RuleContext, el: BimElement, index: DoorIndex, min: Vec2, max: Vec2, bottom: number, top: number): DoorZones[] {
   return index.grid.query({ min: { ...min, z: bottom }, max: { ...max, z: top } })
-    .map((slot) => index.doors[slot]!)
+    .flatMap((slot) => index.doors.slice(slot, slot + 1))
     .filter((door) => door.doorId === null || ctx.coexists(el.id, door.doorId));
 }
 
@@ -303,16 +303,16 @@ function outlinesBetween(body: BodyRecord, zLo: number, zHi: number): Vec2[][] {
     const pts = piece.points;
     const kept: Vec2[] = [];
     for (const p of pts) if (p.z >= zLo && p.z <= zHi) kept.push({ x: p.x, y: p.y });
-    for (let i = 0; i < pts.length; i++) {
-      for (let j = i + 1; j < pts.length; j++) {
-        const a = pts[i]!;
-        const b = pts[j]!;
+    const earlier: typeof pts[number][] = [];
+    for (const b of pts) {
+      for (const a of earlier) {
         for (const z of [zLo, zHi]) {
           if ((a.z - z) * (b.z - z) >= 0 || a.z === b.z) continue;
           const t = (z - a.z) / (b.z - a.z);
           kept.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
         }
       }
+      earlier.push(b);
     }
     const hull = convexHull2(kept);
     if (hull.length >= 3) out.push(hull);
@@ -371,13 +371,13 @@ interface DoorHit {
 function doorHits(ctx: RuleContext, el: BimElement): DoorHit[] {
   if (el.kind === "component") {
     if (EXCLUDED_COMPONENTS.has(el.category)) return [];
-    const outlines = [componentPlanOutline(el)];
+    const outline = componentPlanOutline(el);
     const floor = ctx.elevationOfLevel(ctx.levelNameOf(el));
-    const { min, max } = boundsOf(outlines[0]!);
+    const { min, max } = boundsOf(outline);
     const index = doorIndex(ctx);
     const near = doorsNear(ctx, el, index, min, max, floor === null ? -Infinity : floor - LEVEL_MM, floor === null ? Infinity : floor + LEVEL_MM).filter((d) =>
       floor === null ? d.level !== null && d.level === ctx.levelNameOf(el) : Math.abs(floor - d.baseMm) <= LEVEL_MM);
-    return near.length === 0 ? [] : hitsOf(index, near, null, () => outlines);
+    return near.length === 0 ? [] : hitsOf(index, near, null, () => [outline]);
   }
   const body = ctx.body(el.id);
   if (!body) return [];

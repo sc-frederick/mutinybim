@@ -42,18 +42,20 @@ const uploadSchema = z
 
 // The local and hosted endpoints share these definition envelopes. Keep extension
 // fields and have the same kernel checks guard saved replies and later list reads.
+// The hosted store checks its rows with these too, so one bad row can't cost a reader the list.
 const label = z.string().trim().min(1)
-const materialRow: z.ZodType<MaterialDef> = z.looseObject({
+export const materialRow: z.ZodType<MaterialDef> = z.looseObject({
   id: label, name: label, category: z.string().optional(), color: label,
   textures: z.looseObject({}).optional(),
 }).refine((row) => materialRowProblems([row]).length === 0)
-const assetRow: z.ZodType<VisualAssetDef> = z.looseObject({
+export const assetRow: z.ZodType<VisualAssetDef> = z.looseObject({
   id: label, name: label, uri: label, category: z.string().optional(), domain: z.string().optional(),
   tags: z.array(z.string()).optional(), description: z.string().optional(), materialIds: z.array(z.string()).optional(),
   boundsMm: z.looseObject({ widthMm: z.number(), depthMm: z.number(), heightMm: z.number() }).optional(),
 }).refine((row) => visualAssetRowProblems([row]).length === 0)
-const materialsReply = z.looseObject({ materials: z.array(materialRow) })
-const assetsReply = z.looseObject({ assets: z.array(assetRow) })
+// `warning` names the entries the server left out because it could not read them.
+const materialsReply = z.looseObject({ materials: z.array(materialRow), warning: z.string().optional() })
+const assetsReply = z.looseObject({ assets: z.array(assetRow), warning: z.string().optional() })
 
 export function loadLibraryMaterials(base: string, signal: AbortSignal) {
   return readAnswer(fetch(`${base}/materials`, { signal }), materialsReply, "load materials")

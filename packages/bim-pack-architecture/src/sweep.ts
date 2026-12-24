@@ -1,6 +1,8 @@
-import { SWEEP_SECTION_MAX_CORNERS, sectionSweepProblem, sweepOffsetLine, sweepSection, type BimElement, type ElementKindItem, type KindSolidShape, type PlanGraphic, type Vec2 } from "@permitzip/bim-kernel";
+import { asElementId, SWEEP_SECTION_MAX_CORNERS, sectionSweepProblem, sweepOffsetLine, sweepSection, type BimElement, type ElementKindItem, type KindSolidShape, type PlanGraphic, type Vec2 } from "@permitzip/bim-kernel";
+import { consecutivePairs, last } from "@permitzip/bim-kernel/sequences";
 import { creationOnlyValueRefusal } from "./creation-only";
-import { encodeRailingPath, parseRailingPath } from "./railing";
+import type { InModel } from "./kinds";
+import { encodeRailingPath, isPlanPath, mapPath, parseRailingPath, placedPath, railingPlacementEnd, type PlanPath } from "./railing";
 
 /**
  * A profile swept along a path (`architecture.sweep` → `IfcCovering` MOLDING): a cornice or band course run along a
@@ -48,6 +50,12 @@ export interface SweepRecord {
   readonly values?: Readonly<Record<string, unknown>>;
 }
 
+declare module "@permitzip/bim-kernel/types" {
+  interface AddOnElementTypes {
+    [SWEEP_KIND]: InModel<SweepRecord>;
+  }
+}
+
 type Elements = Readonly<Record<string, BimElement>>;
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -58,7 +66,7 @@ const tenth = (v: number): number => Math.round(v * 10) / 10 + 0;
 export const encodeSweepPoints: (points: readonly Vec2[]) => string = encodeRailingPath;
 
 /** Decode `"x,y;x,y;…"` (or a JSON point list) into points, or null. */
-export function parseSweepPoints(raw: unknown): readonly Vec2[] | null {
+export function parseSweepPoints(raw: unknown): PlanPath | null {
   return parseRailingPath(raw);
 }
 
@@ -106,11 +114,10 @@ export function trimProfileSection(shape: TrimProfileShape, projectionMm?: numbe
 
 /** A stored record as a sweep, or null when it isn't one in this shape (kept as stored). */
 export function asSweep(el: BimElement): SweepRecord | null {
-  const r = el as unknown as Record<string, unknown>;
-  if (r.kind !== SWEEP_KIND || typeof r.levelId !== "string" || !isPoint(r.start) || !isPoint(r.end)) return null;
-  if (!Array.isArray(r.sectionOutline) || r.sectionOutline.length < 3 || !r.sectionOutline.every(isPoint)) return null;
-  if (r.points !== undefined && (!Array.isArray(r.points) || !r.points.every(isPoint))) return null;
-  return r as unknown as SweepRecord;
+  if (el.kind !== SWEEP_KIND || typeof el.levelId !== "string" || !isPoint(el.start) || !isPoint(el.end)) return null;
+  if (!Array.isArray(el.sectionOutline) || el.sectionOutline.length < 3 || !el.sectionOutline.every(isPoint)) return null;
+  if (el.points !== undefined && (!Array.isArray(el.points) || !el.points.every(isPoint))) return null;
+  return el;
 }
 
 /** The sweep's plan path: its points, else its two ends. */
@@ -127,9 +134,8 @@ export function sweepClosed(path: readonly Vec2[]): boolean {
 
 /** Plan length of the path, mm (a loop includes its closing side). */
 export function sweepLengthMm(s: SweepRecord): number {
-  const path = sweepPath(s);
   let len = 0;
-  for (let i = 1; i < path.length; i++) len += Math.hypot(path[i]!.x - path[i - 1]!.x, path[i]!.y - path[i - 1]!.y);
+  for (const [a, b] of consecutivePairs(sweepPath(s))) len += Math.hypot(b.x - a.x, b.y - a.y);
   return len;
 }
 
@@ -194,39 +200,33 @@ export const SWEEP_KIND_ROW: ElementKindItem = {
       const section = parseSweepPoints(input.values?.[SWEEP_SECTION_KEY]);
       if (!section || section.length < 3) return { refused: `Give the sweep's section as ${SWEEP_SECTION_KEY}: at least three x,y corners in mm (x to the left of travel, y up)` };
       if (placement.kind === "polyline" && input.values?.[SWEEP_PATH_KEY] !== undefined) return { refused: `Give the sweep's path once: as the polyline's points, without ${SWEEP_PATH_KEY}` };
-      // A polyline carries the path as geometry (a loop repeats its first point last when stored); a line, as text in a value.
-      const rawPath = placement.kind === "polyline"
-        ? (placement.closed ? [...placement.points, placement.points[0]!] : placement.points)
-        : (parseSweepPoints(input.values?.[SWEEP_PATH_KEY]) ?? [placement.start, placement.end]);
-      const path = rawPath.map((p) => ({ x: tenth(p.x), y: tenth(p.y) }));
+      // A polyline carries the path as geometry; a line, as text in a value.
+      const drawn = placement.kind === "polyline" ? placedPath(placement) : parseSweepPoints(input.values?.[SWEEP_PATH_KEY]) ?? [placement.start, placement.end] as const;
+      if (!drawn) return { refused: "A sweep needs at least two points" };
+      const path = mapPath(drawn, (p) => ({ x: tenth(p.x), y: tenth(p.y) }));
       const outline = section.map((p) => ({ x: tenth(p.x), y: tenth(p.y) }));
       const baseOffsetMm = num(input.values?.["architecture.base_offset_mm"]) ?? 0;
       const problem = sectionSweepProblem(outline, path.map((p) => ({ ...p, z: 0 })));
       if (problem) return { refused: problem };
       const lvl = elements[input.levelId];
       const levelName = lvl?.kind === "level" ? lvl.name : input.levelId;
-      const closed = sweepClosed(path);
-      // The line placement runs from the first point to the last different one (a loop's last corner).
-      const end = closed ? path[path.length - 2]! : path[path.length - 1]!;
       const { [SWEEP_PATH_KEY]: _path, [SWEEP_SECTION_KEY]: _section, ...values } = input.values ?? {};
-      const rec: SweepRecord = {
-        id: input.id,
+      return {
+        id: asElementId(input.id),
         kind: SWEEP_KIND,
         levelId: input.levelId,
-        start: path[0]!,
-        end,
+        // The line placement runs from the first point to the last different one (a loop's last corner).
+        start: path[0],
+        end: railingPlacementEnd(path),
         ...(path.length > 2 ? { points: path } : {}),
         sectionOutline: outline,
         ...(baseOffsetMm !== 0 ? { baseOffsetMm } : {}),
         ...(Object.keys(values).length > 0 ? { values } : {}),
-      };
-      return {
-        ...rec,
         ...(input.typeId ? { typeId: input.typeId } : {}),
         partition: { level: levelName, zone: "*", discipline: "architecture" },
         version: 0,
         authoredRev: {},
-      } as unknown as BimElement;
+      };
     },
   },
   planGraphics(el, ctx) {
@@ -235,14 +235,14 @@ export const SWEEP_KIND_ROW: ElementKindItem = {
     const path = sweepPath(s);
     const closed = sweepClosed(path);
     const [inner, outer] = planEdges(path, s.sectionOutline);
-    if (inner.length < 2 || outer.length < 2) return null;
+    if (!isPlanPath(inner) || !isPlanPath(outer)) return null;
     const out: PlanGraphic[] = [
       { form: "polyline", points: inner, closed: false, pen: "thin" },
       { form: "polyline", points: outer, closed: false, pen: "thin" },
     ];
     if (!closed) {
-      out.push({ form: "line", a: inner[0]!, b: outer[0]!, pen: "thin" });
-      out.push({ form: "line", a: inner[inner.length - 1]!, b: outer[outer.length - 1]!, pen: "thin" });
+      out.push({ form: "line", a: inner[0], b: outer[0], pen: "thin" });
+      out.push({ form: "line", a: last(inner), b: last(outer), pen: "thin" });
     }
     return out;
   },

@@ -21,6 +21,23 @@ function uploadTarget(model: string) {
     }
   }));
 }
+const filePage = z.looseObject({
+  more: z.boolean(),
+  files: z.array(z.looseObject({ id: z.string(), name: z.string(), category: z.string(), sizeBytes: z.number() })),
+});
+
+/** The model's drawings a sheet can use. An older upload is still a valid source after the first 100 files. */
+export async function listDrawings(model: string, signal?: AbortSignal): Promise<{ id: string; name: string }[]> {
+  const drawings = new Map<string, { id: string; name: string }>();
+  for (let page = 0; ; page++) {
+    const reply = await fetch("/api/models/" + encodeURIComponent(model) + "/uploads?page=" + page, { signal });
+    if (!reply.ok) throw new Error("Unable to list model drawings.");
+    const { files, more } = await readAnswer(reply, filePage, "list the model's drawings");
+    for (const file of files) if (file.category === "drawing" && file.sizeBytes <= 150 * 1024 ** 2) drawings.set(file.id, file);
+    if (!more) return [...drawings.values()];
+  }
+}
+
 const cancelled = z.looseObject({ cancelled: z.literal(true) });
 
 /** Shared by the Files page, sheet pictures and render exports. Never pass the
