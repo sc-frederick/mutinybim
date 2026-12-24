@@ -66,6 +66,9 @@ describe("Showcase system schematics on M-202", () => {
     expect(lines.some((l) => l.includes('6" Sch 40'))).toBe(true);
     expect(lines[lines.length - 1]).toBe("600 GPM");
     for (const l of lines) expect(l.length * 2.0).toBeLessThanOrEqual(28);
+    // A size at the end of a label, or with one word after it, stays whole too.
+    expect(fitEdgeLabel('Primary Return 6"', 24)).toEqual(["Primary", 'Return 6"']);
+    expect(fitEdgeLabel('Condenser 10" Steel', 24)).toEqual(["Condenser", '10" Steel']);
 
     const clearX = findClearVerticalX(
       50,

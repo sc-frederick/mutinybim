@@ -15,7 +15,7 @@ import { hunterStyleGpm, interpolateTable } from "../routing/pipe/hydraulics";
 
 export const WATER_PRESSURE_LOSS_TEMPLATE_ID = "water_pressure_loss";
 
-export const WATER_HUNTER_CURVE_LABELS: Readonly<Record<string, string>> = {
+export const WATER_HUNTER_CURVE_LABELS: Readonly<Record<string, string> & Record<"ipc_e_valve" | "ipc_e_tank", string>> = {
   model: "Model default (IPC E103.3 / Hunter)",
   ipc_e_valve: "IPC Table E103.3 (Flushometer valve)",
   ipc_e_tank: "IPC Table E103.3 (Flush tank)",
@@ -49,12 +49,12 @@ function curveGpm(curveId: string, wsfu: number): { readonly gpm: number; readon
   if (curveId === "ipc_e_valve") {
     const val = interpolateTable(IPC_E103_VALVE.map(([x, y]) => ({ x, y })), wsfu);
     if (val === null || !Number.isFinite(val)) return null;
-    return { gpm: Math.round(val * 10) / 10, label: WATER_HUNTER_CURVE_LABELS.ipc_e_valve! };
+    return { gpm: Math.round(val * 10) / 10, label: WATER_HUNTER_CURVE_LABELS.ipc_e_valve };
   }
   if (curveId === "ipc_e_tank") {
     const val = interpolateTable(IPC_E103_TANK.map(([x, y]) => ({ x, y })), wsfu);
     if (val === null || !Number.isFinite(val)) return null;
-    return { gpm: Math.round(val * 10) / 10, label: WATER_HUNTER_CURVE_LABELS.ipc_e_tank! };
+    return { gpm: Math.round(val * 10) / 10, label: WATER_HUNTER_CURVE_LABELS.ipc_e_tank };
   }
   if (curveId === "legacy_fit") {
     return { gpm: Math.round(hunterStyleGpm(wsfu) * 10) / 10, label: "Hunter power fit" };
@@ -159,7 +159,7 @@ export function waterPressureLossSpec(model: Pick<ModelState, "elements">, reque
     : "IPC Table 604.3 min operating pressure";
 
   const maxVelSeg = report && report.segments.length > 0
-    ? report.segments.reduce((best, cur) => (cur.velocityFps > best.velocityFps ? cur : best), report.segments[0]!)
+    ? report.segments.reduce((best, cur) => (cur.velocityFps > best.velocityFps ? cur : best))
     : null;
   const velBasis = maxVelSeg
     ? `Peak in ${maxVelSeg.label} (${Math.round(maxVelSeg.gpm * flowRatio * 10) / 10} gpm)`

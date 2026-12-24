@@ -17,11 +17,12 @@ export const tapRimRule: RuleDef = {
   },
   run(ctx, el) {
     if (el.kind !== "run_fitting" || el.domain !== "duct" || !el.host) return;
+    const rim = el.ports[0];
     const fit = takeoffRimFit(ctx.model.elements, el);
     // Match the half-millimetre contact tolerance used for adjacent takeoffs.
-    if (!fit || fit.marginMm >= -0.5) return;
+    if (!rim || !fit || fit.marginMm >= -0.5) return;
     const units = unitSystemOf(ctx.model.settings);
-    const { x, y, z } = el.ports[0]!.position;
+    const { x, y, z } = rim.position;
     ctx.emit({
       rule: "duct-tap-overhang",
       severity: "error",

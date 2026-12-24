@@ -238,8 +238,9 @@ function terminalAtLink(
     if (currEl.kind === "run_fitting") {
       // Pure 2-port inline transition (reducer / adapter / coupling): step through to check the far side.
       const neighbours = graph ? graph.get(currKey)?.neighbours : runNeighbours(elements, currKey);
-      if (!neighbours || neighbours.length !== 2) return { kind: "interior" };
-      const nextKey = neighbours[0] === prevKey ? neighbours[1]! : neighbours[0]!;
+      const [one, other, third] = neighbours ?? [];
+      if (one === undefined || other === undefined || third !== undefined) return { kind: "interior" };
+      const nextKey = one === prevKey ? other : one;
       prevKey = currKey;
       currKey = nextKey;
       continue;

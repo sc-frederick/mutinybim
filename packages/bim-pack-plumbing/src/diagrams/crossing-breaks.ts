@@ -1,4 +1,5 @@
 import type { DiagramNode, OneLineItem, Pen, RiserLevel, Vec2 } from "@permitzip/bim-kernel";
+import { consecutivePairs } from "@permitzip/bim-kernel/sequences";
 
 const round = (p: Vec2): Vec2 => ({ x: Math.round(p.x * 100) / 100, y: Math.round(p.y * 100) / 100 });
 
@@ -76,9 +77,7 @@ function segmentHitsRect(a: Vec2, b: Vec2, r: RectBox, pad = 0.5): boolean {
 
 function polylineHitsObstacles(pts: readonly Vec2[], obstacles: readonly RectBox[]): number {
   let hits = 0;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const a = pts[i]!;
-    const b = pts[i + 1]!;
+  for (const [a, b] of consecutivePairs(pts)) {
     if (Math.hypot(b.x - a.x, b.y - a.y) < 0.05) continue;
     for (const obs of obstacles) {
       if (segmentHitsRect(a, b, obs, 0.4)) hits++;
@@ -91,13 +90,11 @@ function dedupeCollinear(pts: readonly Vec2[]): Vec2[] {
   const out: Vec2[] = [];
   for (const p of pts) {
     const rp = round(p);
-    const prev = out[out.length - 1];
+    const [beforePrev, prev] = [out.at(-2), out.at(-1)];
     if (prev && Math.abs(prev.x - rp.x) < 0.05 && Math.abs(prev.y - rp.y) < 0.05) continue;
-    if (out.length >= 2) {
-      const a = out[out.length - 2]!;
-      const b = out[out.length - 1]!;
-      const sameX = Math.abs(a.x - b.x) < 0.05 && Math.abs(b.x - rp.x) < 0.05;
-      const sameY = Math.abs(a.y - b.y) < 0.05 && Math.abs(b.y - rp.y) < 0.05;
+    if (beforePrev && prev) {
+      const sameX = Math.abs(beforePrev.x - prev.x) < 0.05 && Math.abs(prev.x - rp.x) < 0.05;
+      const sameY = Math.abs(beforePrev.y - prev.y) < 0.05 && Math.abs(prev.y - rp.y) < 0.05;
       if (sameX || sameY) {
         out[out.length - 1] = rp;
         continue;
@@ -141,28 +138,27 @@ export function orthogonalLeaderPoints(
   const p0 = round({ x: exitX, y: y0 });
   const p1 = round({ x: shoulderX, y: y0 });
 
-  const candidates: Vec2[][] = [];
   // Candidate 1: outward shoulder to max(shoulderX, target.x) when target is ahead in `dir`, then vertical to target
-  if ((goRight && pt.x >= shoulderX - 0.1) || (!goRight && pt.x <= shoulderX + 0.1)) {
-    candidates.push(dedupeCollinear([p0, { x: pt.x, y: y0 }, pt]));
-  }
+  const targetAhead = (goRight && pt.x >= shoulderX - 0.1) || (!goRight && pt.x <= shoulderX + 0.1);
+  const straightOut = targetAhead ? [dedupeCollinear([p0, { x: pt.x, y: y0 }, pt])] : [];
   // Candidate 2: outward shoulder -> vertical to target.y -> horizontal to target
-  candidates.push(dedupeCollinear([p0, p1, { x: p1.x, y: pt.y }, pt]));
+  const downThenAcross = dedupeCollinear([p0, p1, { x: p1.x, y: pt.y }, pt]);
   // Candidate 3: outward shoulder -> vertical mid-step -> horizontal to target.x -> vertical to target
   const midY = (y0 + pt.y) / 2;
-  candidates.push(dedupeCollinear([p0, p1, { x: p1.x, y: midY }, { x: pt.x, y: midY }, pt]));
+  const midStep = dedupeCollinear([p0, p1, { x: p1.x, y: midY }, { x: pt.x, y: midY }, pt]);
   // Candidate 4: opposite edge exit if the near side is blocked by an obstacle
   const altExitX = goRight ? textBox.minX - 0.3 : textBox.maxX + 0.3;
   const altShoulderX = altExitX - dir * shoulderMm;
-  candidates.push(dedupeCollinear([round({ x: altExitX, y: y0 }), round({ x: altShoulderX, y: y0 }), { x: altShoulderX, y: pt.y }, pt]));
+  const otherEdge = dedupeCollinear([round({ x: altExitX, y: y0 }), round({ x: altShoulderX, y: y0 }), { x: altShoulderX, y: pt.y }, pt]);
+  const candidates = [...straightOut, downThenAcross, midStep, otherEdge];
 
-  let best = candidates[0]!;
+  let best = straightOut[0] ?? downThenAcross;
   let bestScore = Infinity;
   for (const c of candidates) {
     if (c.length < 2) continue;
     const hits = polylineHitsObstacles(c, allObstacles);
     let len = 0;
-    for (let i = 0; i < c.length - 1; i++) len += Math.hypot(c[i + 1]!.x - c[i]!.x, c[i + 1]!.y - c[i]!.y);
+    for (const [a, b] of consecutivePairs(c)) len += Math.hypot(b.x - a.x, b.y - a.y);
     const score = hits * 1000 + len;
     if (score < bestScore) {
       bestScore = score;
@@ -282,6 +278,8 @@ export function applyRiserCrossingBreaks(
     readonly len: number;
     readonly priority: number;
     readonly halfGap: number;
+    /** Stretches cut out where another pipe crosses over, mm from `a`. */
+    readonly cuts: Array<readonly [number, number]>;
   }
 
   const pipeLines: PipeLineEntry[] = [];
@@ -300,18 +298,17 @@ export function applyRiserCrossingBreaks(
       len,
       priority: segmentPriority(a, b, it.weight, it.dashed === true),
       halfGap: segGap / 2,
+      cuts: [],
     });
   }
 
   if (pipeLines.length < 2) return [...items];
 
-  const cutsByEntry: Array<Array<readonly [number, number]>> = pipeLines.map(() => []);
   const nearTee = (pt: Vec2): boolean => teeDots.some((t) => Math.abs(t.x - pt.x) <= 1.2 && Math.abs(t.y - pt.y) <= 1.2);
 
-  for (let i = 0; i < pipeLines.length; i++) {
-    const si = pipeLines[i]!;
-    for (let j = i + 1; j < pipeLines.length; j++) {
-      const sj = pipeLines[j]!;
+  const earlier: PipeLineEntry[] = [];
+  for (const sj of pipeLines) {
+    for (const si of earlier) {
       if (si.item.nodeId === sj.item.nodeId) continue;
       if (samePt(si.a, sj.a) || samePt(si.a, sj.b) || samePt(si.b, sj.a) || samePt(si.b, sj.b)) continue;
       const hit = interiorCross(si.a, si.b, si.len, sj.a, sj.b, sj.len);
@@ -320,21 +317,21 @@ export function applyRiserCrossingBreaks(
       // Lower-priority segment breaks cleanly; higher-priority stays continuous.
       if (si.priority < sj.priority) {
         const s = hit.t * si.len;
-        cutsByEntry[i]!.push([s - si.halfGap, s + si.halfGap]);
+        si.cuts.push([s - si.halfGap, s + si.halfGap]);
       } else {
         const s = hit.u * sj.len;
-        cutsByEntry[j]!.push([s - sj.halfGap, s + sj.halfGap]);
+        sj.cuts.push([s - sj.halfGap, s + sj.halfGap]);
       }
     }
+    earlier.push(sj);
   }
 
   const replacementByIndex = new Map<number, OneLineItem[]>();
-  for (let i = 0; i < pipeLines.length; i++) {
-    const cuts = cutsByEntry[i]!;
-    if (cuts.length === 0) continue;
-    const entry = pipeLines[i]!;
-    const pieces = splitByGaps(entry.a, entry.b, entry.len, cuts);
-    if (pieces.length <= 1 && pieces.length > 0 && samePt(pieces[0]![0], entry.a, 0.01) && samePt(pieces[0]![1], entry.b, 0.01)) {
+  for (const entry of pipeLines) {
+    if (entry.cuts.length === 0) continue;
+    const pieces = splitByGaps(entry.a, entry.b, entry.len, entry.cuts);
+    const [piece, another] = pieces;
+    if (piece && !another && samePt(piece[0], entry.a, 0.01) && samePt(piece[1], entry.b, 0.01)) {
       continue;
     }
     replacementByIndex.set(
@@ -348,11 +345,11 @@ export function applyRiserCrossingBreaks(
   const out: OneLineItem[] = [];
   const startOf = new Array<number>(items.length);
   const endOf = new Array<number>(items.length);
-  for (let i = 0; i < items.length; i++) {
+  for (const [i, item] of items.entries()) {
     startOf[i] = out.length;
     const rep = replacementByIndex.get(i);
     if (rep) out.push(...rep);
-    else out.push(items[i]!);
+    else out.push(item);
     endOf[i] = out.length;
   }
   if (ranges) {

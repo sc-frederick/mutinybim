@@ -25,7 +25,8 @@ interface CachedSystem {
   readonly system: MepSystem;
   /** Disconnected runs can share a system id. Each node belongs to one walk. */
   readonly totals: Map<string, IncrementalTotals<string>>;
-  readonly roots: Set<string>;
+  /** Each component's root and the totals that hold it. */
+  readonly roots: Map<string, IncrementalTotals<string>>;
   complete: boolean;
   /** Elements the walk read, as read: a different object means the system changed. */
   readonly members: Map<string, BimElement | undefined>;
@@ -87,7 +88,7 @@ export class PlumbingNetworkEngine {
     const quantity = primaryQuantity(cached.system.systemKind);
     if (!quantity || !cached.roots.size) return null;
     let total = 0;
-    for (const root of cached.roots) total += cached.totals.get(root)!.totalOf(root);
+    for (const [root, totals] of cached.roots) total += totals.totalOf(root);
     return { systemId: cached.system.id, quantity, value: total };
   }
 
@@ -179,7 +180,7 @@ export class PlumbingNetworkEngine {
     if (system?.kind !== "mep_system" || system.domain !== "pipe") return null;
     const service = serviceOf(system.systemKind);
     if (service === null || service === "vent") return null;
-    const cached: CachedSystem = { system, totals: new Map(), roots: new Set(), complete: false, members: new Map(), coupled: false, groupIds: new Set() };
+    const cached: CachedSystem = { system, totals: new Map(), roots: new Map(), complete: false, members: new Map(), coupled: false, groupIds: new Set() };
     this.systems.set(systemId, cached);
     return cached;
   }
@@ -197,8 +198,12 @@ export class PlumbingNetworkEngine {
       edgeFactor: (c, p) => typicalEdgeFactor(elements, c, p),
     };
     const totals = IncrementalTotals.build(adapter, lw.walk.parent);
-    cached.roots.add(lw.root);
-    for (const id of totals.parents().keys()) cached.totals.set(id, totals);
+    cached.roots.set(lw.root, totals);
+    for (const id of totals.parents().keys()) {
+      cached.totals.set(id, totals);
+      // A one-way link can lead this walk into a component walked before.
+      if (cached.roots.has(id)) cached.roots.set(id, totals);
+    }
     for (const n of lw.nodes) {
       const id = n.includes("#") ? n.slice(0, n.indexOf("#")) : n;
       const el = elements[id];

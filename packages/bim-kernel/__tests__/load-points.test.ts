@@ -574,3 +574,18 @@ describe("quantities written with a unit", () => {
     expect(connectionTypeQuantityWarnings({ trade: "plumbing", designator: "WC-FV", quantities: { min_inlet_pressure: 25 } })).toEqual([]);
   });
 });
+
+describe("a pipe that links one way", () => {
+  it("counts a system the same as before when a later walk reaches a riser already walked", () => {
+    const m = new Model();
+    const b = threeStoreyStack();
+    for (const c of b.setup) m.ok(c);
+    m.ok(stackLoadPointCommand(b.points));
+    // The riser's base still links up to cw-s2, but cw-s2 no longer links back down.
+    const upper = m.seg("cw-s2");
+    const model: ModelState = { ...m.head, elements: { ...m.head.elements, [upper.id]: { ...upper, links: { end: upper.links.end } } } };
+    const net = new PlumbingNetworkEngine();
+    net.carries(model, "cw-s2");
+    expect(net.systemTotal(model, "sys-cw")?.value).toBe(44);
+  });
+});

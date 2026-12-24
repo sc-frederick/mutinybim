@@ -1,6 +1,7 @@
 import { highPressureCfh, lowPressureCfh, usesHighPressure } from "@permitzip/bim-calc";
 import { nominalInOf, oneLineItemsExtent, oneLineTextHeight, pipeSegmentOf, pipeSpec, specOfSize } from "@permitzip/bim-kernel";
 import type { DiagramEdge, DiagramNode, OneLineItem, OneLineTextLine, RiserLevel, Vec2 } from "@permitzip/bim-kernel";
+import type { NonEmpty } from "@permitzip/bim-kernel/sequences";
 import { edgeLengthText } from "./edge-text";
 import { gasNetwork, IN_WC_PER_PSI } from "../routing/pipe/gas-zones";
 import {
@@ -156,12 +157,11 @@ function regulatorDetails(n: DiagramNode, currentZonePressure: string): {
   }
   const line1 = (n.lines[0]?.text ?? n.name).toUpperCase();
   const line2 = (n.lines[1]?.text ?? "").toUpperCase();
-  const outletMatch = line2.match(/([\d.]+\s*(?:PSI|IN\.\s*W\.C\.))/i);
-  const outlet = outletMatch ? outletMatch[1]!.toUpperCase() : "";
+  const outlet = line2.match(/[\d.]+\s*(?:PSI|IN\.\s*W\.C\.)/i)?.[0].toUpperCase() ?? "";
   const ventCode = /\bVTO\b/i.test(line2) ? "VTO" : /\b(VL|VENT)\b/i.test(line2) ? "VENT" : "";
   const pressureLine = outlet && currentZonePressure && currentZonePressure !== outlet ? `${currentZonePressure} → ${outlet}` : (outlet || line2);
-  const mbhMatch = line2.match(/([\d,.]+\s*MBH)/i);
-  const loadLine = [mbhMatch ? mbhMatch[1]!.toUpperCase() : "", ventCode].filter(Boolean).join(" · ");
+  const mbh = line2.match(/[\d,.]+\s*MBH/i)?.[0].toUpperCase();
+  const loadLine = [mbh, ventCode].filter(Boolean).join(" · ");
   return {
     mark: line1,
     pressureLine,
@@ -664,12 +664,12 @@ export function layoutGasRiser(roots: readonly DiagramNode[], levels: readonly R
       const baseId = seg.nodeId ?? `pipe:${ownerId}`;
       const id = `${baseId}:lbl:${pieceNo++}`;
 
-      const candidates: Array<{ readonly at: Vec2; readonly needsLeader: boolean }> = [];
+      let candidates: NonEmpty<{ readonly at: Vec2; readonly needsLeader: boolean }>;
       if (vertical) {
         const yMid = mid.y + h / 2;
         const yHi = Math.max(seg.pa.y, seg.pb.y) - 3;
         const yLo = Math.min(seg.pa.y, seg.pb.y) + h + 3;
-        candidates.push(
+        candidates = [
           { at: { x: seg.pa.x + 1.8, y: yMid }, needsLeader: false },
           { at: { x: seg.pa.x - w - 1.8, y: yMid }, needsLeader: false },
           { at: { x: seg.pa.x - w - 2.2, y: yLo }, needsLeader: false },
@@ -679,12 +679,12 @@ export function layoutGasRiser(roots: readonly DiagramNode[], levels: readonly R
           { at: { x: seg.pa.x - w - 2.2, y: yHi }, needsLeader: false },
           { at: { x: seg.pa.x + 6.0, y: yMid + 5 }, needsLeader: true },
           { at: { x: seg.pa.x - w - 6.0, y: yMid + 5 }, needsLeader: true },
-        );
+        ];
       } else {
         const xCentered = mid.x - w / 2;
         const xLeft = Math.min(seg.pa.x, seg.pb.x) + 1.0;
         const xRight = Math.max(seg.pa.x, seg.pb.x) - w - 1.0;
-        candidates.push(
+        candidates = [
           { at: { x: xCentered, y: seg.pa.y + h + 1.4 }, needsLeader: false },
           { at: { x: xLeft, y: seg.pa.y + h + 1.4 }, needsLeader: false },
           { at: { x: xRight, y: seg.pa.y + h + 1.4 }, needsLeader: false },
@@ -693,10 +693,10 @@ export function layoutGasRiser(roots: readonly DiagramNode[], levels: readonly R
           { at: { x: xCentered, y: seg.pa.y - 2.0 }, needsLeader: false },
           { at: { x: xLeft, y: seg.pa.y - 2.0 }, needsLeader: false },
           { at: { x: xCentered, y: seg.pa.y + h + 6.0 }, needsLeader: true },
-        );
+        ];
       }
 
-      let chosen = candidates[0]!;
+      let chosen = candidates[0];
       let chosenBox: RectBox = {
         minX: chosen.at.x,
         maxX: chosen.at.x + w,
@@ -868,19 +868,14 @@ export function layoutGasRiser(roots: readonly DiagramNode[], levels: readonly R
       const appMbh = parseNumber(end.lines[1]?.text);
 
       // Position devices neatly down the drop (single DRIP sits compactly near bottom right above appliance!)
-      const deviceYs: number[] = [];
-      if (devices.length === 1 && classifyPlumbingDevice(devices[0]!) === "drip_leg") {
-        deviceYs.push(Math.min(from.y - 10, bottom + 7.5));
-      } else {
-        const step = (bottom - from.y) / (devices.length + 1);
-        for (let i = 0; i < devices.length; i++) deviceYs.push(from.y + step * (i + 1));
-      }
+      const singleDrip = devices.length === 1 && devices.some((d) => classifyPlumbingDevice(d) === "drip_leg");
+      const step = (bottom - from.y) / (devices.length + 1);
 
       let curPt: Vec2 = { x: from.x, y: from.y };
       let curZone = zonePressure;
       let labelledDrop = false;
       devices.forEach((d, i) => {
-        const dy0 = deviceYs[i]!;
+        const dy0 = singleDrip ? Math.min(from.y - 10, bottom + 7.5) : from.y + step * (i + 1);
         const dPin = pinOf(d);
         const dx = from.x + dPin.x;
         const dy = dy0 + dPin.y;
@@ -921,9 +916,9 @@ export function layoutGasRiser(roots: readonly DiagramNode[], levels: readonly R
 
       const nextVisibleAfter = (idx: number): DiagramNode | undefined => {
         for (let j = idx + 1; j < stations.length; j++) {
-          const cand = stations[j]!;
-          if (cand.role === "terminal" && isOpenEnd(cand)) continue;
-          if (cand.role === "device" && cand.lines.length === 0) continue;
+          const cand = stations[j];
+          if (cand?.role === "terminal" && isOpenEnd(cand)) continue;
+          if (cand?.role === "device" && cand.lines.length === 0) continue;
           return cand;
         }
         return undefined;
@@ -936,8 +931,7 @@ export function layoutGasRiser(roots: readonly DiagramNode[], levels: readonly R
         return node.children.reduce((sum, c) => sum + subtreeMbh(c), 0);
       };
 
-      for (let si = 0; si < stations.length; si++) {
-        const s = stations[si]!;
+      for (const [si, s] of stations.entries()) {
         // Skip upstream street OPEN END stubs under a meter root (never draw phantom forward dead-end pipes!)
         if (s.role === "terminal" && isOpenEnd(s)) {
           continue;

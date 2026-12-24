@@ -21,6 +21,7 @@ import {
   type ViewGraphicsContext,
   type ViewGraphicsRow,
 } from "@permitzip/bim-kernel";
+import { closedEdges, consecutivePairs, last, type NonEmpty } from "@permitzip/bim-kernel/sequences";
 import { loadDensityBasisNote, spaceDensityLoads } from "../blocks/thermal-loads-table";
 import { netCfm, pressurizationOf } from "../balance/pressurization";
 import { ductPerformance, systemPressure, type SystemPressureReport } from "../routing/pressure";
@@ -81,7 +82,7 @@ const DUCT_HIGH_VELOCITY_FPM = 1200;
 
 type Rgb = readonly [number, number, number];
 
-const THERMAL_STOPS: readonly Rgb[] = [
+const THERMAL_STOPS: NonEmpty<Rgb> = [
   [31, 64, 173],  // cool blue (low)
   [38, 166, 199], // cyan-teal
   [242, 209, 56], // amber-yellow
@@ -89,18 +90,19 @@ const THERMAL_STOPS: readonly Rgb[] = [
   [199, 20, 36],  // deep crimson (peak)
 ];
 
-function lerpRgb(stops: readonly Rgb[], tRaw: number): Rgb {
+function lerpRgb(stops: NonEmpty<Rgb>, tRaw: number): Rgb {
   const t = Math.max(0, Math.min(1, Number.isFinite(tRaw) ? tRaw : 0));
   const scaled = t * (stops.length - 1);
-  const idx = Math.min(stops.length - 2, Math.floor(scaled));
-  const f = scaled - idx;
-  const a = stops[idx]!;
-  const b = stops[idx + 1]!;
-  return [
-    Math.round(a[0] + (b[0] - a[0]) * f),
-    Math.round(a[1] + (b[1] - a[1]) * f),
-    Math.round(a[2] + (b[2] - a[2]) * f),
-  ];
+  for (const [i, [a, b]] of consecutivePairs(stops).entries()) {
+    const f = scaled - i;
+    if (f >= 1) continue;
+    return [
+      Math.round(a[0] + (b[0] - a[0]) * f),
+      Math.round(a[1] + (b[1] - a[1]) * f),
+      Math.round(a[2] + (b[2] - a[2]) * f),
+    ];
+  }
+  return last(stops);
 }
 
 function rgbToHex(rgb: Rgb, lightenTowardsWhite = 0): string {
@@ -131,9 +133,7 @@ function resolveViewLevelId(model: ModelState, view: ViewElement): ElementId | n
 
 function polygonAreaMm2(pts: readonly Vec2[]): number {
   let sum = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i]!;
-    const b = pts[(i + 1) % pts.length]!;
+  for (const [a, b] of closedEdges(pts)) {
     sum += a.x * b.y - b.x * a.y;
   }
   return Math.abs(sum) * 0.5;
@@ -143,9 +143,7 @@ function polygonCentroid(pts: readonly Vec2[]): Vec2 {
   let area = 0;
   let cx = 0;
   let cy = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i]!;
-    const b = pts[(i + 1) % pts.length]!;
+  for (const [a, b] of closedEdges(pts)) {
     const cross = a.x * b.y - b.x * a.y;
     area += cross;
     cx += (a.x + b.x) * cross;
@@ -427,9 +425,9 @@ function collectCriticalPathSplits(
   for (const [sysId, report] of reportBySystemId) {
     if (!report.calculable || report.criticalPath.length === 0) continue;
     criticalIdsBySystem.set(sysId, new Set(report.criticalPath.map((s) => s.elementId)));
-    for (let i = 0; i < report.criticalPath.length - 1; i++) {
-      const curr = model.elements[report.criticalPath[i]!.elementId];
-      const next = model.elements[report.criticalPath[i + 1]!.elementId];
+    for (const [i, [step, nextStep]] of consecutivePairs(report.criticalPath).entries()) {
+      const curr = model.elements[step.elementId];
+      const next = model.elements[nextStep.elementId];
       if (curr?.kind !== "run_segment" || next?.kind !== "run_fitting") continue;
       const dx = curr.end.x - curr.start.x;
       const dy = curr.end.y - curr.start.y;
@@ -438,8 +436,9 @@ function collectCriticalPathSplits(
       const tapT = ((next.position.x - curr.start.x) * dx + (next.position.y - curr.start.y) * dy) / lenSq;
       if (tapT <= 0.03 || tapT >= 0.97) continue;
       let upstreamAtStart = true;
-      if (i > 0) {
-        const prev = model.elements[report.criticalPath[i - 1]!.elementId];
+      const prevStep = report.criticalPath[i - 1];
+      if (prevStep) {
+        const prev = model.elements[prevStep.elementId];
         const prevPt =
           prev?.kind === "run_fitting"
             ? prev.position
@@ -565,7 +564,8 @@ function drawHvacPlanOver(ctx: ViewGraphicsContext, rawHints: unknown): void {
     const labels: { pt: Vec2; text: string; outline: readonly Vec2[] }[] = [];
     for (const sp of spaces) {
       const outlines = spaceOutlines(ctx.model.elements, sp).filter((o) => o.length >= 3);
-      if (outlines.length === 0) continue;
+      const [mainOutline] = outlines;
+      if (!mainOutline) continue;
       const areaFt2 = outlines.reduce((acc, o) => acc + polygonAreaMm2(o), 0) / (304.8 * 304.8);
       const load = loads.get(sp.id);
       if (!load || areaFt2 <= 0.1) continue;
@@ -573,8 +573,8 @@ function drawHvacPlanOver(ctx: ViewGraphicsContext, rawHints: unknown): void {
       if (!load.calculatedPeak) calculatedPeaks = false;
       if (density < minVal) minVal = density;
       if (density > maxVal) maxVal = density;
-      const c = polygonCentroid(outlines[0]!);
-      labels.push({ pt: ctx.toPaper(c), outline: outlines[0]!, text: `${density.toFixed(1)} Btu/h·ft²` });
+      const c = polygonCentroid(mainOutline);
+      labels.push({ pt: ctx.toPaper(c), outline: mainOutline, text: `${density.toFixed(1)} Btu/h·ft²` });
     }
     if (labels.length === 0) return;
     if (showLabels) {
@@ -632,11 +632,11 @@ function drawHvacPlanOver(ctx: ViewGraphicsContext, rawHints: unknown): void {
     for (const [spId, val] of bySpaceId) {
       const sp = ctx.model.elements[spId];
       if (sp?.kind !== "space") continue;
-      const outlines = spaceOutlines(ctx.model.elements, sp).filter((o) => o.length >= 3);
-      if (outlines.length === 0) continue;
+      const mainOutline = spaceOutlines(ctx.model.elements, sp).find((o) => o.length >= 3);
+      if (!mainOutline) continue;
       count += 1;
       if (writeLabel) {
-        const c = ctx.toPaper(polygonCentroid(outlines[0]!));
+        const c = ctx.toPaper(polygonCentroid(mainOutline));
         writeLabel({
           kind: "text",
           at: { x: c.x, y: c.y + 3.4 },
@@ -646,7 +646,7 @@ function drawHvacPlanOver(ctx: ViewGraphicsContext, rawHints: unknown): void {
           bold: true,
           color: val >= 0 ? "#9a3412" : "#1e3a8a",
           mask: true,
-        }, outlines[0]!.map(ctx.toPaper));
+        }, mainOutline.map(ctx.toPaper));
       }
     }
     if (count > 0 && showLegend) {

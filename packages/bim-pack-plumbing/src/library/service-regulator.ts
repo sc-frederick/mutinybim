@@ -1,4 +1,5 @@
 import { productBody, productOption, type LibraryEntry } from "@permitzip/bim-kernel";
+import { last } from "@permitzip/bim-kernel/sequences";
 
 const inch = 25.4;
 const iron = "plumbing_gas.black_steel";
@@ -14,7 +15,7 @@ export function gasServiceRegulators(version: string): LibraryEntry[] {
     const radius = (large ? 2.15 : 1.51) * inch;
     const head = (large ? 6.66 : 6.07) * inch - radius;
     const vent = (large ? 10.05 : 9.92) * inch - radius;
-    const gasSizes = large ? [50.8] : [31.75, 38.1];
+    const gasSizes: [number, ...number[]] = large ? [50.8] : [31.75, 38.1];
 
     cylinder(iron, 0, 0, h / 2, radius * 0.74, h);
     for (const end of [10, h - 10]) cylinder(iron, 0, 0, end, radius * 0.86, 20);
@@ -40,11 +41,11 @@ export function gasServiceRegulators(version: string): LibraryEntry[] {
       definition: {
         familyName: "Utility gas service pressure reducer", typeName: body, category: "pipe_accessory",
         geometry, typeParams: [
-          { name: "connection_size", label: "Nominal gas connection", kind: "length", unit: "mm", min: gasSizes[0]!, max: gasSizes[gasSizes.length - 1]! },
+          { name: "connection_size", label: "Nominal gas connection", kind: "length", unit: "mm", min: gasSizes[0], max: last(gasSizes) },
           { name: "inlet_pressure_psi", label: "Project inlet pressure", kind: "number", unit: "psi", min: 0, max: 80 },
           { name: "outlet_pressure_psi", label: "Delivery setpoint", kind: "number", unit: "psi", min: 1.5, max: 3 },
           { name: "service_stage", label: "Regulation stage", kind: "text" },
-        ], typeValues: { connection_size: gasSizes[0]!, inlet_pressure_psi: 25, outlet_pressure_psi: 2, service_stage: "Utility service" },
+        ], typeValues: { connection_size: gasSizes[0], inlet_pressure_psi: 25, outlet_pressure_psi: 2, service_stage: "Utility service" },
         instanceParams: [{ name: "room", label: "Location", kind: "text" }],
         connectors: [
           { id: "in", label: "Utility inlet", domain: "pipe", systemKind: "natural_gas", flowDirection: "in",
