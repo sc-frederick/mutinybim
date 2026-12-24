@@ -1,5 +1,5 @@
 import type { MeshFileRecord } from "../part-model/mesh-file";
-import type { ElementKind } from "../types";
+import type { AddOnElementTypes, ElementKind } from "../types";
 import type { PackSet } from "../packs/set";
 import { activePackSet } from "../packs/scope";
 import { elementKindTable } from "./element-kind-point";
@@ -60,13 +60,13 @@ export const KERNEL_ELEMENT_KINDS = [
  */
 export const ADDON_HOSTED_ELEMENT_KINDS = ["equipment", "duct_segment", "tap", "elbow", "terminal"] as const;
 
-/** Every element kind a stored record of this release may have, at runtime, so a library file's recognition rule can be checked. */
+/** Kernel and hosted kinds a library file's recognition rule may name. Other add-on kinds are registered at runtime. */
 export const ELEMENT_KINDS = [...KERNEL_ELEMENT_KINDS, ...ADDON_HOSTED_ELEMENT_KINDS] as const;
 
 /** A mesh file is a record, not an element; its row is in `kinds/records/rows.ts`. */
 type RecordKind = MeshFileRecord["kind"];
-type MissingKind = Exclude<ElementKind, (typeof ELEMENT_KINDS)[number] | RecordKind>;
-/** Fails to compile when the kernel gains an element kind this list lacks. */
+type MissingKind = Exclude<ElementKind, (typeof ELEMENT_KINDS)[number] | RecordKind | keyof AddOnElementTypes>;
+/** Fails to compile when the kernel gains an element kind this list lacks. An add-on's kinds are its own to list. */
 const exhaustive: MissingKind extends never ? true : MissingKind = true;
 void exhaustive;
 
