@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Vec2 } from "@permitzip/bim-kernel";
+import { consecutivePairs } from "@permitzip/bim-kernel/sequences";
 import { surfacePointsMm, tinBoundaryEdges } from "./contours";
 import type { GradingSurface } from "./surfaces";
 
@@ -55,9 +56,9 @@ const atStation = (edge: Edge, s: number) => {
 };
 
 /** Clip to the exterior half-plane, preserving the height on every new edge. */
-function exteriorPolygon(triangle: readonly Point[]): Point[] {
+function exteriorPolygon(triangle: readonly [Point, Point, Point]): Point[] {
   const polygon: Point[] = [];
-  let previous = triangle[triangle.length - 1]!;
+  let previous = triangle[2];
   for (const point of triangle) {
     if ((point.outward < 0) !== (previous.outward < 0)) {
       const t = previous.outward / (previous.outward - point.outward);
@@ -104,10 +105,14 @@ function terrainEdges(surface: GradingSurface, face: WallTerrainFace, length: nu
     if (Math.min(a.outward, b.outward, c.outward) > 0 && !tin.boundary.has(f)) continue;
     const area2 = (b.station - a.station) * (c.outward - a.outward) - (b.outward - a.outward) * (c.station - a.station);
     const polygon = exteriorPolygon(area2 > 0 ? [a, b, c] : [a, c, b]);
-    for (let i = 0; i < polygon.length; i++) {
-      const start = polygon[i]!, end = polygon[(i + 1) % polygon.length]!;
+    const first = polygon[0];
+    if (!first) continue;
+    let start = first;
+    for (let i = 1; i <= polygon.length; i++) {
+      const end = polygon[i] ?? first;
       // On a CCW ring, the increasing edges face the wall; the interior lies beyond them.
       if (end.station - start.station > EPS_MM && end.station > face.fromMm && start.station < face.toMm) edges.push({ start, end });
+      start = end;
     }
   }
   return edges.sort((a, b) => a.start.station - b.start.station);
@@ -115,13 +120,14 @@ function terrainEdges(surface: GradingSurface, face: WallTerrainFace, length: nu
 
 /** At a repeated station, use the profile on the current open interval's side of the step. */
 function profileSegment<T extends { stationMm: number }>(knots: readonly T[], mid: number): [T, T] | undefined {
+  let from: T | undefined, to: T | undefined;
   let lo = 0, hi = knots.length;
   while (lo < hi) {
-    const i = (lo + hi) >>> 1;
-    if (knots[i]!.stationMm <= mid) lo = i + 1;
-    else hi = i;
+    const i = (lo + hi) >>> 1, knot = knots[i];
+    if (knot && knot.stationMm <= mid) { from = knot; lo = i + 1; }
+    else { to = knot; hi = i; }
   }
-  return lo > 0 && lo < knots.length ? [knots[lo - 1]!, knots[lo]!] : undefined;
+  return from && to && [from, to];
 }
 
 function appendSpan(spans: WallTerrainSpan[], span: WallTerrainSpan): void {
@@ -158,21 +164,20 @@ function measureInterval(
   const mid = (from + until) / 2;
   const profile = profileSegment(face.profile, mid);
   if (!profile) return;
+  const [start, end] = profile;
   const grade = face.grade && profileSegment(face.grade, mid);
+  const aboveGrade = grade && ((p: Point) => p.z - mix(grade[0].elevationMm, grade[1].elevationMm,
+    (p.station - grade[0].stationMm) / (grade[1].stationMm - grade[0].stationMm)));
   function sample(s: number) {
     const point = atStation(edge, s);
-    const [a, b] = profile!;
-    const t = (s - a.stationMm) / (b.stationMm - a.stationMm);
-    const gradeDelta = grade && point.z - mix(grade[0].elevationMm, grade[1].elevationMm,
-      (s - grade[0].stationMm) / (grade[1].stationMm - grade[0].stationMm));
-    return {
-      point, below: mix(a.baseMm, b.baseMm, t) - point.z, above: point.z - mix(a.topMm, b.topMm, t), gradeDelta,
-    };
+    const t = (s - start.stationMm) / (end.stationMm - start.stationMm);
+    return { point, below: mix(start.baseMm, end.baseMm, t) - point.z, above: point.z - mix(start.topMm, end.topMm, t) };
   }
   const a = sample(from), b = sample(until);
   // A grade is comparable only where the TIN actually reaches the wall in plan.
   const atFace = edge.start.outward === 0 && edge.end.outward === 0;
-  const cuts = [0, 1];
+  // Where each piece of the interval ends, as a fraction of it.
+  const cuts = [1];
   thresholdCut(cuts, a.point.outward, b.point.outward, tolerance);
   thresholdCut(cuts, a.below, b.below, tolerance);
   thresholdCut(cuts, a.above, b.above, tolerance);
@@ -183,13 +188,15 @@ function measureInterval(
     thresholdCut(cuts, a.point.z, b.point.z, cut.sillMm);
     thresholdCut(cuts, a.point.z, b.point.z, cut.headMm);
   }
-  if (atFace && a.gradeDelta !== undefined && b.gradeDelta !== undefined) {
-    thresholdCut(cuts, a.gradeDelta, b.gradeDelta, tolerance);
-    thresholdCut(cuts, a.gradeDelta, b.gradeDelta, -tolerance);
+  if (atFace && aboveGrade) {
+    thresholdCut(cuts, aboveGrade(a.point), aboveGrade(b.point), tolerance);
+    thresholdCut(cuts, aboveGrade(a.point), aboveGrade(b.point), -tolerance);
   }
   cuts.sort((x, y) => x - y);
-  for (let i = 1; i < cuts.length; i++) {
-    const lo = mix(from, until, cuts[i - 1]!), hi = mix(from, until, cuts[i]!);
+  let t0 = 0;
+  for (const t1 of cuts) {
+    const lo = mix(from, until, t0), hi = mix(from, until, t1);
+    t0 = t1;
     if (hi - lo <= EPS_MM) continue;
     const center = sample((lo + hi) / 2);
     function report(spans: WallTerrainSpan[], kind: WallTerrainSpan["kind"], distance: (v: ReturnType<typeof sample>) => number) {
@@ -213,8 +220,8 @@ function measureInterval(
       appendSpan(grades, { kind: "grade-unavailable", fromMm: lo, toMm: hi, stationMm: center.point.station, distanceMm: null, elevationMm: null });
     }
 
-    if (atFace && center.gradeDelta !== undefined && Math.abs(center.gradeDelta) > tolerance + EPS_MM) {
-      report(grades, center.gradeDelta > 0 ? "grade-high" : "grade-low", v => Math.abs(v.gradeDelta!));
+    if (atFace && aboveGrade && Math.abs(aboveGrade(center.point)) > tolerance + EPS_MM) {
+      report(grades, aboveGrade(center.point) > 0 ? "grade-high" : "grade-low", v => Math.abs(aboveGrade(v.point)));
     }
   }
 }
@@ -238,10 +245,10 @@ export function measureWallTerrain(surface: GradingSurface, face: WallTerrainFac
   const sorted = [...stations].sort((a, b) => a - b);
   const active = new Set<Edge>(), contacts: WallTerrainSpan[] = [], grades: WallTerrainSpan[] = [];
   let next = 0;
-  for (let i = 1; i < sorted.length; i++) {
-    const from = sorted[i - 1]!, until = sorted[i]!, mid = (from + until) / 2;
+  for (const [from, until] of consecutivePairs(sorted)) {
+    const mid = (from + until) / 2;
     if (until - from <= EPS_MM) continue;
-    while (next < edges.length && edges[next]!.start.station <= mid) active.add(edges[next++]!);
+    for (let edge = edges[next]; edge && edge.start.station <= mid; edge = edges[++next]) active.add(edge);
     let nearest: Edge | undefined;
     let distance = Infinity;
     for (const edge of active) {

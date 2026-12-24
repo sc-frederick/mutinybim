@@ -1,12 +1,14 @@
 import { formatSlopeRatio, qty, to } from "@permitzip/bim-units";
 import {
   lengthText,
+  storedField,
   unitSystemOf,
   type BimElement,
   type ModelState,
   type UnitSystem,
   type Vec2,
 } from "@permitzip/bim-kernel";
+import { closedEdges, polylineEdges } from "@permitzip/bim-kernel/sequences";
 import type { RuleContext, RuleDef } from "@permitzip/bim-pack/runtime";
 import type { CivilCitation } from "./citations";
 import {
@@ -167,10 +169,7 @@ function pointToSegmentDist2d(px: number, py: number, ax: number, ay: number, bx
 
 function distanceToPolygonBoundary2d(px: number, py: number, poly: readonly Vec2[]): number {
   let minDist = Infinity;
-  const n = poly.length;
-  for (let i = 0; i < n; i++) {
-    const a = poly[i]!;
-    const b = poly[(i + 1) % n]!;
+  for (const [a, b] of closedEdges(poly)) {
     const d = pointToSegmentDist2d(px, py, a.x, a.y, b.x, b.y);
     if (d < minDist) minDist = d;
   }
@@ -179,10 +178,7 @@ function distanceToPolygonBoundary2d(px: number, py: number, poly: readonly Vec2
 
 function polygonSignedArea2d(poly: readonly Vec2[]): number {
   let area2 = 0;
-  const n = poly.length;
-  for (let i = 0; i < n; i++) {
-    const a = poly[i]!;
-    const b = poly[(i + 1) % n]!;
+  for (const [a, b] of closedEdges(poly)) {
     area2 += a.x * b.y - b.x * a.y;
   }
   return area2 * 0.5;
@@ -201,10 +197,7 @@ function lineSegmentsOf(line: FeatureLine, pts: readonly ResolvedFeatureLinePoin
     readonly slopePct: number;
   }[] = [];
   if (pts.length < 2) return out;
-  const segCount = line.closed ? pts.length : pts.length - 1;
-  for (let i = 0; i < segCount; i++) {
-    const a = pts[i]!;
-    const b = pts[(i + 1) % pts.length]!;
+  for (const [a, b] of polylineEdges(pts, line.closed)) {
     const lenMm = Math.hypot(b.xMm - a.xMm, b.yMm - a.yMm);
     if (lenMm < 10) continue;
     const slopePct = (Math.abs(b.elevationMm - a.elevationMm) / lenMm) * 100;
@@ -318,10 +311,7 @@ export function steepSlopeFindings(elements: Elements, options?: GradingCheckOpt
     const pts = resolveFeatureLinePoints(line, elements);
     resolvedById.set(line.id, { line, pts });
     if (RETAINING_OR_CURB_ROLES.has(line.role) && pts.length >= 2) {
-      const segCount = line.closed ? pts.length : pts.length - 1;
-      for (let i = 0; i < segCount; i++) {
-        const a = pts[i]!;
-        const b = pts[(i + 1) % pts.length]!;
+      for (const [a, b] of polylineEdges(pts, line.closed)) {
         wallOrCurbSegs.push([{ x: a.xMm, y: a.yMm }, { x: b.xMm, y: b.yMm }]);
       }
     }
@@ -336,12 +326,11 @@ export function steepSlopeFindings(elements: Elements, options?: GradingCheckOpt
     let worstRiseMm = 0;
 
     if (line.role === "daylight" && line.parentFeatureLineId) {
-      const parent = resolvedById.get(line.parentFeatureLineId);
-      if (parent && parent.pts.length > 0) {
-        for (let i = 0; i < pts.length; i++) {
-          const dl = pts[i]!;
-          const pIdx = Math.min(i, parent.pts.length - 1);
-          const src = parent.pts[pIdx]!;
+      const parentPts = resolvedById.get(line.parentFeatureLineId)?.pts;
+      const parentEnd = parentPts?.at(-1);
+      if (parentPts && parentEnd) {
+        for (const [i, dl] of pts.entries()) {
+          const src = parentPts[i] ?? parentEnd;
           const horizMm = Math.hypot(dl.xMm - src.xMm, dl.yMm - src.yMm);
           const dzMm = Math.abs(dl.elevationMm - src.elevationMm);
           if (horizMm < 10) continue;
@@ -604,9 +593,7 @@ export function padDrainageFindings(elements: Elements, options?: GradingCheckOp
       let worstDistMm = checkOffsetMm;
       let worstAt: { readonly x: number; readonly y: number; readonly z: number } | null = null;
 
-      for (let i = 0; i < pts.length; i++) {
-        const a = pts[i]!;
-        const b = pts[(i + 1) % pts.length]!;
+      for (const [a, b] of closedEdges(pts)) {
         const dx = b.xMm - a.xMm;
         const dy = b.yMm - a.yMm;
         const segLen = Math.hypot(dx, dy);
@@ -680,20 +667,7 @@ function readParcelPolygons(elements: Elements): ParcelPolygon[] {
   // Also read any `site.parcel` element that carries an outline/polygon/points array.
   for (const el of Object.values(elements)) {
     if (String(el.kind) !== "site.parcel") continue;
-    const raw = el as unknown as {
-      id: string;
-      name?: unknown;
-      outline?: unknown;
-      polygon?: unknown;
-      points?: unknown;
-    };
-    const arr = Array.isArray(raw.outline)
-      ? raw.outline
-      : Array.isArray(raw.polygon)
-        ? raw.polygon
-        : Array.isArray(raw.points)
-          ? raw.points
-          : null;
+    const arr = ["outline", "polygon", "points"].map((field) => storedField(el, field)).find(Array.isArray);
     if (!arr || arr.length < 3) continue;
     const outline: Vec2[] = [];
     for (const pt of arr) {
@@ -704,9 +678,10 @@ function readParcelPolygons(elements: Elements): ParcelPolygon[] {
       if (Number.isFinite(x) && Number.isFinite(y)) outline.push({ x, y });
     }
     if (outline.length >= 3) {
+      const name = storedField(el, "name");
       parcels.push({
-        id: raw.id,
-        name: typeof raw.name === "string" && raw.name.trim() !== "" ? raw.name : raw.id,
+        id: el.id,
+        name: typeof name === "string" && name.trim() !== "" ? name : el.id,
         outline,
       });
     }

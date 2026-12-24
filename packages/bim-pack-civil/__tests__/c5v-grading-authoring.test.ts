@@ -1001,6 +1001,16 @@ describe("earthwork balance takeoff (hand-checked worked example & calc)", () =>
     expect(val("net_import_export_yd3")).toBeCloseTo(-(9750 / 27) * 0.85, 4);
   });
 
+  it("measures an L-shaped zone drawn clockwise and closed on its first point", () => {
+    const existing = makeRectTin("gs-existing", "Existing", "existing", "ft", 0, 0, 90, 60, 102);
+    const proposed = makeRectTin("gs-proposed", "Proposed", "proposed", "ft", 0, 0, 90, 60, 100);
+    const cornersFt: [number, number][] = [[0, 0], [0, 60], [30, 60], [30, 30], [60, 30], [60, 0], [0, 0]];
+    const outline = cornersFt.map(([x, y]) => ({ x: ftMm(x), y: ftMm(y) }));
+    const res = computeEarthworkBalance(existing, proposed, { zones: [{ id: "l", name: "L lot", outline }] });
+    // 60 × 30 + 30 × 30 = 2,700 ft², cut 2 ft.
+    expect(to(res.zones[0]!.bankCut, "ft3")).toBeCloseTo(5400, 3);
+  });
+
   it("populates all 6 cut/fill depth bands with area conservation and hatch polygons", () => {
     // 100 ft × 20 ft strip: EG flat at 100 ft, FG slopes linearly from 94 ft (6' cut) to 106 ft (6' fill).
     const existing = makeRectTin("gs-eg-band", "EG", "existing", "ft", 0, 0, 120, 20, 100);

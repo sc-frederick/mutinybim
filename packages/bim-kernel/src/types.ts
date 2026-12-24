@@ -381,6 +381,9 @@ export interface WallBodyPoint {
   readonly topMm: number;
 }
 
+/** A wall's body from start to end, so at least two stations. */
+export type WallBodyProfile = readonly [WallBodyPoint, WallBodyPoint, ...WallBodyPoint[]];
+
 export interface Slab extends ModelElementBase, ElementCore {
   readonly kind: "slab";
   readonly outline: readonly Vec2[];

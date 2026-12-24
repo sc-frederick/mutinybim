@@ -99,6 +99,21 @@ describe("prismoidal cut and fill", () => {
     expect(to(result.cut, "ft3")).toBeCloseTo(0, 4);
   });
 
+  it.each([
+    ["one corner alone below", [-3, 3, 3], 4.5, 22.5, 3],
+    ["one corner exactly at grade", [0, 3, -3], 9, 9, 2],
+  ] as const)("splits on the zero contour whichever corner comes first: %s", (_name, heights, cut, fill, facets) => {
+    for (let turn = 0; turn < 3; turn++) {
+      const at = (i: number, height: number) => [String(i), i === 1 ? 6 : 0, i === 2 ? 6 : 0, height] as const;
+      const corners = [0, 1, 2].map((i) => at(i, heights.at(i - turn)!));
+      const existing = tin("Existing", "existing", "ft", [0, 1, 2].map((i) => at(i, 0)), [{ a: 0, b: 1, c: 2 }]);
+      const result = cutFillBetween(existing, tin("Proposed", "proposed", "ft", corners, [{ a: 0, b: 1, c: 2 }]));
+      expect(to(result.cut, "ft3")).toBeCloseTo(cut, 6);
+      expect(to(result.fill, "ft3")).toBeCloseTo(fill, 6);
+      expect(result.facetCount).toBe(facets);
+    }
+  });
+
   it("uses the mean corner height on a sloping plane", () => {
     const existing = rect("Existing", "existing", "ft", 0, 0, 30, 10, 0);
     const proposed = rect("Proposed", "proposed", "ft", 0, 0, 30, 10, (x) => (x / 30) * 3);

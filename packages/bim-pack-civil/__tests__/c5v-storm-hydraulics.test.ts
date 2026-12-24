@@ -509,6 +509,13 @@ describe("detention: TR-55 CN runoff, Modified Puls pond & chamber routing, ripr
     expect(chambers.attenuationPct).toBeGreaterThan(30);
     expect(chambers.volumeBalanceErrorPct).toBeLessThan(1.0);
 
+    // An elevation that isn't a number leaves no stages to route through.
+    expect(() => routeDetentionBasin({
+      inflow: uh.points,
+      basin: { kind: "underground_chambers", invertFt: Number.NaN, count: 1, diameterFt: 1, lengthFt: 1 },
+      outlets: [{ kind: "orifice_circular", invertFt: 90, diameterFt: 0.75 }],
+    })).toThrow("stage-storage table is empty");
+
     // Calc plugin check.
     const calcRes = DETENTION_ROUTING_CALC.execute(DETENTION_ROUTING_EXAMPLE, TEST_CALC_CTX);
     expect(calcRes.ok).toBe(true);

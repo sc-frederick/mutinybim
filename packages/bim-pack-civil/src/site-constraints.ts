@@ -1,6 +1,7 @@
 import {
   canonicalBytes, clipSegmentToPolygon, constructionStageIdOf, modelToShared, outlineGeometry, pipeDims, sha256HexOf, SITE_ID, type Vec2,
 } from "@permitzip/bim-kernel";
+import { closedEdges, consecutivePairs } from "@permitzip/bim-kernel/sequences";
 import { END_INVERT_KEY, evaluateRunCoverDepth, OUTER_DIAMETER_KEY, querySurfaceElevation, siteOf, START_INVERT_KEY, type ModelState, type PackReadDef } from "@permitzip/bim-pack/runtime";
 import { z } from "zod";
 import { decodeFeatureLineRecord, resolveFeatureLinePoints, type FeatureLineRole } from "./feature-lines";
@@ -81,8 +82,7 @@ function zone(model: ModelState, evidence: Pin, classId?: string) {
 
 /** Use the native polygon clipper, including notches between otherwise-inside vertices. */
 function containsOutline(boundary: readonly Vec2[], footprint: readonly Vec2[]): boolean {
-  return footprint.every((point, i) => {
-    const next = footprint[(i + 1) % footprint.length]!;
+  return closedEdges(footprint).every(([point, next]) => {
     const length = Math.hypot(next.x - point.x, next.y - point.y);
     const pieces = clipSegmentToPolygon(point, next, boundary);
     return pieces.length > 0 && length - pieces.reduce((sum, [a, b]) => sum + Math.hypot(b.x - a.x, b.y - a.y), 0) <= 0.001;
@@ -99,9 +99,9 @@ function linePoints(model: ModelState, evidence: Pin, roles: readonly FeatureLin
   // and grades over those elevations are in this pinned evidence contract.
   if (line.vertices.some((v) => v.relativeToSurfaceId !== undefined)) return null;
   const points = resolveFeatureLinePoints(line, model.elements);
-  if (points.length < 2 || points.some((p, i) => p.source === "fallback" || p.source === "interpolated"
-    || !Number.isFinite(p.elevationMm) || (i > 0 && p.stationMm - points[i - 1]!.stationMm <= 1e-6))) return null;
-  const gradesPct = points.slice(1).map((p) => p.gradePctFromPrev!);
+  if (points.length < 2 || points.some((p) => p.source === "fallback" || p.source === "interpolated" || !Number.isFinite(p.elevationMm))
+    || consecutivePairs(points).some(([a, b]) => b.stationMm - a.stationMm <= 1e-6)) return null;
+  const gradesPct = points.map((p) => p.gradePctFromPrev).filter((grade) => grade !== null);
   return { line, gradesPct };
 }
 

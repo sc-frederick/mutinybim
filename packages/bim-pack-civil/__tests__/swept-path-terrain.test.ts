@@ -4,7 +4,7 @@ import { PackSet, runPackCalc, runPackLint, withPackSet } from "@permitzip/bim-p
 import { qty } from "@permitzip/bim-units";
 import {
   CIVIL_PACK, CREATE_FEATURE_LINE, CREATE_FEATURE_LINE_COMMAND, DESIGN_VEHICLES, FEATURE_LINE_KIND_ROW, evaluateSweptPath, evaluateSweptPathTerrain, evaluateTerrainLine, gradingSurfaceRecord,
-  solveVehicleSweptPath, type DesignVehicleSpec, type TinFace,
+  solveVehicleSweptPath, type DesignVehicleSpec, type StoredFeatureLine, type TinFace,
 } from "../src";
 
 const set = PackSet.create([CIVIL_PACK]);
@@ -178,7 +178,7 @@ test("a closed feature line includes the return leg in both plan and terrain che
     id: "path", name: "SU-30", role: "swept_path" as const, closed: true,
     sweptPathTerrain: { surfaceId, maxGradePct: 10 },
     vertices: [{ xMm: 0, yMm: 0 }, { xMm: 900, yMm: 0 }, { xMm: 900, yMm: 1200 }],
-  };
+  } satisfies StoredFeatureLine;
   const base: ModelState = {
     modelId: "loop", revision: 0 as ModelState["revision"], connections: [], settings: DEFAULT_SETTINGS,
     elements: { drive: tin(() => 0) },
@@ -261,6 +261,24 @@ test("a longer custom nose clips a fixed curb and does not change the preset", (
   expect(custom.pass).toBe(false);
   expect(custom.conflicts[0]).toMatchObject({ obstacleId: "curb", obstacleKind: "curb" });
   expect(withPackSet(set, () => evaluateSweptPath(created.model, { ...options, vehicle: "su_30" }))).toEqual(stock);
+});
+
+test("a closed curb is checked along the edge back to its first point", () => {
+  const base: ModelState = {
+    modelId: "closed-curb", revision: 0 as ModelState["revision"], settings: DEFAULT_SETTINGS, connections: [], elements: {},
+  };
+  const conflicts = (closed: boolean) => {
+    const created = withPackSet(set, () => withUpgradePolicy(() => true, () => CREATE_FEATURE_LINE_COMMAND.execute(base, {
+      type: CREATE_FEATURE_LINE, id: "curb", name: "Island curb", role: "curb_top", closed,
+      vertices: [{ xMm: 2000, yMm: -3000 }, { xMm: 60000, yMm: -3000 }, { xMm: 60000, yMm: 3000 }, { xMm: 2000, yMm: 3000 }],
+    }, {})));
+    if (!created.ok) throw new Error(created.error.message);
+    return withPackSet(set, () => evaluateSweptPath(created.model, {
+      centerlineFt: [{ xFt: 0, yFt: 0 }, { xFt: 2, yFt: 0 }], clearanceBufferFt: 0, vehicle: { ...su, frontOverhangFt: 8 },
+    })).conflicts;
+  };
+  expect(conflicts(false)).toEqual([]);
+  expect(conflicts(true)).toMatchObject([{ obstacleId: "curb", contactPointMm: { x: 2000, y: 0 } }]);
 });
 
 test("custom terrain never substitutes an unrelated TIN for missing selected ground", () => {

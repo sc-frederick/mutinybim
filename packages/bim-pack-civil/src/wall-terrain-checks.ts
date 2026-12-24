@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
   elementLevel, fineLengthText, hostedIds, hostVoidsOf, lengthText, unitSystemOf, wallBaseAtMm, wallBodyProfile,
-  wallFaceFrame, type BimElement, type ModelState, type UnitSystem, type Wall,
+  wallFaceFrame, type BimElement, type ModelState, type UnitSystem, type Wall, type WallBodyPoint, type WallBodyProfile,
 } from "@permitzip/bim-kernel";
 import { activePackSet, HOST_VOID_POINT, type PackReadScope, type RuleDef } from "@permitzip/bim-pack/runtime";
 import { qty, to } from "@permitzip/bim-units";
@@ -127,12 +127,18 @@ export function evaluateTerrainWallContact(
     if (!grade) findings.push(problem("grade-line", "Check the named design line. Its own elevations must cover the designated wall face.", TERRAIN_WALL_GRADE_RULE));
   }
 
-  const body = wallBodyProfile(wall) ?? [
+  const [start, second, ...rest]: WallBodyProfile = wallBodyProfile(wall) ?? [
     { atMm: 0, baseMm: 0, topMm: wall.height }, { atMm: length, baseMm: 0, topMm: wall.height },
   ];
-  const profile = body.map(p => ({ stationMm: p.atMm, baseMm: p.baseMm + level.elevationMm, topMm: p.topMm + level.elevationMm }));
+  const knot = (p: WallBodyPoint) => ({ stationMm: p.atMm, baseMm: p.baseMm + level.elevationMm, topMm: p.topMm + level.elevationMm });
+  let penultimate = knot(start), last = knot(second);
+  const profile = [penultimate, last];
+  for (const p of rest) {
+    penultimate = last;
+    last = knot(p);
+    profile.push(last);
+  }
   // The drawing profile rounds the wall length to a whole mm. Carry the last straight segment to the exact end.
-  const penultimate = profile[profile.length - 2]!, last = profile[profile.length - 1]!;
   if (last.stationMm < length && last.stationMm > penultimate.stationMm) {
     const fraction = (length - last.stationMm) / (last.stationMm - penultimate.stationMm);
     profile.push({ stationMm: length, baseMm: last.baseMm + fraction * (last.baseMm - penultimate.baseMm),
