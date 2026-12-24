@@ -66,7 +66,7 @@
   },
   "packages/bim-kernel/src/coordination/federation-scene.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 6
+      "count": 3
     }
   },
   "packages/bim-kernel/src/drawing/mesh-projection.ts": {
@@ -86,12 +86,7 @@
   },
   "packages/bim-kernel/src/export/mesh-scene.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
-  "packages/bim-kernel/src/joins/carry.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
+      "count": 1
     }
   },
   "packages/bim-kernel/src/math/table-lookup.ts": {

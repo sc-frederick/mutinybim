@@ -50,18 +50,19 @@ const selectedFor = (row: FederationTimelineRow, mode: FederationFrameMode): boo
 
 type Triple = [number, number, number];
 
+/** A mesh's flat x, y, z numbers, each three replaced by what `to` makes of them. */
+function mapTriples(flat: Float32Array | Float64Array, to: (x: number, y: number, z: number) => Triple): Float32Array {
+  const out = new Float32Array(flat.length);
+  for (let i = 0; i < flat.length; i += 3) out.set(to(flat[i]!, flat[i + 1]!, flat[i + 2]!), i);
+  return out;
+}
+
 function placeNode(node: ExportMeshNode, outId: string, member: FederationMember, source: FederationSource, materialBase: number): ExportMeshNode {
   const { translationMm: [tx, ty, tz], rotationDeg } = source.registration;
   const angle = rotationDeg * Math.PI / 180;
   const c = Math.cos(angle), s = Math.sin(angle);
-  const positions = new Float32Array(node.positions.length);
-  const normals = new Float32Array(node.normals.length);
-  for (let i = 0; i < positions.length; i += 3) {
-    const x = node.positions[i]!, y = node.positions[i + 1]!, z = node.positions[i + 2]!;
-    const nx = node.normals[i]!, ny = node.normals[i + 1]!, nz = node.normals[i + 2]!;
-    positions.set([c * x - s * y + tx, s * x + c * y + ty, z + tz], i);
-    normals.set([c * nx - s * ny, s * nx + c * ny, nz], i);
-  }
+  const positions = mapTriples(node.positions, (x, y, z) => [c * x - s * y + tx, s * x + c * y + ty, z + tz]);
+  const normals = mapTriples(node.normals, (x, y, z) => [c * x - s * y, s * x + c * y, z]);
   return { ...node, id: outId, name: `${source.discipline} · ${node.name} (${member.state})`, materialIndex: materialBase + node.materialIndex, positions, normals,
     ...(node.materialGroups ? { materialGroups: node.materialGroups.map(group => ({ ...group, materialIndex: materialBase + group.materialIndex })) } : {}),
   };

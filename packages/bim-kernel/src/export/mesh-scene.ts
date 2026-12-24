@@ -668,7 +668,9 @@ function appendResolvedPrimitives(
     } else if (prim.kind === "lying_extrusion") {
       // Stood on its side: its cross-section pushed along x (its box if that can't be meshed), each face flat.
       const shape = lyingMesh(prim);
-      const at = (i: number) => toWorld(shape.positions[i * 3]!, shape.positions[i * 3 + 1]!, shape.positions[i * 3 + 2]!);
+      const vertices: RunPoint[] = [];
+      forEachTriple(shape.positions, (x, y, z) => vertices.push(toWorld(x, y, z)));
+      const at = (i: number) => vertices[i]!;
       forEachTriple(shape.indices, (i, j, k) => {
         const [a, b, c] = [at(i), at(j), at(k)];
         const n = cross3(sub3(b, a), sub3(c, a));

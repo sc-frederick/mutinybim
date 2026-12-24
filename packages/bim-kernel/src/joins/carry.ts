@@ -6,6 +6,7 @@ import { activePackSet } from "../packs/scope";
 import type { PackSet } from "../packs/set";
 import { elementKindTable } from "../registry/element-kind-point";
 import { registerRevisionCarry } from "../revision-carry";
+import { closedEdges } from "../sequences";
 import { elementsOfKind, recordsOfKinds } from "../store";
 import { asElementId, type BimElement, type ElementId, type ModelState, type Vec2 } from "../types";
 import { LINE_JOIN_POINT, type LineJoinRow } from "./contract";
@@ -512,8 +513,10 @@ function carryBoundaryOutlines(before: Elements, working: Record<string, BimElem
 
     const candLevelId = entry.levelId;
     const isAddOnSurface = rec.kind !== "slab" && rec.kind !== "ceiling";
-    const n = rawOutline.length;
-    let pts: { x: number; y: number }[] | null = null;
+    // The edges share these corners, so an edge that follows a wall takes its neighbours' ends with it.
+    const corners = rawOutline.map((p) => ({ x: p.x, y: p.y }));
+    const edges = closedEdges(corners);
+    let followed = false;
     for (const w of wallMoves) {
       if (entry.maxX < w.minX || entry.minX > w.maxX || entry.maxY < w.minY || entry.minY > w.maxY) continue;
       // Only carry boundaries on the wall's own level (or, for add-on surfaces, on the wall's topLevelId).
@@ -521,10 +524,7 @@ function carryBoundaryOutlines(before: Elements, working: Record<string, BimElem
       const onWallTop = isAddOnSurface && w.topLevelId !== "" && candLevelId === w.topLevelId;
       if (!sameLevel && !onWallTop) continue;
       const tol = w.tol;
-      for (let i = 0; i < n; i++) {
-        const cur = pts ?? rawOutline;
-        const a = cur[i]!;
-        const b = cur[(i + 1) % n]!;
+      for (const [a, b] of edges) {
         const edx = b.x - a.x;
         const edy = b.y - a.y;
         const elen = Math.hypot(edx, edy);
@@ -541,19 +541,20 @@ function carryBoundaryOutlines(before: Elements, working: Record<string, BimElem
         const tb = (b.x - w.start.x) * w.ux + (b.y - w.start.y) * w.uy;
         const overlap = Math.min(Math.max(ta, tb), w.len) - Math.max(Math.min(ta, tb), 0);
         if (overlap < Math.min(100, w.len * 0.25)) continue;
-        // Lazy copy-on-write: only allocate mutable vertices when an edge actually shifts.
-        pts ??= rawOutline.map((p) => ({ x: p.x, y: p.y }));
         const sx = w.nx * w.dn;
         const sy = w.ny * w.dn;
-        pts[i] = { x: Math.round((a.x + sx) * 1000) / 1000, y: Math.round((a.y + sy) * 1000) / 1000 };
-        pts[(i + 1) % n] = { x: Math.round((b.x + sx) * 1000) / 1000, y: Math.round((b.y + sy) * 1000) / 1000 };
+        for (const corner of [a, b]) {
+          corner.x = Math.round((corner.x + sx) * 1000) / 1000;
+          corner.y = Math.round((corner.y + sy) * 1000) / 1000;
+        }
+        followed = true;
       }
     }
-    if (!pts) continue;
+    if (!followed) continue;
     const nextRec = {
       ...rec,
-      ...(Array.isArray(rec.outline) ? { outline: pts } : {}),
-      ...(rec.placement?.kind === "area" ? { placement: { ...rec.placement, outline: pts } } : {}),
+      ...(Array.isArray(rec.outline) ? { outline: corners } : {}),
+      ...(rec.placement?.kind === "area" ? { placement: { ...rec.placement, outline: corners } } : {}),
     } as BimElement;
     working[id] = nextRec;
     out.push(asElementId(id));
