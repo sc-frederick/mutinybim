@@ -43,7 +43,10 @@ function NumberBox({ label, value, set, mm }: { label: string; value: number; se
 }
 
 export function MotionTools({ def, change, preview }: Props) {
-  const model = useMemo(() => mechanism(def), [def])
+  const motion = useMemo(() => {
+    const model = mechanism(def)
+    return model && { ...def, model }
+  }, [def])
   const [selected, select] = useState('')
   const [members, setMembers] = useState<string[] | null>(null)
   const [name, setName] = useState('')
@@ -53,9 +56,10 @@ export function MotionTools({ def, change, preview }: Props) {
   const [driverId, setDriver] = useState('')
   const [position, setPosition] = useState('')
   const [poseName, setPoseName] = useState('')
-  const body = model?.bodies.find(b => b.id === selected) ?? model?.bodies[0]
-  const bounds = useMemo(() => body ? drawnBounds(def, body.id) : null, [def, body])
-  if (!model) return <p>Choose a solid program to add motion.</p>
+  const body = motion?.model.bodies.find(b => b.id === selected) ?? motion?.model.bodies[0]
+  const bounds = useMemo(() => motion && body ? drawnBounds(motion, body.id) : null, [motion, body])
+  if (!motion) return <p>Choose a solid program to add motion.</p>
+  const { model } = motion
   const joint = model.joints.find(j => j.child === body?.id)
   const moving = joint && joint.kind !== 'fixed' ? joint : null
   const held = model.closures.find(c => joint && c.solve?.joints.includes(joint.id))
@@ -98,7 +102,7 @@ export function MotionTools({ def, change, preview }: Props) {
     setPoseName('')
     show({})
   }
-  const updateJoint = (j: PartJoint) => commit(replaceJoint(def, j))
+  const updateJoint = (j: PartJoint) => commit(replaceJoint(motion, j))
   const available = model.features.filter(f => !model.bodies.some(b => (!editing || b !== body) && b.features.includes(f.id)))
   const used = model.bodies.flatMap(b => b.features)
   const choose = (edit: boolean) => {
@@ -113,7 +117,7 @@ export function MotionTools({ def, change, preview }: Props) {
     if (editing && body) {
       if (commit({ ...def, model: { ...model, bodies: model.bodies.map(b => b === body ? { ...b, name: label, features: ids } : b) } })) setMembers(null)
     } else {
-      const { next, id } = addGroup(def, label, ids, kind)
+      const { next, id } = addGroup(motion, label, ids, kind)
       if (commit(next)) openGroup(id)
     }
   }
@@ -179,7 +183,7 @@ export function MotionTools({ def, change, preview }: Props) {
         <div className="grid grid-cols-3 gap-1">
           {(['revolute','prismatic','fixed'] as const).map(k => <Button type="button" key={k} size="sm" disabled={!!held}
             aria-pressed={(joint?.kind ?? 'fixed') === k} variant={(joint?.kind ?? 'fixed') === k ? 'default' : 'outline'}
-            onClick={() => { if (k !== joint?.kind && commit(setJointKind(def, body.id, k))) setDriver('') }}>{jointNames[k]}</Button>)}
+            onClick={() => { if (k !== joint?.kind && commit(setJointKind(motion, body, k))) setDriver('') }}>{jointNames[k]}</Button>)}
         </div>
         {held && <p className="text-muted-foreground">{held.name} controls this joint.</p>}
         {joint && <label className="flex flex-col gap-1">Attached to

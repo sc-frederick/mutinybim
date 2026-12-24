@@ -5,7 +5,7 @@ import { Color, DirectionalLight, HemisphereLight, Plane, Scene, Vector3, WebGLR
 import { resolveConnectors, type PartTypeDefinition as Definition } from '@permitzip/bim-kernel'
 import { Button } from '../../ui/button'
 import { CatalogGrips } from './CatalogGrips'
-import type { Axis } from './catalog-dimensions'
+import { axes, type Axis } from './catalog-dimensions'
 import { catalogObjects, fittingHit, homePose, orbit, viewCamera, zoomAt, type CameraPose } from './catalog-view'
 import { placeOnSurface, type Hit, type Point } from './catalog-surface'
 import { moveSolid } from './transform-solid'
@@ -35,11 +35,13 @@ type Gesture = {
   x: number
   y: number
   pose: CameraPose
-  hit: Hit | null
-  mode: 'orbit' | 'pan' | 'move' | 'port'
-  index?: number
   moved?: boolean
-}
+} & (
+  | { mode: 'orbit'; hit: Hit | null }
+  | { mode: 'pan' }
+  | { mode: 'move'; hit: Hit }
+  | { mode: 'port'; index: number }
+)
 type Preview = {
   label: string
   index?: number
@@ -83,17 +85,18 @@ export const CatalogViewport = forwardRef<ViewCommands, Props>(function CatalogV
   }),[def,size])
 
   useLayoutEffect(() => {
-    if (!canvas.current || typeof ResizeObserver === 'undefined') return
-    const gl = typeof WebGL2RenderingContext === 'undefined' ? null : canvas.current.getContext('webgl2',{alpha:true,antialias:true})
-    if (gl) renderer.current = new WebGLRenderer({canvas:canvas.current,context:gl,alpha:true,antialias:true})
-    else software.current = canvas.current.getContext('2d')
+    const box = host.current, surface = canvas.current
+    if (!box || !surface || typeof ResizeObserver === 'undefined') return
+    const gl = typeof WebGL2RenderingContext === 'undefined' ? null : surface.getContext('webgl2',{alpha:true,antialias:true})
+    if (gl) renderer.current = new WebGLRenderer({canvas:surface,context:gl,alpha:true,antialias:true})
+    else software.current = surface.getContext('2d')
     const observer = new ResizeObserver(([entry]) => {
       if (entry?.contentRect.width && entry.contentRect.height) {
         const {width,height} = entry.contentRect
         setSize({width,height})
       }
     })
-    observer.observe(host.current!)
+    observer.observe(box)
     return () => { observer.disconnect(); renderer.current?.dispose(); renderer.current = null; software.current = null }
   },[])
   useLayoutEffect(() => {
@@ -119,10 +122,10 @@ export const CatalogViewport = forwardRef<ViewCommands, Props>(function CatalogV
   useEffect(() => {
     const el = host.current
     if (!el) return
-    function wheel(e: WheelEvent) {
+    const wheel = (e: WheelEvent) => {
       e.preventDefault()
       if (gesture.current) return
-      const rect = el!.getBoundingClientRect()
+      const rect = el.getBoundingClientRect()
       const dy = e.deltaY*(e.deltaMode ? 16 : 1)
       setPose(p => zoomAt(p,size,Math.exp(Math.min(1,Math.max(-1,dy*0.0015))),e.clientX-rect.left,e.clientY-rect.top))
     }
@@ -143,35 +146,38 @@ export const CatalogViewport = forwardRef<ViewCommands, Props>(function CatalogV
     setPreview(null)
     setCursor('grab')
   }
-  function local(e: {clientX:number;clientY:number}): [number,number] {
-    const rect = host.current!.getBoundingClientRect()
+  function local(box: Element, e: {clientX:number;clientY:number}): [number,number] {
+    const rect = box.getBoundingClientRect()
     return [e.clientX-rect.left,e.clientY-rect.top]
   }
   function start(e: PointerEvent, index?: number) {
-    if (gesture.current || !e.isPrimary) return
+    const box = host.current
+    if (!box || gesture.current || !e.isPrimary) return
     e.preventDefault()
-    const [x,y] = local(e)
+    const [x,y] = local(box,e)
     const hit = placing ? fittingHit(model,camera,x,y,e.altKey || !snapMm ? 0 : 12) : camera.pick(model.meshes,x,y)
-    const mode = e.shiftKey || e.button !== 0 ? 'pan' : index != null ? 'port' :
-      hit && solid === hit.index && !e.ctrlKey ? 'move' : 'orbit'
-    host.current!.focus({preventScroll:true})
-    host.current!.setPointerCapture(e.pointerId)
-    gesture.current = {mode,id:e.pointerId,x,y,pose,hit,index}
-    if (mode === 'port') select('port',index!)
-    setCursor(mode === 'pan' || mode === 'move' ? 'move' : 'grabbing')
+    const from = {id:e.pointerId,x,y,pose}
+    const next: Gesture = e.shiftKey || e.button !== 0 ? {...from,mode:'pan'} : index != null ? {...from,mode:'port',index} :
+      hit && solid === hit.index && !e.ctrlKey ? {...from,mode:'move',hit} : {...from,mode:'orbit',hit}
+    box.focus({preventScroll:true})
+    box.setPointerCapture(e.pointerId)
+    gesture.current = next
+    if (next.mode === 'port') select('port',next.index)
+    setCursor(next.mode === 'pan' || next.mode === 'move' ? 'move' : 'grabbing')
   }
   function track(e: PointerEvent, g: Gesture): Preview | null {
-    const [x,y] = local(e)
+    const [x,y] = local(e.currentTarget,e)
     const dx = x-g.x, dy = y-g.y
     if (!g.moved && Math.hypot(dx,dy) < 3) return null
     g.moved = true
     const snap = !e.altKey && snapMm
     if (g.mode === 'port') {
       const hit = fittingHit(model,camera,x,y,snap ? 12 : 0)
-      const destination = hit && placeOnSurface(def,def.connectors[g.index!]!,hit,snap || 0,9*camera.mmPerPixel)
+      const connector = def.connectors[g.index]
+      const destination = hit && connector && placeOnSurface(def,connector,hit,snap || 0,9*camera.mmPerPixel)
       return {index:hit?.index,destination,label:destination?.label ?? 'Move onto a surface · Release to cancel'}
     }
-    if (g.mode === 'move' && g.hit) {
+    if (g.mode === 'move') {
       const origin = new Vector3(...g.hit.position)
       const plane = new Plane().setFromNormalAndCoplanarPoint(new Vector3(...g.hit.direction),origin)
       const next = camera.ray(x,y).ray.intersectPlane(plane,new Vector3())
@@ -184,6 +190,7 @@ export const CatalogViewport = forwardRef<ViewCommands, Props>(function CatalogV
     return null
   }
   const {spotFor} = portLayout(size)
+  const placingPort = placing && port != null ? def.connectors[port] : undefined
   return <div ref={host} data-testid="catalog-viewport" tabIndex={-1} className="relative size-full touch-none overflow-hidden rounded-lg outline-none select-none"
     style={{cursor:placing ? 'crosshair' : cursor}} onContextMenu={e => e.preventDefault()}
     onPointerCancel={reset} onLostPointerCapture={e => { if (gesture.current?.id === e.pointerId) reset() }}
@@ -191,7 +198,7 @@ export const CatalogViewport = forwardRef<ViewCommands, Props>(function CatalogV
       const g = gesture.current
       if (g?.id === e.pointerId) setPreview(track(e,g))
       else if (!g && e.target === canvas.current) {
-        const hit = camera.pick(model.meshes,...local(e))
+        const hit = camera.pick(model.meshes,...local(e.currentTarget,e))
         setCursor(hit ? hit.index === solid ? 'move' : 'pointer' : 'grab')
       }
     }}
@@ -203,7 +210,7 @@ export const CatalogViewport = forwardRef<ViewCommands, Props>(function CatalogV
       if (!g.moved) {
         if (g.mode === 'orbit') {
           if (placing && port != null && g.hit) {
-            const dest = placeOnSurface(def,def.connectors[port]!,g.hit,e.altKey ? 0 : snapMm,9*camera.mmPerPixel)
+            const dest = placingPort && placeOnSurface(def,placingPort,g.hit,e.altKey ? 0 : snapMm,9*camera.mmPerPixel)
             if (dest) {
               const connectors = def.connectors.slice()
               connectors[port] = dest.connector
@@ -212,18 +219,18 @@ export const CatalogViewport = forwardRef<ViewCommands, Props>(function CatalogV
           } else if (g.hit) select('solid',g.hit.index)
           else clear()
         }
-      } else if (change?.destination) {
+      } else if (g.mode === 'port' && change?.destination) {
         const connectors = def.connectors.slice()
-        connectors[g.index!] = change.destination.connector
+        connectors[g.index] = change.destination.connector
         update({connectors})
-      } else if (change?.delta?.some(Boolean)) update(moveSolid(def,change.index!,change.delta))
+      } else if (g.mode === 'move' && change?.delta?.some(Boolean)) update(moveSolid(def,g.hit.index,change.delta))
     }}
     onDrop={e => {
       const data = e.dataTransfer.getData('text/plain')
       if (!data.startsWith('part:')) return
       e.preventDefault()
       e.stopPropagation()
-      const hit = fittingHit(model,camera,...local(e),e.altKey || !snapMm ? 0 : 12)
+      const hit = fittingHit(model,camera,...local(e.currentTarget,e),e.altKey || !snapMm ? 0 : 12)
       if (hit) add(data.slice(5),hit.position,hit.direction,hit,e.altKey ? 0 : 9*camera.mmPerPixel)
     }}>
     <canvas className="block size-full" ref={canvas} aria-label="3D part · Drag to orbit, Shift-drag to pan, scroll to zoom"
@@ -236,7 +243,7 @@ export const CatalogViewport = forwardRef<ViewCommands, Props>(function CatalogV
       const [x,y] = camera.project(target.position)
       const marker = active && preview ? {left:x,top:y} : spotFor({left:x,top:y})
       const shifted = marker.left !== x || marker.top !== y
-      const [nx,ny] = camera.project(target.position.map((v,k) => v+target.direction[k]!*camera.mmPerPixel*34) as Point)
+      const [nx,ny] = camera.project(axes.map(k => target.position[k]+target.direction[k]*camera.mmPerPixel*34) as Point)
       return <div key={c.id} className={'group absolute -translate-x-1/2 -translate-y-1/2 '+(active ? 'z-30' : 'z-20 hover:z-40')} style={{...marker,pointerEvents:placing ? 'none' : undefined}}>
         {shifted && <svg className="pointer-events-none absolute left-1/2 top-1/2 size-px overflow-visible">
           <line x2={x-marker.left} y2={y-marker.top} stroke="currentColor" strokeWidth={1.5}/>
@@ -255,7 +262,7 @@ export const CatalogViewport = forwardRef<ViewCommands, Props>(function CatalogV
         </span>
       </div>
     })}
-    {placing && <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 rounded-md bg-slate-900 px-3 py-2 text-white">Click a face to place {def.connectors[port!]?.label} · Esc to cancel</div>}
+    {placing && <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 rounded-md bg-slate-900 px-3 py-2 text-white">Click a face to place {placingPort?.label} · Esc to cancel</div>}
     {preview?.delta && <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-md bg-slate-900 px-3 py-2 text-white">{preview.label}</div>}
   </div>
 })

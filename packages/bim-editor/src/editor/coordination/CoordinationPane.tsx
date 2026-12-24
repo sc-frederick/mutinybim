@@ -86,13 +86,14 @@ function scopeText(c: LintConfig, linkedCount: number): string {
   return `${c.tolerance_in} in. tolerance, ${linked}`
 }
 
-type Inspect = ((finding: Finding) => void) | undefined
+type Inspect = ((finding: Finding, subjectId: string, obstacleId: string) => void) | undefined
 
 function FindingRow({ finding, onSelect, acceptBlocked, onAccept, onInspect }: { onInspect: Inspect; finding: Finding; onSelect: (ids: readonly string[]) => void; acceptBlocked: string | null; onAccept: (reason: string) => Promise<void> }) {
   const [accepting, setAccepting] = useState(false)
   const [reason, setReason] = useState('')
   const [saving, setSaving] = useState(false)
   const tooShort = reason.trim().length < 3
+  const [subjectId, obstacleId, ...others] = finding.elementIds
   const accept = async () => {
     setSaving(true)
     try {
@@ -114,8 +115,8 @@ function FindingRow({ finding, onSelect, acceptBlocked, onAccept, onInspect }: {
           <span className="truncate text-xs text-muted-foreground">{finding.at.level || 'No level'}</span>
         </span>
         <ItemActions className="ml-auto flex-wrap">
-          {onInspect && finding.rule === 'clash-hard' && finding.elementIds.length === 2 && !finding.linked?.length && (
-            <SharedButton size="sm" variant="outline" data-testid="inspect-decision" onClick={() => onInspect(finding)}>Inspect decision</SharedButton>
+          {onInspect && finding.rule === 'clash-hard' && subjectId !== undefined && obstacleId !== undefined && others.length === 0 && !finding.linked?.length && (
+            <SharedButton size="sm" variant="outline" data-testid="inspect-decision" onClick={() => onInspect(finding, subjectId, obstacleId)}>Inspect decision</SharedButton>
           )}
           <Button size="sm" variant="outline" data-testid="coordination-select" onClick={() => onSelect(finding.elementIds)} disabled={finding.elementIds.length === 0} title={finding.elementIds.length === 0 ? 'It names only linked-model elements, which you can’t select' : 'Select what it names'}>
             Select
@@ -328,7 +329,7 @@ export function CoordinationPane({ actorName, onWitness, onPreviewDecision, proj
   const [review, setReview] = useState<{ shot: DecisionReview; snapshot: ModelState; settings: LintConfig } | null>(null)
   const attempt = useRef(0)
   useEffect(() => () => { attempt.current++ }, [model, config, state])
-  const inspectDecision = onPreviewDecision && model && state.status === 'ready' ? async (finding: Finding) => {
+  const inspectDecision = onPreviewDecision && model && state.status === 'ready' ? async (finding: Finding, subjectId: string, obstacleId: string) => {
     if (state.revision !== model.revision || state.modelId !== model.modelId || state.settings !== config) {
       toast.error('The model or check changed. Wait for the current results.')
       return
@@ -336,7 +337,7 @@ export function CoordinationPane({ actorName, onWitness, onPreviewDecision, proj
     const current = ++attempt.current
     try {
       const finish = requireAddOns().host.withPinnedPacks(model, () => prepareClashDecision(model, {
-        subjectId: finding.elementIds[0]!, obstacleId: finding.elementIds[1]!, actor: actorName?.trim() || 'Reviewer',
+        subjectId, obstacleId, actor: actorName?.trim() || 'Reviewer',
         commandId: 'coordination/' + finding.id, sequence: 0, config: state.settings,
       }, currentIndex()))
       const shot = await finish()
@@ -347,7 +348,7 @@ export function CoordinationPane({ actorName, onWitness, onPreviewDecision, proj
       if (current === attempt.current) toast.error(error instanceof Error ? error.message : 'Unable to inspect this decision.')
     }
   } : undefined
-  const inspect: Inspect = inspectDecision && ((finding) => void inspectDecision(finding))
+  const inspect: Inspect = inspectDecision && ((finding, subjectId, obstacleId) => void inspectDecision(finding, subjectId, obstacleId))
 
   if (review && onPreviewDecision) {
     return <InspectDecisionPanel onWitness={onWitness} review={review.shot} units={unitSystemOf(review.snapshot)} onPreview={onPreviewDecision} onBack={() => setReview(null)}

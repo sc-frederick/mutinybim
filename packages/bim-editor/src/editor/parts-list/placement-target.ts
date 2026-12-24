@@ -45,16 +45,19 @@ export function catalogTarget(input: {
     const current = plans.get(open.id)
     if (current) return target(current)
   }
-  const openPlans = new Set(tabs.flatMap(tab => tab.kind === 'view' && plans.has(tab.id) ? [tab.id] : []))
+  const openPlans = tabs.flatMap(tab => {
+    const plan = tab.kind === 'view' ? plans.get(tab.id) : undefined
+    return plan ? [plan] : []
+  })
+  const openById = new Map(openPlans.map(plan => [plan.id, plan]))
   // Tabs keep their original positions when revisited. Use visit order first,
   // then the newest still-open tab for restored sessions without a visit log.
-  for (const id of recentPlanIds) if (openPlans.has(id)) return target(plans.get(id)!)
-  for (let i = tabs.length - 1; i >= 0; i--) {
-    const tab = tabs[i]!
-    if (tab.kind !== 'view') continue
-    const plan = plans.get(tab.id)
+  for (const id of recentPlanIds) {
+    const plan = openById.get(id)
     if (plan) return target(plan)
   }
+  const newest = openPlans.at(-1)
+  if (newest) return target(newest)
 
   if (open.kind === 'sheet') {
     // Ignore oversized schedules, legends and deleted viewports. The largest

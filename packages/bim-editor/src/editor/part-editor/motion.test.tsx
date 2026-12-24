@@ -7,7 +7,7 @@ import {
   type PartTypeDefinition as Definition,
 } from '@permitzip/bim-kernel'
 import { MotionTools } from './MotionTools'
-import { addGroup, endpoints, mechanism, motionDrivers, motionIssue, parentChoices, setJointKind } from './motion'
+import { addGroup, endpoints, mechanism, motionDrivers, motionIssue, parentChoices, setJointKind, type MotionDefinition } from './motion'
 
 function panels(): Definition {
   const d = exampleFoldingLeaves()
@@ -16,12 +16,18 @@ function panels(): Definition {
   return { ...d, instanceParams: [], positions: [], model: { ...program, schema: 2 } }
 }
 
+function withMotion(def: Definition): MotionDefinition {
+  const model = mechanism(def)
+  if (!model) throw new Error('Not a solid program')
+  return { ...def, model }
+}
+
 test('one click adds a hinge, without replacing the solid program or promoting the source', () => {
   const def = panels()
-  const first = addGroup(def, 'Door', ['first_leaf'], 'revolute')
+  const first = addGroup(withMotion(def), 'Door', ['first_leaf'], 'revolute')
   const m = mechanism(first.next)!
   expect(def.model).toHaveProperty('schema',2)
-  expect(motionDrivers(setJointKind(first.next,first.id,'fixed'))).toEqual([])
+  expect(motionDrivers(setJointKind(first.next,{id:first.id,name:'Door'},'fixed'))).toEqual([])
   expect(m).toMatchObject({ schema: 3, bodies: [{ features: ['first_leaf'] }], joints: [{ kind: 'revolute', child: first.id }] })
   expect(m.features).toBe(def.model!.features)
   const named = endpoints(first.next, 'angle_1', 0, 90)
@@ -34,7 +40,7 @@ test('one click adds a hinge, without replacing the solid program or promoting t
 })
 
 test('slide applies in millimeters and parent selector excludes descendants and self', () => {
-  const first = addGroup(panels(), 'Slide', ['first_leaf'], 'prismatic')
+  const first = addGroup(withMotion(panels()), 'Slide', ['first_leaf'], 'prismatic')
   const second = addGroup(first.next, 'Handle', ['second_leaf'], 'fixed')
   const m = mechanism(second.next)!
   m.joints[1]!.parent = first.id
@@ -46,8 +52,8 @@ test('slide applies in millimeters and parent selector excludes descendants and 
 })
 
 test('closed-loop controls preserve solved joints and report travel through the free driver', () => {
-  const def = exampleFoldingLeaves()
-  expect(setJointKind(def,'second','prismatic')).toBe(def)
+  const def = withMotion(exampleFoldingLeaves())
+  expect(setJointKind(def,{id:'second',name:'Second leaf'},'prismatic')).toBe(def)
   const preview = jest.fn()
   const change = jest.fn()
   render(<MotionTools def={def} change={change} preview={preview} />)

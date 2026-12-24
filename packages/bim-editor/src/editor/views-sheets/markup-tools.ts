@@ -9,6 +9,7 @@ import {
   type MarkupTool,
   type Vec2,
 } from '@permitzip/bim-kernel'
+import { consecutivePairs } from '@permitzip/bim-kernel/sequences'
 
 /** Classic felt-tip ink colours for human sheet review markups (default red). */
 export const MARKUP_COLOR_SWATCHES: ReadonlyArray<{ readonly color: string; readonly label: string }> = [
@@ -87,17 +88,16 @@ export function applyMarkupShortcut(key: string, inMarkupMode: boolean, brush: M
 export function switchMarkupTool(brush: MarkupBrushState, nextTool: MarkupTool): MarkupBrushState {
   if (brush.tool === nextTool && !brush.eraser) return brush
   const currentPresets = MARKUP_WIDTH_PRESETS[brush.tool]
-  const nextPresets = MARKUP_WIDTH_PRESETS[nextTool]
-  let closestIdx = 1
+  let closest: (typeof currentPresets)[number]['id'] = 'medium'
   let bestDiff = Infinity
-  currentPresets.forEach((p, i) => {
+  for (const p of currentPresets) {
     const d = Math.abs(p.widthMm - brush.widthMm)
     if (d < bestDiff) {
       bestDiff = d
-      closestIdx = i
+      closest = p.id
     }
-  })
-  const nextWidth = nextPresets[closestIdx]?.widthMm ?? nextPresets[1]!.widthMm
+  }
+  const next = MARKUP_WIDTH_PRESETS[nextTool].find((p) => p.id === closest)
   // Highlighter defaults to vivid yellow if the person was on default red marker; marker switches back to red if they were on yellow highlighter.
   const nextColor =
     nextTool === 'highlighter' && brush.color === DEFAULT_MARKER_COLOR
@@ -105,7 +105,7 @@ export function switchMarkupTool(brush: MarkupBrushState, nextTool: MarkupTool):
       : nextTool === 'marker' && brush.tool === 'highlighter' && brush.color === '#eab308'
         ? DEFAULT_MARKER_COLOR
         : brush.color
-  return { ...brush, tool: nextTool, widthMm: nextWidth, color: nextColor, eraser: false }
+  return { ...brush, tool: nextTool, ...(next ? { widthMm: next.widthMm } : {}), color: nextColor, eraser: false }
 }
 
 /** Perpendicular distance from point `p` to segment `a`→`b`. */
@@ -135,25 +135,23 @@ export function simplifyMarkupStroke(points: readonly Vec2[], toleranceMm = 0.55
  * Leaves handwriting, arrows, leaders and irregular sketches untouched.
  */
 export function recognizeSmartShape(points: readonly Vec2[]): { readonly points: Vec2[]; readonly smartShape?: MarkupSmartShape } {
-  if (points.length < 3) return { points: [...points] }
-  const first = points[0]!
-  const last = points[points.length - 1]!
+  const first = points[0]
+  const last = points.at(-1)
+  if (!first || !last || points.length < 3) return { points: [...points] }
 
   let pathLen = 0
   let minX = Infinity
   let minY = Infinity
   let maxX = -Infinity
   let maxY = -Infinity
-  for (let i = 0; i < points.length; i++) {
-    const p = points[i]!
+  let prev: Vec2 | undefined
+  for (const p of points) {
     if (p.x < minX) minX = p.x
     if (p.y < minY) minY = p.y
     if (p.x > maxX) maxX = p.x
     if (p.y > maxY) maxY = p.y
-    if (i > 0) {
-      const prev = points[i - 1]!
-      pathLen += Math.hypot(p.x - prev.x, p.y - prev.y)
-    }
+    if (prev) pathLen += Math.hypot(p.x - prev.x, p.y - prev.y)
+    prev = p
   }
   const bw = maxX - minX
   const bh = maxY - minY
@@ -163,8 +161,8 @@ export function recognizeSmartShape(points: readonly Vec2[]): { readonly points:
   // 1. Straight line (with orthogonal H/V snap within 8°)
   if (chord >= 10 && pathLen <= chord * 1.18) {
     let maxDev = 0
-    for (let i = 1; i < points.length - 1; i++) {
-      const d = pointToSegmentDistance(points[i]!, first, last)
+    for (const p of points.slice(1, -1)) {
+      const d = pointToSegmentDistance(p, first, last)
       if (d > maxDev) maxDev = d
     }
     if (maxDev <= Math.max(2.5, chord * 0.05)) {
@@ -300,6 +298,8 @@ export class LiveStrokePathBuilder {
   private activePrefix = ''
   /** Highest point index `i` whose quadratic curve `Q p[i] mid(p[i],p[i+1])` is already in `activePrefix`. */
   private activeCurveEnd = 0
+  /** Where that curve ends, as text: the exact midpoint a sealed chunk stops at and the next one starts from. */
+  private curveEnd = ''
   private readonly minStepSq: number
   private readonly chunkSize: number
 
@@ -307,17 +307,18 @@ export class LiveStrokePathBuilder {
     const step = opts?.minStepMm ?? 0.45
     this.minStepSq = step * step
     this.chunkSize = Math.max(8, opts?.chunkSize ?? LIVE_STROKE_CHUNK_SIZE)
-    if (start) this.points.push(start)
+    if (start) this.append(start)
   }
 
   /** Append one paper-mm sample in O(1). Returns true if accepted (moved past threshold). */
   append(at: Vec2): boolean {
-    const n = this.points.length
-    if (n > 0) {
-      const prev = this.points[n - 1]!
+    const prev = this.points.at(-1)
+    if (prev) {
       const dx = at.x - prev.x
       const dy = at.y - prev.y
       if (dx * dx + dy * dy < this.minStepSq) return false
+    } else {
+      this.activePrefix = `M${r2(at.x)} ${r2(at.y)}`
     }
     this.points.push(at)
     return true
@@ -330,7 +331,8 @@ export class LiveStrokePathBuilder {
    */
   flush(): LiveStrokeChunkUpdate[] {
     const n = this.points.length
-    if (n < 2 || n === this.lastFlushedLen) return []
+    const last = this.points.at(-1)
+    if (!last || n < 2 || n === this.lastFlushedLen) return []
     const updates: LiveStrokeChunkUpdate[] = []
     // Seal any full chunks first, advancing chunkStart while keeping overlap for C1 continuity.
     while (n - this.chunkStart > this.chunkSize) {
@@ -339,47 +341,20 @@ export class LiveStrokePathBuilder {
       updates.push({ chunkIndex: this.chunkIndex, d: this.activePrefix })
       this.chunkStart = endExclusive - 2
       this.chunkIndex += 1
-      this.activePrefix = ''
+      this.activePrefix = `M${this.curveEnd}`
       this.activeCurveEnd = this.chunkStart
     }
-    const d = this.activeChunkPath(n)
-    updates.push({ chunkIndex: this.chunkIndex, d })
+    this.advanceActivePrefix(n)
+    updates.push({ chunkIndex: this.chunkIndex, d: `${this.activePrefix} L${r2(last.x)} ${r2(last.y)}` })
     this.lastFlushedLen = n
     return updates
   }
 
   private advanceActivePrefix(endExclusive: number): void {
-    const pts = this.points
-    if (this.activePrefix.length === 0) {
-      if (this.chunkStart === 0) {
-        const p0 = pts[0]!
-        this.activePrefix = `M${r2(p0.x)} ${r2(p0.y)}`
-      } else {
-        // Begin at the exact midpoint where the prior sealed chunk ended.
-        const p0 = pts[this.chunkStart]!
-        const p1 = pts[this.chunkStart + 1]!
-        this.activePrefix = `M${r2((p0.x + p1.x) * 0.5)} ${r2((p0.y + p1.y) * 0.5)}`
-      }
-      this.activeCurveEnd = this.chunkStart
+    for (const [cur, next] of consecutivePairs(this.points.slice(this.activeCurveEnd + 1, endExclusive))) {
+      this.curveEnd = `${r2((cur.x + next.x) * 0.5)} ${r2((cur.y + next.y) * 0.5)}`
+      this.activePrefix += ` Q${r2(cur.x)} ${r2(cur.y)} ${this.curveEnd}`
     }
-    const lastCurveIdx = endExclusive - 2
-    for (let i = this.activeCurveEnd + 1; i <= lastCurveIdx; i++) {
-      const cur = pts[i]!
-      const next = pts[i + 1]!
-      this.activePrefix += ` Q${r2(cur.x)} ${r2(cur.y)} ${r2((cur.x + next.x) * 0.5)} ${r2((cur.y + next.y) * 0.5)}`
-    }
-    if (lastCurveIdx > this.activeCurveEnd) this.activeCurveEnd = lastCurveIdx
-  }
-
-  private activeChunkPath(endExclusive: number): string {
-    const pts = this.points
-    if (this.chunkStart === 0 && endExclusive === 2) {
-      const p0 = pts[0]!
-      const p1 = pts[1]!
-      return `M${r2(p0.x)} ${r2(p0.y)} L${r2(p1.x)} ${r2(p1.y)}`
-    }
-    this.advanceActivePrefix(endExclusive)
-    const last = pts[endExclusive - 1]!
-    return `${this.activePrefix} L${r2(last.x)} ${r2(last.y)}`
+    this.activeCurveEnd = Math.max(this.activeCurveEnd, endExclusive - 2)
   }
 }

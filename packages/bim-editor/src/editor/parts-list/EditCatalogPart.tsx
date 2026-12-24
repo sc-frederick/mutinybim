@@ -18,7 +18,7 @@ import { VoltageField, clearRatings, useVoltageValidity, type VoltageValidity } 
 import { PartSnap } from '../part-editor/PartSnap'
 import { usePartHistory } from '../part-editor/use-part-history'
 import { CatalogSize, SizeButtons } from './CatalogSize'
-import type { Axis } from './catalog-dimensions'
+import { axes, type Axis } from './catalog-dimensions'
 import { paramKey } from '../part-editor/draft'
 import { newId } from '../views-sheets/types'
 import { PartElevation } from './PartElevation'
@@ -306,18 +306,18 @@ function nextId(prefix: string, list: readonly { id: string }[]) {
 // Choose the largest exposed piece on the requested side. The overall
 // bounding box centre can be empty on stepped bodies and open curbs.
 function faceCenter(def: Definition, direction: PartConnector['direction']): Vector | null {
-  const axis = direction.findIndex(n => Math.abs(n) === 1)
-  if (axis < 0) return null
-  const sign = direction[axis]!
+  const axis = axes.find(i => Math.abs(direction[i]) === 1)
+  if (axis === undefined) return null
+  const sign = direction[axis]
   try {
     const body = resolveGeometry(def)
     const extreme = sign > 0 ? 'max' : 'min'
     const limit = localBounds(body)[extreme][axis]
     const surfaces = body.map(g => localBounds([g])).filter(b => b[extreme][axis] === limit)
-    const area = (b: typeof surfaces[number]) => b.max.reduce((a, n, i) => i === axis ? a : a * (n - b.min[i]!), 1)
+    const area = (b: typeof surfaces[number]) => axes.reduce<number>((a, i) => i === axis ? a : a * (b.max[i] - b.min[i]), 1)
     const face = surfaces.sort((a,b) => area(b) - area(a))[0]
     if (!face) return null
-    const coordinate = (i: number) => i === axis ? face[extreme][i]! : (face.min[i]! + face.max[i]!) / 2
+    const coordinate = (i: Axis) => i === axis ? face[extreme][i] : (face.min[i] + face.max[i]) / 2
     return [coordinate(0), coordinate(1), coordinate(2)]
   } catch {
     return null
@@ -440,8 +440,8 @@ function inspect(def: Definition) {
     if (!def.typeName.trim() || !def.familyName.trim()) return { error: 'Enter both the type name and family.' }
     const parsed = partTypeDefinitionSchema.safeParse(def)
     if (!parsed.success) {
-      const issue = parsed.error.issues[0]!
-      return { error: issue.path.join(' · ') + ' — ' + issue.message }
+      const [issue] = parsed.error.issues
+      return { error: issue ? issue.path.join(' · ') + ' — ' + issue.message : parsed.error.message }
     }
     const issue = partTypeIssues(def)[0]
     if (issue) return { error: issue.message }
@@ -454,7 +454,7 @@ function inspect(def: Definition) {
       if (!(resolveDim(def, {}, z.depth) > 0)) return { error: z.name + ' needs a positive depth.' }
     }
     const { min, max } = localBounds(body)
-    const extent = max.map((x,i) => numberText(x - min[i]!)).join(' × ') + ' mm'
+    const extent = axes.map(i => numberText(max[i] - min[i])).join(' × ') + ' mm'
     const problem = partTypeImportReport(def).problems[0]
     return { extent, error: problem?.message, port: problem?.connectorId }
   } catch (err) {
@@ -474,9 +474,8 @@ interface Props {
 
 export function EditCatalogPart({ entry, onClose, onSave, onPlace, placementLabel, placed, onOpenSketch }: Props) {
   const [initial] = useState<Definition>(() => ({ ...entry.definition, typeName: entry.definition.typeName.slice(0,190) + ' · Copy' }))
-  const [drafts,setDrafts] = useState([initial])
-  const [step,setStep] = useState(0)
-  const def = drafts[step]!
+  const [history,setHistory] = useState<{ past: Definition[]; def: Definition; future: Definition[] }>({ past: [], def: initial, future: [] })
+  const { past, def, future } = history
   const [partSource, setPartSource] = useState('')
   const [tab,setTab] = useState<Tab>('Parameters')
   const [solid,setSolid] = useState(0)
@@ -493,22 +492,29 @@ export function EditCatalogPart({ entry, onClose, onSave, onPlace, placementLabe
   const [failure,setFailure] = useState<string | null>(null)
   const voltage = useVoltageValidity()
   const check = useMemo(() => inspect(def), [def])
+  const problemPort = check.port
   const solidIndex = Math.max(0, Math.min(solid,def.geometry.length-1))
   const portIndex = Math.max(0, Math.min(port,def.connectors.length-1))
   const pickPort = (id: string) => { setDimension(null); setPort(def.connectors.findIndex(c => c.id === id)); setTab('Ports') }
-  const groupEdit = usePartHistory(() => go(Math.max(0,step-1)), () => go(Math.min(drafts.length-1,step+1)), discard || profiling)
-  function go(next: number) {
+  const groupEdit = usePartHistory(undo, redo, discard || profiling)
+  function show(next: typeof history) {
     setPlacing(false)
     setDimension(null)
     setFailure(null)
     setDiscard(false)
-    setStep(next)
+    setHistory(next)
+  }
+  function undo() {
+    const previous = past.at(-1)
+    show(previous ? { past: past.slice(0,-1), def: previous, future: [def, ...future] } : history)
+  }
+  function redo() {
+    const [next, ...later] = future
+    show(next ? { past: [...past, def], def: next, future: later } : history)
   }
   function update(patch: Partial<Definition>, replacement?: Definition) {
-    const end = groupEdit() && step ? step : step+1
-    const history = drafts.slice(Math.max(0,end-80),end)
-    setDrafts([...history, replacement ?? { ...def, ...patch }])
-    go(history.length)
+    const before = groupEdit() && past.length ? past : [...past, def].slice(-80)
+    show({ past: before, def: replacement ?? { ...def, ...patch }, future: [] })
   }
   function select(kind: 'solid' | 'port', index: number) {
     setPlacing(false)
@@ -523,10 +529,10 @@ export function EditCatalogPart({ entry, onClose, onSave, onPlace, placementLabe
     if (id === 'box' || id === 'cylinder') {
       if (def.geometry.length >= PART_GEOMETRY_LIMIT) return
       const { min,max } = localBounds(resolveGeometry(def))
-      const size = Math.max(10, Math.min(100, Math.round(Math.max(...max.map((n,i) => n-min[i]!))/4)))
+      const size = Math.max(10, Math.min(100, Math.round(Math.max(...axes.map(i => max[i]-min[i]))/4)))
       if (!point) position[2] = max[2] + size/2
       // Put a dropped shape on the visible surface so it stays visible and selectable.
-      if (point) facing.forEach((n,i) => { position[i] = numberText(position[i]! + n*size/2) })
+      if (point) for (const i of axes) position[i] = numberText(position[i] + facing[i]*size/2)
       const shape: PartPrimitive = id === 'box'
         ? { kind: 'box', center: position, size: [size,size,size] }
         : { kind: 'cylinder', axis: 'z', center: position, radius: size/2, height: size }
@@ -570,8 +576,8 @@ export function EditCatalogPart({ entry, onClose, onSave, onPlace, placementLabe
       <header className="flex shrink-0 items-center gap-2 border-b px-3 py-2">
         <Button type="button" variant="ghost" size="sm" aria-label={profiling ? 'Back to part' : placed ? 'Back to drawing' : 'Back to library'} onClick={() => profiling ? setProfile(null) : def !== initial ? setDiscard(true) : onClose()}><ArrowLeft /><span className="hidden md:inline">{profiling ? 'Part' : placed ? 'Drawing' : 'Library'}</span></Button>
         <div className="min-w-0 flex-1 truncate border-l pl-3 text-sm font-semibold">{def.typeName}</div>
-        <Button type="button" size="icon-sm" variant="ghost" aria-label="Undo edit" title="Undo part edit (⌘Z / Ctrl+Z)" disabled={profiling || !step} onClick={() => go(step-1)}><Undo2 /></Button>
-        <Button type="button" size="icon-sm" variant="ghost" aria-label="Redo edit" title="Redo part edit (⇧⌘Z / Ctrl+Shift+Z)" disabled={profiling || step >= drafts.length-1} onClick={() => go(step+1)}><Redo2 /></Button>
+        <Button type="button" size="icon-sm" variant="ghost" aria-label="Undo edit" title="Undo part edit (⌘Z / Ctrl+Z)" disabled={profiling || !past.length} onClick={undo}><Undo2 /></Button>
+        <Button type="button" size="icon-sm" variant="ghost" aria-label="Redo edit" title="Redo part edit (⇧⌘Z / Ctrl+Shift+Z)" disabled={profiling || !future.length} onClick={redo}><Redo2 /></Button>
         <Button type="button" className="max-sm:px-2" variant={onPlace ? 'outline' : 'default'} disabled={!onSave || profiling || !!check.error || !!voltage.error} onClick={() => save()}><Save />{placed ? 'Apply to this part' : 'Save copy'}</Button>
         {onPlace && <Button type="button" disabled={!onSave || profiling || !!check.error || !!voltage.error} onClick={() => save(true)} title={placementLabel ? 'Save and place in ' + placementLabel : undefined}><MousePointer2 />Save &amp; place</Button>}
       </header>
@@ -679,7 +685,7 @@ export function EditCatalogPart({ entry, onClose, onSave, onPlace, placementLabe
           </div>
           <div className="max-h-32 shrink-0 overflow-y-auto border-t px-4 py-3 leading-relaxed text-muted-foreground">
             {check.error || failure ? <div role="alert" className="text-destructive">{check.error || failure}
-              {check.port && <Button type="button" variant="link" size="xs" className="ml-2 h-auto p-0 text-xs text-destructive underline" onClick={() => pickPort(check.port!)}>Inspect port</Button>}
+              {problemPort && <Button type="button" variant="link" size="xs" className="ml-2 h-auto p-0 text-xs text-destructive underline" onClick={() => pickPort(problemPort)}>Inspect port</Button>}
             </div> : placed ? 'Creates a new project type for this placement only. Other parts stay unchanged.' : placementLabel ? <>Save a project copy and place it in <strong>{placementLabel}</strong>. The original stays unchanged.</> : 'Save a project copy. The original stays unchanged.'}
           </div>
         </div>

@@ -35,18 +35,12 @@ function resolveViewLevel(
   if (idx < 0 && typeof refElev === 'number' && Number.isFinite(refElev)) {
     idx = levels.findIndex((l) => Math.abs(l.elevationMm - refElev) < 25)
   }
-  if (idx < 0) return null
+  const level = levels[idx]
+  if (!level) return null
 
-  const base = levels[idx]!.elevationMm
-  let nextTop = Number.POSITIVE_INFINITY
-  for (let i = idx + 1; i < levels.length; i++) {
-    const candidate = levels[i]!.elevationMm
-    if (candidate - base > 2800) {
-      nextTop = candidate - 50
-      break
-    }
-  }
-  return { levelId: levels[idx]!.id, band: [base - 10, nextTop] }
+  const base = level.elevationMm
+  const above = levels.find((l, i) => i > idx && l.elevationMm - base > 2800)
+  return { levelId: level.id, band: [base - 10, above ? above.elevationMm - 50 : Number.POSITIVE_INFINITY] }
 }
 
 function cellCornersModel(cell: ScalarHeatmapCell): readonly [Vec2, Vec2, Vec2, Vec2] {

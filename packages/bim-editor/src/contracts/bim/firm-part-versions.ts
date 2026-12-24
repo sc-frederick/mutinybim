@@ -135,7 +135,8 @@ export function projectPartTypesToSave(def: PartTypeDefinition, baseline: PartTy
     const before = previous.get(typeId)
     if (saved?.kind !== "part_type" || !before) return true
     const old = effective(before)
-    if (!layoutChanged && effective(proposed[index]!.definition) === old
+    const candidate = proposed[index]
+    if (!layoutChanged && candidate && effective(candidate.definition) === old
       && canonicalJson(rows[index]?.values ?? null) === canonicalJson(oldRows[index]?.values ?? null)) return false
     const current = effective(saved.definition)
     if (current !== old && current !== effective(definition)) {

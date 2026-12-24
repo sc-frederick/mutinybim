@@ -21,11 +21,11 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { ToggleGroup, ToggleGroupItem } from '../../ui/toggle-group'
 import { usePortalContainer } from '../../ui/overlay-boundary'
 import { nextRevisionNumber, revisionTableProblem, sheetLayoutCommand } from '../../contracts/building-model/sheet-commands'
-import type { IssueSetResult, PrintSetResult, SetSheetPage } from '../../contracts/bim/drawing-set-results'
-import { fetchSetStatusFrom, issueSetFrom, printSetFrom, type SetStatus } from './drawing-set-client'
+import { readIssued, readPrinted, readStatus, type IssuedSetReceipt, type PrintedSet, type ReadySet } from './drawing-set-answers'
+import { fetchSetStatusFrom, issueSetFrom, printSetFrom } from './drawing-set-client'
 import type { SubmitCommand } from './types'
 import { useEditorHost, useOptionalEditorHost } from '@permitzip/bim-editor/host'
-import { IssueBlockedNotice } from '../code-change/IssueBlockedNotice'
+import { CheckNotice } from '../code-change/CheckNotice'
 import { isoSheetPaperLabel } from './sheet-paper-label'
 
 /**
@@ -238,10 +238,12 @@ function SheetPicker({ sheets, picked, disabled, onChange }: { sheets: readonly 
   )
 }
 
+const fromRevision = (revision: number | undefined, of = '') => (revision === undefined ? '' : ` from ${of}Rev ${revision}`)
+
 /** Use the returned pages, not the preflight or a successful HTTP response, as the output receipt. */
 function SetPages({ revision, pages, requested, action }: {
-  revision: number
-  pages: readonly (SetSheetPage & { readonly revision?: string | null })[]
+  revision: number | undefined
+  pages: PrintedSet['sheets']
   requested: readonly string[]
   action: 'Printed' | 'Issued'
 }) {
@@ -249,10 +251,10 @@ function SetPages({ revision, pages, requested, action }: {
   const notConfirmed = requested.filter((number) => !returned.has(number))
   return (
     <div className="flex flex-col gap-2" data-testid="drawing-set-receipt">
-      <p className="text-xs text-muted-foreground">{pages.length} confirmed {pages.length === 1 ? 'page' : 'pages'} from saved model Rev {revision}.</p>
+      <p className="text-xs text-muted-foreground">{pages.length} confirmed {pages.length === 1 ? 'page' : 'pages'}{fromRevision(revision, 'saved model ')}.</p>
       <ol className="flex max-h-44 flex-col gap-1.5 overflow-y-auto rounded-md border p-2" aria-label={`${action} pages`}>
-        {pages.map((sheet) => <li key={sheet.page} className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs">
-          <Badge variant="secondary">{action} · Page {sheet.page}</Badge>
+        {pages.map((sheet, i) => <li key={i} className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs">
+          <Badge variant="secondary">{action}{sheet.page === undefined ? '' : ` · Page ${sheet.page}`}</Badge>
           <span className="min-w-0 break-words"><strong>{sheet.number}</strong> {sheet.title}{sheet.revision ? ` · Sheet rev ${sheet.revision}` : ''}</span>
         </li>)}
       </ol>
@@ -440,7 +442,7 @@ export function PrintSetDialog({ projectId, modelId, model, save, onCancel }: { 
   const [picked, setPicked] = useState<Set<string>>(() => new Set(sheets.map((s) => s.id)))
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [printed, setPrinted] = useState<Extract<PrintSetResult, { status: 'printed' }> | null>(null)
+  const [printed, setPrinted] = useState<PrintedSet | null>(null)
   const [submitted, setSubmitted] = useState<readonly string[]>([])
   const { list, selected } = sheetSelection(sheets, picked)
   const run = async () => {
@@ -451,11 +453,11 @@ export function PrintSetDialog({ projectId, modelId, model, save, onCancel }: { 
       const notSaved = await saveFirst(save)
       if (notSaved) return setError(notSaved)
       setBusy('Drawing the set…')
-      const result = await printSetFrom(drawingSets, projectId, modelId, { sheets: list })
+      const result = readPrinted(await printSetFrom(drawingSets, projectId, modelId, { sheets: list }))
       if (result.status === 'refused') return setError(result.message)
       setSubmitted(selected.map((s) => s.number))
       setPrinted(result)
-      toast.success(`Printed ${result.sheets.length} sheet${result.sheets.length === 1 ? '' : 's'} from Rev ${result.revision}.`)
+      toast.success(`Printed ${result.sheets.length} sheet${result.sheets.length === 1 ? '' : 's'}${fromRevision(result.revision)}.`)
     } catch (err) {
       console.error('[PrintSetDialog] printing the set failed', err)
       setError(err instanceof Error ? err.message : "The set couldn't be printed. Try again.")
@@ -478,13 +480,13 @@ export function PrintSetDialog({ projectId, modelId, model, save, onCancel }: { 
             {printed.titleBlockNote && <p className="text-xs text-warning-700">{printed.titleBlockNote}</p>}
             {printed.backgroundsMissing.length > 0 && <p className="text-xs text-warning-700">Printed without some linked backgrounds: {printed.backgroundsMissing.join('; ')}</p>}
             {printed.printNotes.map((note) => <p key={note} className="text-xs text-warning-700">{note}</p>)}
-            <Button asChild variant="outline" className="self-start">
+            {printed.downloadUrl && <Button asChild variant="outline" className="self-start">
               <a href={printed.downloadUrl} target="_blank" rel="noopener noreferrer" data-testid="print-set-download">
                 <Download data-icon="inline-start" />
                 Open the PDF
               </a>
-            </Button>
-            <p className="text-xs text-muted-foreground">The link works for {Math.round(printed.expiresInSeconds / 60)} minutes.</p>
+            </Button>}
+            {printed.downloadUrl && printed.expiresInSeconds !== undefined && <p className="text-xs text-muted-foreground">The link works for {Math.round(printed.expiresInSeconds / 60)} minutes.</p>}
           </div>
         ) : (
           <div className="flex flex-col gap-3">
@@ -544,7 +546,7 @@ function ModelIssueSetDialog({ projectId, modelId, model, save, canIssue, blocke
   const [revText, setRevText] = useState('ISSUED FOR PERMIT')
   const [accepted, setAccepted] = useState(false)
   const qualityReport = useMemo(() => runPrePrintQualityGate(model), [model])
-  const [issued, setIssued] = useState<Extract<IssueSetResult, { status: 'issued' | 'already_issued' }> | null>(null)
+  const [issued, setIssued] = useState<IssuedSetReceipt | null>(null)
   const [submitted, setSubmitted] = useState<readonly string[]>([])
   const [verifyIssue, setVerifyIssue] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -555,7 +557,7 @@ function ModelIssueSetDialog({ projectId, modelId, model, save, canIssue, blocke
   const request = useMemo(() => ({
     ...sheetSelection(sheets, picked), drawingSets, revision: model.revision, pending, waitForSaved, checkRun,
   }), [sheets, picked, drawingSets, model.revision, pending, waitForSaved, checkRun])
-  const [answer, setAnswer] = useState<{ request: typeof request; status: SetStatus } | null>(null)
+  const [answer, setAnswer] = useState<{ request: typeof request; status: ReadySet } | null>(null)
   const [failure, setFailure] = useState<{ request: typeof request; message: string } | null>(null)
   const status = answer?.status
   const { list, selected } = request
@@ -583,10 +585,11 @@ function ModelIssueSetDialog({ projectId, modelId, model, save, canIssue, blocke
         if (notSaved) return fail(notSaved)
         // The pending count will trigger a fresh check against the saved revision.
         if (pending > 0) return
-        const next = await fetchSetStatusFrom(drawingSets, projectId, modelId, list)
+        const body = await fetchSetStatusFrom(drawingSets, projectId, modelId, list)
         if (!live) return
-        const check = next.check
-        if (check.status === 'refused') return fail(check.message)
+        const next = readStatus(body)
+        if (next.status === 'refused') return fail(next.message)
+        const { check } = next
         if (check.revision < request.revision || check.sheets.length !== selected.length ||
           check.sheets.some((s, i) => s.number !== selected[i]?.number || s.title !== selected[i]?.title)) {
           return fail('The saved set differs from the selected sheets. Wait for the model to sync, then check again.')
@@ -608,7 +611,8 @@ function ModelIssueSetDialog({ projectId, modelId, model, save, canIssue, blocke
     }
   }, [projectId, modelId, request, issued, busy])
 
-  const ready = status?.check.status === 'ready' ? status.check : null
+  const ready = status?.check ?? null
+  const lastPrint = status?.history?.lastPrint
   /** The check on screen is finished and answers for the sheets picked now. */
   const current = pending === 0 && answer?.request === request
   const checkError = failure?.request === request ? failure.message : null
@@ -620,17 +624,17 @@ function ModelIssueSetDialog({ projectId, modelId, model, save, canIssue, blocke
     setBusy(true)
     setIssueError(null)
     try {
-      const result = await issueSetFrom(drawingSets, projectId, modelId, {
+      const result = readIssued(await issueSetFrom(drawingSets, projectId, modelId, {
         name: name.trim(),
         expectedRevision: ready.revision,
         ...(list ? { sheets: list } : {}),
         ...(addRow ? { addRevision: { number: revNumber.trim(), date: revDate.trim(), description: revText.trim() } } : {}),
         ...(differs ? { acceptChangesSincePrint: accepted } : {}),
-      })
-      if (result.status === 'issued' || result.status === 'already_issued') {
+      }))
+      if (result.status !== 'refused') {
         setSubmitted(ready.sheets.map((s) => s.number))
         setIssued(result)
-        toast.success(result.message)
+        toast.success(result.message ?? 'The set is issued.')
       } else {
         setIssueError(result.message)
       }
@@ -662,17 +666,17 @@ function ModelIssueSetDialog({ projectId, modelId, model, save, canIssue, blocke
         </SetDialogHeader>
         {issued ? (
           <div className="flex flex-col gap-2 text-sm" data-testid="issue-set-result">
-            <p>{issued.message}</p>
+            {issued.message && <p>{issued.message}</p>}
             <SetPages action="Issued" revision={issued.revision} pages={issued.sheets} requested={submitted} />
-            <Button asChild variant="outline" className="self-start">
+            {issued.downloadUrl && <Button asChild variant="outline" className="self-start">
               <a href={issued.downloadUrl} target="_blank" rel="noopener noreferrer" data-testid="issue-set-download">
                 <Download data-icon="inline-start" />
                 Open the issued PDF
               </a>
-            </Button>
+            </Button>}
             {/* V10: each sheet's Verify page and own PDF. */}
             {IssuedSheetLinks ? (
-              <IssuedSheetLinks modelRef={projectId} issueId={issued.issueId} />
+              issued.issueId && <IssuedSheetLinks modelRef={projectId} issueId={issued.issueId} />
             ) : (
               <p className="text-xs text-muted-foreground" data-testid="issued-sheet-links-unavailable">{NO_ISSUED_SHEET_LINKS}</p>
             )}
@@ -702,11 +706,11 @@ function ModelIssueSetDialog({ projectId, modelId, model, save, canIssue, blocke
                   <AlertTitle>{differs ? 'Changed since the last print' : 'Matches the last print'}</AlertTitle>
                   <AlertDescription>
                     <p>{ready.message}</p>
-                    {status?.history.lastPrint && (
+                    {lastPrint && (
                       <p className="text-xs">
-                        Last set print: Rev {status.history.lastPrint.modelRevision}, {when(status.history.lastPrint.printedAt)}
-                        {status.history.lastPrint.printedByName ? ` by ${status.history.lastPrint.printedByName}` : ''}.{' '}
-                        <a className="underline" href={status.history.lastPrint.downloadUrl} target="_blank" rel="noopener noreferrer">Open it</a>
+                        Last set print{lastPrint.modelRevision === undefined ? '' : `: Rev ${lastPrint.modelRevision}`}{lastPrint.printedAt ? `, ${when(lastPrint.printedAt)}` : ''}
+                        {lastPrint.printedByName ? ` by ${lastPrint.printedByName}` : ''}.{' '}
+                        {lastPrint.downloadUrl && <a className="underline" href={lastPrint.downloadUrl} target="_blank" rel="noopener noreferrer">Open it</a>}
                       </p>
                     )}
                     {differs && (
@@ -724,7 +728,7 @@ function ModelIssueSetDialog({ projectId, modelId, model, save, canIssue, blocke
                   </AlertDescription>
                 </Alert>
                 {/* C10: approvals checked against an older rule block a reissue until their signer acts. */}
-                {status?.codeCheck && <IssueBlockedNotice check={status.codeCheck} />}
+                {status?.codeCheck && <CheckNotice check={status.codeCheck} />}
               </div>
             </div>
             <Field>
@@ -759,21 +763,22 @@ function ModelIssueSetDialog({ projectId, modelId, model, save, canIssue, blocke
               onChange={pick}
             />
             <p className={current ? 'text-xs text-muted-foreground' : 'invisible text-xs text-muted-foreground'}>Issues from saved Rev {ready.revision}. If anyone saves before you press Issue, nothing is issued and you&apos;re asked to check again.</p>
-            {status && status.history.issues.length > 0 && (
+            {status?.history && status.history.issues.length > 0 && (
               <FieldSet>
                 <FieldLegend variant="label">Earlier issues</FieldLegend>
                 <ul className="flex flex-col gap-1 text-xs" data-testid="issue-history">
-                  {status.history.issues.map((i) => (
-                    <li key={i.issueId}>
-                      <a className="underline" href={i.downloadUrl} target="_blank" rel="noopener noreferrer">{i.name}</a>, Rev {i.modelRevision}, {when(i.issuedAt)}
-                      {i.issuedByName ? ` by ${i.issuedByName}` : ''} ({i.sheets.length} sheet{i.sheets.length === 1 ? '' : 's'})
+                  {status.history.issues.map(({ issueId, name = 'Unnamed issue', downloadUrl, modelRevision, issuedAt, issuedByName, sheets }, i) => (
+                    <li key={issueId ?? i}>
+                      {downloadUrl ? <a className="underline" href={downloadUrl} target="_blank" rel="noopener noreferrer">{name}</a> : name}
+                      {modelRevision === undefined ? '' : `, Rev ${modelRevision}`}{issuedAt ? `, ${when(issuedAt)}` : ''}
+                      {issuedByName ? ` by ${issuedByName}` : ''}{sheets ? ` (${sheets.length} sheet${sheets.length === 1 ? '' : 's'})` : ''}
                       {/* V10: the issue's Verify pages, on demand. */}
-                      {IssuedSheetLinks && (
-                        <Button variant="link" size="sm" onClick={() => setVerifyIssue(verifyIssue === i.issueId ? null : i.issueId)} aria-expanded={verifyIssue === i.issueId} data-testid="issue-history-verify">
-                          {verifyIssue === i.issueId ? 'Hide Verify pages' : 'Verify pages'}
+                      {IssuedSheetLinks && issueId && (
+                        <Button variant="link" size="sm" onClick={() => setVerifyIssue(verifyIssue === issueId ? null : issueId)} aria-expanded={verifyIssue === issueId} data-testid="issue-history-verify">
+                          {verifyIssue === issueId ? 'Hide Verify pages' : 'Verify pages'}
                         </Button>
                       )}
-                      {IssuedSheetLinks && verifyIssue === i.issueId && <IssuedSheetLinks modelRef={projectId} issueId={i.issueId} withdraw={{ issueName: i.name, disabledReason: canIssue ? null : blockedReason }} />}
+                      {IssuedSheetLinks && issueId && verifyIssue === issueId && <IssuedSheetLinks modelRef={projectId} issueId={issueId} withdraw={{ issueName: name, disabledReason: canIssue ? null : blockedReason }} />}
                     </li>
                   ))}
                 </ul>

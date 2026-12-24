@@ -118,18 +118,22 @@ export function sectionDraft(def: PartTypeDefinition, tool: SectionTool, index?:
   }
 }
 
-/** Like the script kit, draw tangent lines and counterclockwise arcs. */
-export function sweepSketch(id: string, name: string, segments: Segment[], axis: PlaneAxis, start: number): Sketch {
+type RoutePoint = Sketch['points'][number] & { u: number; v: number }
+
+/** The points of a built path, leg by leg. A bend has the center it turns around. */
+export function sweepRoute(segments: Segment[], axis: PlaneAxis, start: number) {
   let u = axis === 'x' ? start : 0, v = axis === 'x' ? 0 : start
   let du = axis === 'x' ? 1 : 0, dv = axis === 'x' ? 0 : 1
-  const s: Sketch = { id, name, plane: axis === 'z' ? 'center_fb' : 'base', points: [{ id: 'p0', u, v }], entities: [], constraints: [] }
-  for (const [i, { length, turn, angle }] of segments.entries()) {
+  const first: RoutePoint = { id: 'p0', u, v }
+  const legs: (Segment & { from: RoutePoint; to: RoutePoint; center?: RoutePoint })[] = []
+  let from = first
+  for (const [i, segment] of segments.entries()) {
+    const { length, turn, angle } = segment
     if (!(length > 0)) throw new Error('Use a positive length or bend radius.')
-    const a = 'p' + i, b = 'p' + (i + 1), edge = 'leg' + i
+    let center: RoutePoint | undefined
     if (turn === 'straight') {
       u += du * length
       v += dv * length
-      s.entities.push({ id: edge, kind: 'line', a, b })
     } else {
       if (!(angle > 0 && angle <= 180)) throw new Error('Bends must be greater than 0° and at most 180°.')
       const sign = turn === 'left' ? 1 : -1
@@ -138,13 +142,25 @@ export function sweepSketch(id: string, name: string, segments: Segment[], axis:
       const cos = Math.cos(theta), sin = Math.sin(theta)
       ;[u, v] = [x + cos * (u - x) - sin * (v - y), y + sin * (u - x) + cos * (v - y)]
       ;[du, dv] = [cos * du - sin * dv, sin * du + cos * dv]
-      const center = 'c' + i
-      s.points.push({ id: center, u: x, v: y })
-      s.entities.push({ id: edge, kind: 'arc', center, start: sign > 0 ? a : b, end: sign > 0 ? b : a })
+      center = { id: 'c' + i, u: x, v: y }
     }
-    s.points.push({ id: b, u, v })
+    const to = { id: 'p' + (i + 1), u, v }
+    legs.push({ ...segment, from, to, center })
+    from = to
   }
-  return s
+  return { start: first, legs }
+}
+
+/** Like the script kit, draw tangent lines and counterclockwise arcs. */
+export function sweepSketch(id: string, name: string, segments: Segment[], axis: PlaneAxis, start: number): Sketch {
+  const route = sweepRoute(segments, axis, start)
+  return {
+    id, name, plane: axis === 'z' ? 'center_fb' : 'base', constraints: [],
+    points: [route.start, ...route.legs.flatMap(({ center, to }) => center ? [center, to] : [to])],
+    entities: route.legs.map(({ from, to, center, turn }, i) => center
+      ? { id: 'leg' + i, kind: 'arc', center: center.id, start: turn === 'left' ? from.id : to.id, end: turn === 'left' ? to.id : from.id }
+      : { id: 'leg' + i, kind: 'line', a: from.id, b: to.id }),
+  }
 }
 
 export function applySections(def: PartTypeDefinition, d: SectionDraft, index?: number): PartTypeDefinition {

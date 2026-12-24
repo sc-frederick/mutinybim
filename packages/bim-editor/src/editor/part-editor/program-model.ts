@@ -34,21 +34,15 @@ export function sketchControls(program: Program): PartModel {
 // construction geometry and must never be counted as a closed profile.
 function loopsOf(sketch: Sketch) {
   const loops: {edges:string[]}[] = []
-  const chains: {ends:Set<string>;edges:string[]}[] = []
+  let chains: {ends:Set<string>;edges:string[]}[] = []
   for (const e of sketch.entities) {
     if (e.kind === 'line' && e.construction) continue
     if (e.kind !== 'line' && e.kind !== 'arc') { loops.push({edges:[e.id]}); continue }
     const a = e.kind === 'line' ? e.a : e.start
     const b = e.kind === 'line' ? e.b : e.end
-    const chain = {ends:new Set([a,b]),edges:[e.id]}
-    for (let i=chains.length-1; i>=0; i--) {
-      const c = chains[i]!
-      if (!c.ends.has(a) && !c.ends.has(b)) continue
-      chains.splice(i,1)
-      c.ends.forEach(v => chain.ends.add(v))
-      chain.edges.unshift(...c.edges)
-    }
-    chains.push(chain)
+    const joined = chains.filter(c => c.ends.has(a) || c.ends.has(b))
+    chains = chains.filter(c => !joined.includes(c))
+    chains.push({ends:new Set([a,b,...joined.flatMap(c => [...c.ends])]),edges:[...joined.flatMap(c => c.edges),e.id]})
   }
   return [...loops,...chains.map(({edges}) => ({edges}))]
 }
@@ -72,11 +66,10 @@ export function writeSketchControls(program: Program, next: PartModel): Program 
   for (const s of next.sketches) {
     const before = oldSketches.get(s.id)
     if (!before || before.entities === s.entities) continue
-    const own = profiles.filter(p => p.sketch === s.id)
-    if (own.length !== 1) continue
+    const [p,...others] = profiles.filter(p => p.sketch === s.id)
+    if (!p || others.length) continue
     const existing = new Set(before.entities.map(e => e.id))
     const added = loopsOf(s).filter(l => l.edges.every(id => !existing.has(id)))
-    const p = own[0]!
     if (added.length) profiles[profiles.indexOf(p)] = {...p,holes:[...(p.holes ?? []),...added]}
   }
   let seq = 1
@@ -85,7 +78,8 @@ export function writeSketchControls(program: Program, next: PartModel): Program 
     const {sketch,...body} = f
     const match = profiles.find(p => p.id === prior && p.sketch === sketch) ?? profiles.find(p => p.sketch === sketch)
     if (match) return {...body,profile:match.id}
-    const drawing = sketches.find(s => s.id === sketch)!
+    const drawing = sketches.find(s => s.id === sketch)
+    if (!drawing) throw new Error('The sketch for '+f.name+' is missing.')
     const [outer,...holes] = loopsOf(drawing)
     while (ids.has('profile'+seq)) seq++
     const id = 'profile'+seq++

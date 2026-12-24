@@ -64,7 +64,7 @@ it('stops on a broken, disjoint or cross-system continuation and measures a flex
 it('honours waypoint times, captured aim and end positions', () => {
   const shots = defaultFlight(camera)
   const final = { ...shots[2]!, target: { x: 1250, y: 600, z: 400 }, seconds: 12 }
-  const edited = [shots[0]!, shots[1]!, final]
+  const edited = [shots[0]!, shots[1]!, final] as const
   expect(validFlight(edited)).toBe(true)
   expect(validFlight([edited[0]!, { ...final, seconds: 0 }])).toBe(false)
   expect(flightPose(edited, 4)).toMatchObject({ eye: shots[1]!.eye, target: shots[1]!.target })

@@ -1,6 +1,7 @@
 'use client'
 
 import { FileCheck2 } from 'lucide-react'
+import type { PDFDocumentLoadingTask, PDFPageProxy } from 'pdfjs-dist'
 import { createPortal } from 'react-dom'
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import type { SheetScene } from '@permitzip/bim-kernel'
@@ -150,41 +151,17 @@ function releaseCanvas(canvas: HTMLCanvasElement | null): void {
   canvas.height = 0
 }
 
-interface PdfPageLike {
-  getViewport(params: { scale: number; offsetX?: number; offsetY?: number }): { readonly width: number; readonly height: number }
-  render(params: { canvas: HTMLCanvasElement; canvasContext: CanvasRenderingContext2D; viewport: unknown; intent: 'print' }): {
-    readonly promise: Promise<void>
-    cancel(): void
-  }
-}
-
-interface PdfDocLike {
-  getPage(pageNumber: number): Promise<PdfPageLike>
-  destroy?: () => Promise<void>
-}
-
-interface PdfLoadingTaskLike {
-  readonly promise: Promise<PdfDocLike>
-  destroy?: () => Promise<void>
-}
-
 interface CachedPdfDoc {
   readonly scene: SheetScene
   readonly title: string
   readonly images: SheetImageSource | null
-  readonly promise: Promise<{ readonly page: PdfPageLike; readonly base: { readonly width: number; readonly height: number } }>
+  readonly promise: Promise<{ readonly page: PDFPageProxy; readonly base: { readonly width: number; readonly height: number } }>
   destroy(): void
 }
 
-function destroyPdfHandle(loadingTask: PdfLoadingTaskLike | null, doc: PdfDocLike | null): void {
-  // pdfjs-dist v6 removed PDFDocumentProxy.destroy() in favor of loadingTask.destroy().
-  if (loadingTask && typeof loadingTask.destroy === 'function') {
-    void Promise.resolve(loadingTask.destroy()).catch(() => undefined)
-    return
-  }
-  if (doc && typeof doc.destroy === 'function') {
-    void Promise.resolve(doc.destroy()).catch(() => undefined)
-  }
+/** Destroying the loading task also releases its document. */
+function destroyPdfTask(task: PDFDocumentLoadingTask): void {
+  void task.destroy().catch(() => undefined)
 }
 
 /**
@@ -281,14 +258,12 @@ export function PrintedPdfLayer({
           if (!cached || cached.scene !== scene || cached.title !== title || cached.images !== images) {
             cached?.destroy()
             let destroyed = false
-            let loadingTask: PdfLoadingTaskLike | null = null
-            let loadedDoc: PdfDocLike | null = null
+            let loadingTask: PDFDocumentLoadingTask | null = null
             const destroy = () => {
               if (destroyed) return
               destroyed = true
-              destroyPdfHandle(loadingTask, loadedDoc)
+              if (loadingTask) destroyPdfTask(loadingTask)
               loadingTask = null
-              loadedDoc = null
             }
             const promise = (async () => {
               // Load the viewer alongside the writer and fonts on a cold page.
@@ -299,21 +274,20 @@ export function PrintedPdfLayer({
               ])
               if (destroyed) throw new Error('Cancelled')
               pdfjs.GlobalWorkerOptions.workerSrc = PDF_WORKER_SRC
-              const nextTask = pdfjs.getDocument({ data: bytes }) as unknown as PdfLoadingTaskLike
+              const nextTask = pdfjs.getDocument({ data: bytes })
               loadingTask = nextTask
               if (destroyed) {
-                destroyPdfHandle(nextTask, null)
+                destroyPdfTask(nextTask)
                 throw new Error('Cancelled')
               }
               const doc = await nextTask.promise
-              loadedDoc = doc
               if (destroyed) {
-                destroyPdfHandle(nextTask, doc)
+                destroyPdfTask(nextTask)
                 throw new Error('Cancelled')
               }
               const page = await doc.getPage(1)
               if (destroyed) {
-                destroyPdfHandle(nextTask, doc)
+                destroyPdfTask(nextTask)
                 throw new Error('Cancelled')
               }
               const base = page.getViewport({ scale: 1 })

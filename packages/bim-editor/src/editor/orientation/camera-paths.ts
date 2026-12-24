@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { fittingBody, flexPoints, type ModelState, type Point3, type PortRef, type RunFitting, type RunSegment, type View3dCamera } from '@permitzip/bim-kernel'
+import { consecutivePairs, last, type NonEmpty } from '@permitzip/bim-kernel/sequences'
 
 export type CameraPose = Pick<View3dCamera, 'eye' | 'target'>
 export type Waypoint = CameraPose & { readonly seconds: number }
@@ -14,22 +15,29 @@ const mix = (a: Point3, b: Point3, t: number): Point3 => ({
 
 /** Distances include vertical travel and every vertex on a flexible run. */
 function measured(points: readonly Point3[]) {
-  const stations = [0]
-  for (let i = 1; i < points.length; i++) stations.push(stations[i - 1]! + distance(points[i - 1]!, points[i]!))
-  return { points, stations, length: stations[stations.length - 1]! }
+  const vertices: { readonly point: Point3; readonly station: number }[] = []
+  let length = 0
+  let previous: Point3 | undefined
+  for (const point of points) {
+    if (previous) length += distance(previous, point)
+    vertices.push({ point, station: length })
+    previous = point
+  }
+  return { points, vertices, length }
 }
 type MeasuredPath = ReturnType<typeof measured>
 
 export function pointAlong(path: MeasuredPath, at: number): Point3 {
-  const { points, stations } = path
-  let lo = 0, hi = points.length - 1
+  const { vertices } = path
+  let lo = 0, hi = vertices.length - 1
   while (hi - lo > 1) {
     const mid = (lo + hi) >> 1
-    if (stations[mid]! <= at) lo = mid
+    if (vertices[mid]!.station <= at) lo = mid
     else hi = mid
   }
-  const t = Math.max(0, Math.min(1, (at - stations[lo]!) / (stations[hi]! - stations[lo]! || 1)))
-  return mix(points[lo]!, points[hi]!, t)
+  const a = vertices[lo]!, b = vertices[hi]!
+  const t = Math.max(0, Math.min(1, (at - a.station) / (b.station - a.station || 1)))
+  return mix(a.point, b.point, t)
 }
 
 function fittingCenterline(
@@ -42,16 +50,16 @@ function fittingCenterline(
   const tube = body.tubes[0]
   const inFace = body.faces[incoming.id]?.center
   const outFace = body.faces[outgoing.id]?.center
-  if (!tube || tube.rings.length < 2 || !inFace || !outFace) return null
-  const first = tube.rings[0]!.center
-  const last = tube.rings[tube.rings.length - 1]!.center
-  const forward = distance(first, inFace) + distance(last, outFace) <= distance(last, inFace) + distance(first, outFace)
-  const ordered = forward ? tube.rings : [...tube.rings].reverse()
-  if (distance(ordered[0]!.center, inFace) > 1 || distance(ordered[ordered.length - 1]!.center, outFace) > 1) return null
+  const first = tube?.rings[0]?.center
+  const final = tube?.rings.at(-1)?.center
+  if (!tube || tube.rings.length < 2 || !first || !final || !inFace || !outFace) return null
+  const forward = distance(first, inFace) + distance(final, outFace) <= distance(final, inFace) + distance(first, outFace)
+  const [start, end] = forward ? [first, final] : [final, first]
+  if (distance(start, inFace) > 1 || distance(end, outFace) > 1) return null
   return {
     cutIn: Math.max(0, body.takeoffs[incoming.id] ?? 0),
     cutOut: Math.max(0, body.takeoffs[outgoing.id] ?? 0),
-    points: ordered.map(r => r.center),
+    points: (forward ? tube.rings : [...tube.rings].reverse()).map(r => r.center),
   }
 }
 
@@ -74,10 +82,8 @@ export function traceCameraRoute(model: ModelState, first: RunSegment, entry: Ru
   const junction = (f: RunFitting) => f.fittingType === 'tee' || f.fittingType === 'tap' || f.fittingType === 'wye'
   const appendSlice = (path: MeasuredPath, fromAt: number, toAt: number, reverse: boolean) => {
     append(pointAlong(path, fromAt))
-    for (let i = 0; i < path.points.length; i++) {
-      const index = reverse ? path.points.length - 1 - i : i
-      const s = path.stations[index]!
-      if (reverse ? (s < fromAt && s > toAt) : (s > fromAt && s < toAt)) append(path.points[index]!)
+    for (const { point, station: s } of reverse ? [...path.vertices].reverse() : path.vertices) {
+      if (reverse ? (s < fromAt && s > toAt) : (s > fromAt && s < toAt)) append(point)
     }
     append(pointAlong(path, toAt))
   }
@@ -187,14 +193,15 @@ export function defaultFlight(camera: CameraPose): Waypoint[] {
 }
 
 export function validFlight(shots: readonly Waypoint[]): shots is readonly [Waypoint, Waypoint, ...Waypoint[]] {
-  return shots.length >= 2 && shots.every((s, i) => Number.isFinite(s.seconds) && (i ? s.seconds > shots[i - 1]!.seconds : s.seconds === 0)
-    && [s.eye, s.target].every(p => [p.x, p.y, p.z].every(Number.isFinite)) && distance(s.eye, s.target) > 1)
+  return shots.length >= 2 && shots[0]?.seconds === 0 && consecutivePairs(shots).every(([a, b]) => b.seconds > a.seconds)
+    && shots.every(s => Number.isFinite(s.seconds) && [s.eye, s.target].every(p => [p.x, p.y, p.z].every(Number.isFinite)) && distance(s.eye, s.target) > 1)
 }
 
-export function flightPose(shots: readonly Waypoint[], seconds: number): CameraPose {
+export function flightPose(shots: NonEmpty<Waypoint>, seconds: number): CameraPose {
   const next = shots.findIndex(s => s.seconds >= seconds)
-  if (next <= 0) return shots[next === 0 ? 0 : shots.length - 1]!
-  const a = shots[next - 1]!, b = shots[next]!
+  const a = shots[next - 1], b = shots[next]
+  if (!b) return last(shots)
+  if (!a) return b
   if (seconds === b.seconds) return b
   const t = (seconds - a.seconds) / (b.seconds - a.seconds)
   const ease = t * t * (3 - 2 * t)

@@ -413,7 +413,7 @@ export function snapOnPaper(
     const len2 = ux * ux + uy * uy
     if (len2 < 1) continue
 
-    projectedSegs.push({ seg, floor: f, a, b, da, db, len2 })
+    if (projectedSegs.length < MAX_INTERSECTION_CANDIDATES) projectedSegs.push({ seg, floor: f, a, b, da, db, len2 })
 
     // Midpoint (t = 0.5)
     const mid: RunPoint = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 }
@@ -450,11 +450,10 @@ export function snapOnPaper(
   }
 
   // 3. Pairwise centerline intersections across local segments (strictly capped to O(1)).
-  const cap = Math.min(projectedSegs.length, MAX_INTERSECTION_CANDIDATES)
-  for (let i = 0; i < cap; i++) {
-    const s1 = projectedSegs[i]!
-    for (let j = i + 1; j < cap; j++) {
-      const s2 = projectedSegs[j]!
+  for (const [i, s1] of projectedSegs.entries()) {
+    for (let j = i + 1; j < projectedSegs.length; j++) {
+      const s2 = projectedSegs[j]
+      if (!s2) continue
       const hit = segmentIntersection2D(s1.da, s1.db, s2.da, s2.db, toleranceMm)
       if (!hit) continue
       const tA = Math.min(1, Math.max(0, hit.tA))

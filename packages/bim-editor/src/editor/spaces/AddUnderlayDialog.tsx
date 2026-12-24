@@ -27,7 +27,8 @@ import { Label } from '../../ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select'
 import { Skeleton } from '../../ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../ui/tabs'
-import type { UnderlayCandidate } from '../../contracts/bim/underlays/formats'
+import type { UnderlayCandidate, UnderlayPageInfo } from '../../contracts/bim/underlays/formats'
+import { whyUnavailable } from '../../contracts/bim/underlays/schemas'
 import { newElementId } from '../placement'
 import { useEditorHost } from '@permitzip/bim-editor/host'
 import { underlayPageInfoFrom, useUnderlayCandidatesFrom } from './use-underlays'
@@ -83,7 +84,7 @@ export function AddUnderlayDialog({ open, onOpenChange, projectId, model, levelI
   // Workspace tab state
   const [picked, setPicked] = useState<UnderlayCandidate | null>(null)
   const [page, setPage] = useState('1')
-  const [pageCount, setPageCount] = useState<number | null>(null)
+  const [pageCount, setPageCount] = useState<number | 'reading' | 'not given'>('reading')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -141,7 +142,7 @@ export function AddUnderlayDialog({ open, onOpenChange, projectId, model, levelI
       defaultsApplied.current = false
       setPicked(null)
       setPage('1')
-      setPageCount(null)
+      setPageCount('reading')
       setError(null)
       setLocalParsed(null)
       setReload(null)
@@ -173,13 +174,13 @@ export function AddUnderlayDialog({ open, onOpenChange, projectId, model, levelI
 
   useEffect(() => {
     if (!picked || picked.format !== 'pdf') {
-      setPageCount(picked ? 1 : null)
+      setPageCount(picked ? 1 : 'reading')
       return
     }
     let live = true
-    setPageCount(null)
+    setPageCount('reading')
     underlayPageInfoFrom(underlays, projectId, picked.fileId, 1)
-      .then((info) => live && setPageCount(info.pageCount))
+      .then((info: Partial<UnderlayPageInfo>) => live && setPageCount(info.pageCount ?? 'not given'))
       .catch((err: unknown) => {
         console.error('[AddUnderlayDialog] reading the PDF failed', { fileId: picked.fileId, err })
         if (live) setError(err instanceof Error ? err.message : String(err))
@@ -337,14 +338,16 @@ export function AddUnderlayDialog({ open, onOpenChange, projectId, model, levelI
   }
 
   const pageNo = Number.parseInt(page, 10)
-  const pageProblem = picked?.format === 'pdf' && pageCount !== null && (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > pageCount) ? `Pick a page from 1 to ${pageCount}.` : null
-  const placeReason = !levelId ? 'Open a floor plan first: the drawing goes on that plan’s level.' : !picked ? 'Pick a drawing first.' : pageProblem ?? (picked.format === 'pdf' && pageCount === null && !error ? 'Reading the PDF…' : null)
+  const lastPage = typeof pageCount === 'number' ? pageCount : Infinity
+  const pageProblem = picked?.format === 'pdf' && pageCount !== 'reading' && (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > lastPage) ? (pageCount === 'not given' ? 'Pick a page, 1 or higher.' : `Pick a page from 1 to ${pageCount}.`) : null
+  const placeReason = !levelId ? 'Open a floor plan first: the drawing goes on that plan’s level.' : !picked ? 'Pick a drawing first.' : pageProblem ?? (picked.format === 'pdf' && pageCount === 'reading' && !error ? 'Reading the PDF…' : null)
 
   const placeWorkspace = async () => {
     if (!picked || !levelId || placeReason) return
     setBusy(true)
     try {
-      const info = await underlayPageInfoFrom(underlays, projectId, picked.fileId, picked.format === 'pdf' ? pageNo : 1)
+      const requested = picked.format === 'pdf' ? pageNo : 1
+      const { format = picked.format, page = requested }: Partial<UnderlayPageInfo> = await underlayPageInfoFrom(underlays, projectId, picked.fileId, requested)
       const underlayId = newElementId('underlay') as ElementId
       const refused = submit(
         {
@@ -352,7 +355,7 @@ export function AddUnderlayDialog({ open, onOpenChange, projectId, model, levelI
           underlayId,
           levelId,
           // oss-clean: legacy-host-id: the underlay source id stored on models today; a host-supplied id replaces this in a later change.
-          source: { format: info.format, provider: 'polygnotos.workspace', ref: picked.fileId, ...(info.format === 'pdf' ? { page: info.page } : {}), name: picked.name },
+          source: { format, provider: 'polygnotos.workspace', ref: picked.fileId, ...(format === 'pdf' ? { page } : {}), name: picked.name },
           placement: { kind: 'level', levelId },
           opacityPct: 50,
         },
@@ -587,39 +590,43 @@ export function AddUnderlayDialog({ open, onOpenChange, projectId, model, levelI
               </Empty>
             ) : (
               <ItemGroup className="max-h-72 overflow-auto" role="listbox" aria-label="Drawings">
-                {files.value.map((f) => (
-                  <Item
-                    key={f.fileId}
-                    variant={picked?.fileId === f.fileId ? 'outline' : 'default'}
-                    size="sm"
-                    role="option"
-                    aria-selected={picked?.fileId === f.fileId}
-                    aria-disabled={f.unsupportedReason !== null}
-                    data-testid="add-underlay-file"
-                    data-file={f.fileId}
-                    onClick={() => {
-                      if (f.unsupportedReason) return
-                      setPicked(f)
-                      setError(null)
-                      setPage('1')
-                    }}
-                    className={f.unsupportedReason ? 'opacity-70' : 'cursor-pointer'}
-                  >
-                    <ItemMedia variant="icon">{f.unsupportedReason ? <FileX /> : f.format === 'image' ? <FileImage /> : <FileText />}</ItemMedia>
-                    <ItemContent>
-                      <ItemTitle>{f.name}</ItemTitle>
-                      <ItemDescription>{f.unsupportedReason ?? (f.format === 'pdf' ? 'PDF' : f.format === 'image' ? 'Picture' : f.format.toUpperCase())}</ItemDescription>
-                    </ItemContent>
-                    {picked?.fileId === f.fileId ? <ItemActions className="text-xs text-muted-foreground">Picked</ItemActions> : null}
-                  </Item>
-                ))}
+                {files.value.map((f, i) => {
+                  const unavailable = whyUnavailable(f)
+                  const isPicked = picked !== null && picked.fileId === f.fileId
+                  return (
+                    <Item
+                      key={f.fileId ?? i}
+                      variant={isPicked ? 'outline' : 'default'}
+                      size="sm"
+                      role="option"
+                      aria-selected={isPicked}
+                      aria-disabled={unavailable !== null}
+                      data-testid="add-underlay-file"
+                      data-file={f.fileId}
+                      onClick={() => {
+                        if (unavailable) return
+                        setPicked(f)
+                        setError(null)
+                        setPage('1')
+                      }}
+                      className={unavailable ? 'opacity-70' : 'cursor-pointer'}
+                    >
+                      <ItemMedia variant="icon">{unavailable ? <FileX /> : f.format === 'image' ? <FileImage /> : <FileText />}</ItemMedia>
+                      <ItemContent>
+                        <ItemTitle>{f.name ?? 'Unnamed drawing'}</ItemTitle>
+                        <ItemDescription>{unavailable ?? (f.format === 'pdf' ? 'PDF' : f.format === 'image' ? 'Picture' : f.format.toUpperCase())}</ItemDescription>
+                      </ItemContent>
+                      {isPicked ? <ItemActions className="text-xs text-muted-foreground">Picked</ItemActions> : null}
+                    </Item>
+                  )
+                })}
               </ItemGroup>
             )}
             {picked?.format === 'pdf' ? (
               <Field>
                 <FieldLabel htmlFor="underlay-page">Page</FieldLabel>
                 <Input id="underlay-page" inputMode="numeric" value={page} onChange={(e) => setPage(e.target.value)} className="w-24" data-testid="add-underlay-page" />
-                <FieldDescription>{pageCount === null ? 'Reading the PDF…' : `This PDF has ${pageCount} page${pageCount === 1 ? '' : 's'}.`}</FieldDescription>
+                <FieldDescription>{pageCount === 'reading' ? 'Reading the PDF…' : pageCount === 'not given' ? 'This PDF’s page count isn’t known.' : `This PDF has ${pageCount} page${pageCount === 1 ? '' : 's'}.`}</FieldDescription>
               </Field>
             ) : null}
           </TabsContent>

@@ -9,152 +9,14 @@
       "count": 6
     }
   },
-  "packages/bim-editor/src/contracts/bim/firm-part-versions.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-editor/src/editor/SurfaceRail.tsx": {
-    "permitzip-mutinybim-data/no-unchecked-json": {
-      "count": 2
-    }
-  },
-  "packages/bim-editor/src/editor/architecture/ArchitectureProperties.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 4
-    },
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
-  "packages/bim-editor/src/editor/architecture/MaterialFinishPanel.tsx": {
-    "permitzip-mutinybim-data/no-unchecked-json": {
-      "count": 1
-    }
-  },
-  "packages/bim-editor/src/editor/checklist/GovernanceImpactBanner.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
   "packages/bim-editor/src/editor/contributions/slots.ts": {
     "no-restricted-syntax": {
       "count": 1
     }
   },
-  "packages/bim-editor/src/editor/coordination/CoordinationPane.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-editor/src/editor/coordination/InspectDecisionPanel.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-editor/src/editor/hub/CodesGovernanceHubSection.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-editor/src/editor/hub/InteractiveGantt.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-editor/src/editor/inspector/parameter-model.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-editor/src/editor/layout/ResizableSideRail.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-editor/src/editor/lighting/site-context-import-command.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-editor/src/editor/merge/MergeItems.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-editor/src/editor/model-session.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 9
-    }
-  },
   "packages/bim-editor/src/editor/orientation/camera-paths.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 20
-    }
-  },
-  "packages/bim-editor/src/editor/part-editor/AssetTools.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
       "count": 3
-    }
-  },
-  "packages/bim-editor/src/editor/part-editor/ConnectionTools.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-editor/src/editor/part-editor/DiagramShapes.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-editor/src/editor/part-editor/RepeatTools.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-editor/src/editor/part-editor/SectionTools.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 6
-    }
-  },
-  "packages/bim-editor/src/editor/part-editor/canvas-ports.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
-    }
-  },
-  "packages/bim-editor/src/editor/part-editor/motion.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
-    }
-  },
-  "packages/bim-editor/src/editor/part-editor/part-script.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-editor/src/editor/part-editor/program-model.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
-  "packages/bim-editor/src/editor/part-editor/quick-model.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-editor/src/editor/parts-list/CatalogViewport.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 13
-    }
-  },
-  "packages/bim-editor/src/editor/parts-list/EditCatalogPart.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 11
-    }
-  },
-  "packages/bim-editor/src/editor/parts-list/PartElevation.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 8
     }
   },
   "packages/bim-editor/src/editor/parts-list/PartPreview.tsx": {
@@ -167,114 +29,14 @@
       "count": 19
     }
   },
-  "packages/bim-editor/src/editor/parts-list/catalog-resize.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 4
-    }
-  },
-  "packages/bim-editor/src/editor/parts-list/catalog-sketch.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-editor/src/editor/parts-list/catalog-snap.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 7
-    }
-  },
-  "packages/bim-editor/src/editor/parts-list/placement-target.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-editor/src/editor/parts-list/profile-tool.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-editor/src/editor/parts-list/transform-solid.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 4
-    }
-  },
-  "packages/bim-editor/src/editor/route-axis.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-editor/src/editor/schedules/FormScheduleViewer.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 4
-    }
-  },
-  "packages/bim-editor/src/editor/schedules/local-schedule-connection.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-editor/src/editor/snap-grid.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
   "packages/bim-editor/src/editor/spaces/use-underlays.ts": {
     "permitzip-mutinybim-data/no-unchecked-json": {
       "count": 1
     }
   },
-  "packages/bim-editor/src/editor/ventilation/ScenarioComparePanel.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-editor/src/editor/ventilation/hvac-heatmap.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
-  "packages/bim-editor/src/editor/view-input/run-drag.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-editor/src/editor/views-sheets/PlanScalarHeatmapLayer.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
-  "packages/bim-editor/src/editor/views-sheets/PrintedPdfLayer.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-editor/src/editor/views-sheets/SheetMarkupLayer.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 6
-    }
-  },
-  "packages/bim-editor/src/editor/views-sheets/TitleBlockGraphicDialog.tsx": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 17
-    }
-  },
-  "packages/bim-editor/src/editor/views-sheets/document-tabs.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-editor/src/editor/views-sheets/draft/useDraftInput.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
   "packages/bim-editor/src/editor/views-sheets/drawing-set-client.ts": {
     "permitzip-mutinybim-data/no-unchecked-json": {
       "count": 1
-    }
-  },
-  "packages/bim-editor/src/editor/views-sheets/markup-tools.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 15
     }
   },
   "packages/bim-first-party/src/seed/showcase-site-dem.ts": {

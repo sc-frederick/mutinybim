@@ -525,6 +525,14 @@ describe('MaterialFinishPanel', () => {
       const body = JSON.parse(init.body) as Record<string, unknown>
       expect(body).toMatchObject({ scope: 'personal', name: 'White stucco', baseColor: '#f2efe8', license: 'Apache-2.0', author: 'Example designer', metadata: { thermalConductivityWPerMK: 0.72 } })
       expect(init.body).not.toContain('test-model')
+
+      fetchMock.mockImplementationOnce(async () => ({ ok: false, status: 409, json: async () => ({ error: 'That name is taken.' }) }))
+      fireEvent.click(screen.getByTestId('material-save-to-library'))
+      await waitFor(() => expect(notify).toHaveBeenLastCalledWith('That name is taken.', 'error'))
+
+      fetchMock.mockImplementationOnce(async () => ({ ok: false, status: 500, json: async () => { throw new Error('Not JSON') } }))
+      fireEvent.click(screen.getByTestId('material-save-to-library'))
+      await waitFor(() => expect(notify).toHaveBeenLastCalledWith("The library didn't take White stucco (500).", 'error'))
     } finally {
       globalThis.fetch = realFetch
     }

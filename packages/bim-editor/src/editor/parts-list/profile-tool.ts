@@ -1,4 +1,5 @@
 import { boxOf, outlineAreaMm2, selfIntersects, type PartPrimitive, type Vec2 } from '@permitzip/bim-kernel'
+import { closedEdges } from '@permitzip/bim-kernel/sequences'
 
 export const profileTemplates = {
   Wedge: [[0, 0], [1, 0], [0, 1]],
@@ -26,8 +27,7 @@ export function outlineError(points: readonly Vec2[]): string | null {
   if (outlineAreaMm2(points) < 1e-6) return 'Draw a wider outline.'
   // Strict crossing tests omit touches and doubled-back edges. Catch any
   // corner lying on a non-incident segment before it reaches triangulation.
-  for (const [i, a] of points.entries()) {
-    const b = points[(i + 1) % points.length]!
+  for (const [a, b] of closedEdges(points)) {
     const dx = b.x - a.x, dy = b.y - a.y
     const length = Math.hypot(dx, dy)
     if (length < 1e-6) return 'Two corners coincide. Drag one away.'

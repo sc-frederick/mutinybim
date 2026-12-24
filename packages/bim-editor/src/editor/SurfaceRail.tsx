@@ -12,6 +12,7 @@ import GitPullRequest from 'lucide-react/icons/git-pull-request'
 import LayoutGrid from 'lucide-react/icons/layout-grid'
 import MessageSquareWarning from 'lucide-react/icons/message-square-exclamation-point'
 import SlidersHorizontal from 'lucide-react/icons/sliders-horizontal'
+import { z } from 'zod'
 import { clientOnly as dynamic } from '@permitzip/bim-editor/client-only'
 import { useEditorHost } from '@permitzip/bim-editor/host'
 import { codesOfRecord, constructionStages, DOCUMENT_ZONE, elementsOfKind, GLOBAL_PARTITION, ORGANIZATION_ZONE, organizationOf, recordsOfKinds, stageMembersOf, type DisplayContext, type GroupVisibility, type ViewElement } from '@permitzip/bim-kernel'
@@ -24,6 +25,7 @@ import { Separator } from '../ui/separator'
 import { Alert, AlertDescription } from '../ui/alert'
 import { Button } from '../ui/button'
 import { Spinner } from '../ui/spinner'
+import { readAnswer } from '../contracts/read-answer'
 import { useLayoutPrefs } from './layout/LayoutPrefsProvider'
 import { LayoutSection } from './layout/LayoutSection'
 import { ResizableSideRail } from './layout/ResizableSideRail'
@@ -448,6 +450,10 @@ function DisplaySettings(props: SurfaceRailProps) {
   )
 }
 
+/** The rail shows only how many there are, so a row it can't read still counts. */
+const changeOrderRowsSchema = z.looseObject({ orders: z.array(z.unknown()) })
+const costBookRowsSchema = z.looseObject({ books: z.array(z.unknown()) })
+
 /** Subscribe to the global records only while Project is visible. The document and
  * organization snapshots alone can be stale after an RFI or submittal changes. */
 function ProjectHub(props: Pick<SurfaceRailProps, 'store' | 'projectId' | 'open' | 'onOpen'>) {
@@ -462,25 +468,17 @@ function ProjectHub(props: Pick<SurfaceRailProps, 'store' | 'projectId' | 'open'
     let active = true
     const coPort = host.data.changeOrders
     if (coPort) {
-      coPort
-        .list({ projectId: props.projectId }, {})
-        .then((r) => r.json())
-        .then((body) => {
-          if (!active || typeof body !== 'object' || body === null) return
-          const rows = (body as { readonly orders?: readonly unknown[] }).orders
-          if (Array.isArray(rows)) setChangeOrderCount(rows.length)
+      readAnswer(coPort.list({ projectId: props.projectId }, {}), changeOrderRowsSchema, 'count the change orders')
+        .then(({ orders }) => {
+          if (active) setChangeOrderCount(orders.length)
         })
         .catch(() => {})
     }
     const costPort = host.data.costSource
     if (costPort) {
-      costPort
-        .list({ projectId: props.projectId })
-        .then((r) => r.json())
-        .then((body) => {
-          if (!active || typeof body !== 'object' || body === null) return
-          const rows = (body as { readonly books?: readonly unknown[] }).books
-          if (Array.isArray(rows)) setCostBookCount(rows.length)
+      readAnswer(costPort.list({ projectId: props.projectId }), costBookRowsSchema, 'count the price books')
+        .then(({ books }) => {
+          if (active) setCostBookCount(books.length)
         })
         .catch(() => {})
     }

@@ -5,6 +5,7 @@ import type { SavedVersion } from '@permitzip/bim-kernel'
 import { versionEntries, type IssuedSet, type VersionEntry } from '../../contracts/building-model/branch-versions'
 import { useEditorHost } from '@permitzip/bim-editor/host'
 import { EditorServiceUnavailableError } from '@permitzip/bim-editor/host/unavailable'
+import { readHistory } from '../views-sheets/drawing-set-answers'
 import { fetchIssueHistoryFrom } from '../views-sheets/drawing-set-client'
 import { ask, type BranchChannel } from '../branches/useBranches'
 
@@ -41,6 +42,15 @@ export function isTransientVersionsError(err: unknown): boolean {
   )
 }
 
+/** The issued sets a person can go back to. One without an id or a model version is only mentioned. */
+function listedSets(history: ReturnType<typeof readHistory>): { readonly sets: readonly IssuedSet[]; readonly error: string | null } {
+  const sets = history.issues.flatMap(({ issueId, modelRevision, name = 'Unnamed set', issuedAt = 'date not given', issuedByName }) =>
+    issueId === undefined || modelRevision === undefined ? [] : [{ issueId, modelRevision, name, issuedAt, ...(issuedByName ? { issuedByName } : {}) }],
+  )
+  const left = history.issues.length - sets.length
+  return { sets, error: left ? `${left} issued ${left === 1 ? 'set isn’t' : 'sets aren’t'} listed: the project didn’t say which version ${left === 1 ? 'it is' : 'they are'} from.` : null }
+}
+
 /**
  * Manage › Versions: saved versions and "now" from the model server, issued
  * sets from Views & Sheets' set history.
@@ -70,8 +80,8 @@ export function useVersions(input: { readonly channel: BranchChannel | null; rea
     const load = (attempt: number) => {
       const issued: Promise<{ readonly sets: readonly IssuedSet[]; readonly error: string | null }> = !drawingSets
         ? Promise.resolve({ sets: [], error: null })
-        : fetchIssueHistoryFrom(drawingSets, projectId, modelId).then(
-            (history) => ({ sets: history.issues, error: null }),
+        : fetchIssueHistoryFrom(drawingSets, projectId, modelId).then(readHistory).then(
+            listedSets,
             (err: unknown) => {
               const transient = isTransientVersionsError(err)
               if (err instanceof EditorServiceUnavailableError) {
