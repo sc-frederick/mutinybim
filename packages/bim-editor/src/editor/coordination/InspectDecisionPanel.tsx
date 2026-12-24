@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { lengthText, sampleCameraPath, STORYBOOK_CHANGE_NOTE_KEY, type Command, type SampledCameraPose, type UnitSystem } from '@permitzip/bim-kernel'
+import { cameraPathDurationSec, lengthText, sampleCameraPath, STORYBOOK_CHANGE_NOTE_KEY, type Command, type SampledCameraPose, type UnitSystem } from '@permitzip/bim-kernel'
 import type { DecisionReview } from '@permitzip/bim-lint'
 import { toast } from 'sonner'
 import { Button, Card, Label, Slider, Textarea } from '@permitzip/bim-ui'
@@ -45,7 +45,7 @@ export function InspectDecisionPanel({ review, units, stale, onWitness, onPrevie
     return () => onWitness(null)
   }, [onWitness, element, stale])
   const [refusal, setRefusal] = useState('')
-  const total = Math.round(path.keyframes[path.keyframes.length - 1]!.timeSec * path.fps)
+  const total = Math.round(cameraPathDurationSec(path) * path.fps)
   const preview = useRef(onPreview)
   useEffect(() => { preview.current = onPreview }, [onPreview])
   const start = useRef(0)

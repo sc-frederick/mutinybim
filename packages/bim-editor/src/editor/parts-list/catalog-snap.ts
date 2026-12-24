@@ -1,8 +1,8 @@
-import type { ResolvedConnector } from '@permitzip/bim-kernel'
+import type { LocalBox, ResolvedConnector } from '@permitzip/bim-kernel'
+import type { NonEmpty } from '@permitzip/bim-kernel/sequences'
 
 type Axis = 0 | 1 | 2
-type Bounds = { min: readonly number[]; max: readonly number[] }
-type Scene = { solids: readonly Bounds[]; ports: readonly ResolvedConnector[] }
+type Scene = { solids: readonly LocalBox[]; ports: readonly ResolvedConnector[] }
 type Target = { kind: 'port' | 'solid'; index: number }
 type Snap = { by: number; guide?: { at: number; label: string } }
 
@@ -18,10 +18,11 @@ export function snapCatalogAxis(
 ): Snap {
   if (!(spacing > 0)) return { by: +displacement.toFixed(3) }
   const subject = target?.kind === 'solid' ? scene.solids[target.index] : null
-  const edge = (box: Bounds, end: -1 | 1) => (end < 0 ? box.min : box.max)[axis]!
-  const middle = (box: Bounds) => (box.min[axis]! + box.max[axis]!) / 2
-  const position = target?.kind === 'port' ? scene.ports[target.index]!.position[axis] : 0
-  const sources = subject
+  const edge = (box: LocalBox, end: -1 | 1) => (end < 0 ? box.min : box.max)[axis]
+  const middle = (box: LocalBox) => (box.min[axis] + box.max[axis]) / 2
+  const dragged = target?.kind === 'port' ? scene.ports[target.index] : null
+  const position = dragged ? dragged.position[axis] : 0
+  const sources: NonEmpty<number> = subject
     ? side ? [edge(subject, side)] : [middle(subject), edge(subject, -1), edge(subject, 1)]
     : [position]
   let tolerance = 6 / scale
@@ -45,10 +46,10 @@ export function snapCatalogAxis(
     consider(edge(box, 1), 'Edge')
   })
   if (result) return result
-  const base = sources[0]!
+  const base = sources[0]
   // Match the 3D grips. Resize to a multiple of the chosen interval,
   // even if the fixed face is at a fractional coordinate.
-  const extent = subject && side ? subject.max[axis]! - subject.min[axis]! : 0
+  const extent = subject && side ? subject.max[axis] - subject.min[axis] : 0
   const nearest = (value: number) => +(Math.round(value / spacing) * spacing).toFixed(6)
   const at = side && subject
     ? base + side * (Math.max(spacing, nearest(extent + side * displacement)) - extent)

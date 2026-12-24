@@ -29,6 +29,7 @@ async function answer<T>(res: EditorDataAnswer, doing: string): Promise<T> {
     throw new Error(typeof said === 'string' && said ? said : `${doing} failed (HTTP ${res.status}). Try again.`)
   }
   if (body === null) throw new Error(`${doing}: the server's answer couldn't be read. Try again.`)
+  // The host promises the full answer to whoever calls this. Our own screens read it through `drawing-set-answers`.
   return body as T
 }
 

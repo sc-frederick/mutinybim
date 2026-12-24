@@ -193,20 +193,18 @@ export function FormScheduleViewer({
   const viewport = useMemo(() => documentIndex(model).viewportByView.get(view.id), [model, view.id])
   const sheet = useMemo(() => (viewport ? documentIndex(model).sheets.find((s) => s.id === viewport.sheetId) : undefined), [model, viewport])
   const readOnlyHint = formScheduleRow(form.kind)?.readOnlyHint
-  const canOpenFormEditor = Boolean(!readOnlyHint && form.kind && form.elementId && onOpenFormEditor)
+  const { kind, elementId } = form
+  const openFormEditor = !readOnlyHint && kind && elementId && onOpenFormEditor ? () => onOpenFormEditor(kind, elementId) : null
 
   const rowEditors = readOnlyHint ? null : formEditors?.rows(model, form.kind)
   const rowTemplates = form.template.body.layout === 'rows' ? form.template.body.columns : null
   const headerTemplates = form.template.header.fields
 
-  const visibleRowIndices = useMemo(() => {
+  const visibleRows = useMemo(() => {
     const q = query.trim().toLowerCase()
-    const out: number[] = []
-    for (let i = 0; i < evaluated.grid.rows.length; i++) {
-      const row = evaluated.grid.rows[i]!
-      if (!q || row.some((c) => c.toLowerCase().includes(q))) out.push(i)
-    }
-    return out
+    return evaluated.grid.rows
+      .map((cells, index) => ({ cells, index }))
+      .filter(({ cells }) => !q || cells.some((c) => c.toLowerCase().includes(q)))
   }, [evaluated.grid.rows, query])
 
   const fields = useMemo(() => rowTemplates?.map((col) => {
@@ -256,8 +254,8 @@ export function FormScheduleViewer({
               Edit template…
             </Button>
           )}
-          {canOpenFormEditor && (
-            <Button size="sm" variant="default" onClick={() => onOpenFormEditor!(form.kind, form.elementId!)} data-testid="model-schedule-open-form">
+          {openFormEditor && (
+            <Button size="sm" variant="default" onClick={openFormEditor} data-testid="model-schedule-open-form">
               <SlidersHorizontal data-icon="inline-start" />
               Edit circuits / form
             </Button>
@@ -338,15 +336,14 @@ export function FormScheduleViewer({
                 </TableHeader>
               )}
               <TableBody>
-                {visibleRowIndices.length === 0 ? (
+                {visibleRows.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={Math.max(1, evaluated.grid.headings.length + 1)} className="px-4 py-6 text-center text-muted-foreground">
                       {query.trim() ? `No rows match "${query.trim()}".` : form.emptyText || 'No items in this schedule yet.'}
                     </TableCell>
                   </TableRow>
                 ) : (
-                  visibleRowIndices.map((rowIdx) => {
-                    const cells = evaluated.grid.rows[rowIdx]!
+                  visibleRows.map(({ cells, index: rowIdx }) => {
                     const rowIds = evaluated.grid.rowIds[rowIdx] ?? []
                     const rowEditor = rowEditors?.forRow(rowIdx)
                     const isSelected = selectedRow === rowIdx

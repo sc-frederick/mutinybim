@@ -3,6 +3,7 @@
 import { boundsRooms, elementsOfKind, keepsOwnHeight, elementValueSource, ROOM_BOUNDING_INSTANCE_KEY, starterElementTypes, unitSystemOf, type BimElement, type ElementTypeElement, type ModelState, type Opening, type ParamValue } from '@permitzip/bim-kernel'
 import { asRoof, doorBottomRailMm, GLAZED_LEAF_KEY, GLAZING_DIVIDERS_KEY, hasBottomRail, hasGlazedLeaf, resolveDoorOperation } from '@permitzip/bim-pack-architecture'
 import { formatRating, ratingKindRow, ratingOf, ratingSourceOf } from '@permitzip/bim-kernel/rated-routes'
+import { consecutivePairs } from '@permitzip/bim-kernel/sequences'
 import { useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
@@ -27,6 +28,28 @@ import { feetText } from '../placement'
 
 const TYPED_KINDS: ReadonlySet<string> = new Set(['wall', 'opening', 'slab', 'ceiling', 'column', 'beam'])
 const ARCH_ADDON_KINDS: ReadonlySet<string> = new Set(['architecture.roof', 'architecture.stair', 'architecture.railing'])
+
+/**
+ * A roof, stair or railing as this panel reads it. The architecture add-on's
+ * own readers refuse a record with a missing field; the panel still shows it.
+ */
+type ArchAddonElement = BimElement & {
+  readonly start?: { readonly x: number; readonly y: number }
+  readonly end?: { readonly x: number; readonly y: number }
+  readonly points?: readonly { readonly x: number; readonly y: number }[]
+  readonly heightMm?: number
+  readonly style?: string
+  readonly handrail?: boolean
+  readonly widthMm?: number
+  readonly form?: string
+  readonly turn?: string
+  readonly values?: Readonly<Record<string, unknown>>
+}
+
+function isArchAddonElement(el: BimElement): el is ArchAddonElement {
+  return ARCH_ADDON_KINDS.has(el.kind)
+}
+
 const NO_TYPE = '__none__'
 const NEW_TYPE = '__new__'
 const DUPLICATE_TYPE = '__duplicate__'
@@ -64,8 +87,9 @@ export function ArchitectureProperties({ model, selectedIds, submit, editBlocked
   const [making, setMaking] = useState<NewTypeRequest | null>(null)
   const el = model && selectedIds.length === 1 ? model.elements[selectedIds[0] ?? ''] : undefined
   if (!model || !el) return null
-  if (ARCH_ADDON_KINDS.has(el.kind)) {
-    return <ArchAddonInspector model={model} el={el} submit={submit} editBlocked={editBlocked} notify={notify} />
+  const addonElement = isArchAddonElement(el) ? el : null
+  if (addonElement) {
+    return <ArchAddonInspector model={model} el={addonElement} submit={submit} editBlocked={editBlocked} notify={notify} />
   }
   if (el.kind === 'component' && keepsOwnHeight(el.category)) {
     return (
@@ -368,28 +392,19 @@ function MaterialField({ model, el, what, submit, editBlocked, notify }: { reado
 }
 
 /** Readout, live material picker & guidance for architectural add-on kinds (`architecture.roof`, `architecture.stair`, `architecture.railing`). */
-function ArchAddonInspector({ model, el, submit, editBlocked, notify }: { readonly model: ModelState; readonly el: BimElement; readonly submit: SubmitCommand; readonly editBlocked: string | null; readonly notify: Props['notify'] }): ReactNode {
+function ArchAddonInspector({ model, el, submit, editBlocked, notify }: { readonly model: ModelState; readonly el: ArchAddonElement; readonly submit: SubmitCommand; readonly editBlocked: string | null; readonly notify: Props['notify'] }): ReactNode {
   if (String(el.kind) === 'architecture.railing') {
-    const r = el as unknown as {
-      readonly start?: { x: number; y: number }
-      readonly end?: { x: number; y: number }
-      readonly points?: readonly { x: number; y: number }[]
-      readonly heightMm?: number
-      readonly style?: string
-      readonly handrail?: boolean
-      readonly values?: Readonly<Record<string, unknown>>
-    }
-    const rawPath = r.values?.['architecture.railing_path']
+    const rawPath = el.values?.['architecture.railing_path']
     const parsedPath = typeof rawPath === 'string' && rawPath.includes(';')
       ? rawPath.split(';').map((s) => { const [xs, ys] = s.split(','); return { x: Number(xs), y: Number(ys) } }).filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y))
       : null
-    const pts = parsedPath && parsedPath.length >= 2 ? parsedPath : r.points && r.points.length >= 2 ? r.points : r.start && r.end ? [r.start, r.end] : []
+    const pts = parsedPath && parsedPath.length >= 2 ? parsedPath : el.points && el.points.length >= 2 ? el.points : el.start && el.end ? [el.start, el.end] : []
     let lenMm = 0
-    for (let i = 0; i < pts.length - 1; i++) lenMm += Math.hypot(pts[i + 1]!.x - pts[i]!.x, pts[i + 1]!.y - pts[i]!.y)
-    const currentStyle = String(r.values?.['architecture.railing_style'] ?? r.style ?? 'picket').toLowerCase()
-    const heightMm = typeof r.values?.['architecture.railing_height_mm'] === 'number' ? Number(r.values['architecture.railing_height_mm']) : typeof r.heightMm === 'number' ? r.heightMm : 1067
+    for (const [a, b] of consecutivePairs(pts)) lenMm += Math.hypot(b.x - a.x, b.y - a.y)
+    const currentStyle = String(el.values?.['architecture.railing_style'] ?? el.style ?? 'picket').toLowerCase()
+    const heightMm = typeof el.values?.['architecture.railing_height_mm'] === 'number' ? Number(el.values['architecture.railing_height_mm']) : typeof el.heightMm === 'number' ? el.heightMm : 1067
     const heightPreset = heightMm >= 1040 ? '1067' : '914'
-    const hasHandrail = typeof r.values?.['architecture.rail_handrail'] === 'boolean' ? Boolean(r.values['architecture.rail_handrail']) : r.handrail === true
+    const hasHandrail = typeof el.values?.['architecture.rail_handrail'] === 'boolean' ? Boolean(el.values['architecture.rail_handrail']) : el.handrail === true
     const blocked = editBlocked !== null
     const ibcGuardOk = heightMm >= 1065
     return (
@@ -485,17 +500,9 @@ function ArchAddonInspector({ model, el, submit, editBlocked, notify }: { readon
       </FieldGroup>
     )
   }
-  const s = el as unknown as {
-    readonly start?: { x: number; y: number }
-    readonly end?: { x: number; y: number }
-    readonly widthMm?: number
-    readonly form?: string
-    readonly turn?: string
-    readonly values?: Readonly<Record<string, unknown>>
-  }
-  const runMm = s.start && s.end ? Math.hypot(s.end.x - s.start.x, s.end.y - s.start.y) : 0
-  const currentForm = String(s.values?.['architecture.stair_form'] ?? s.form ?? 'straight').toLowerCase()
-  const currentTurn = String(s.values?.['architecture.stair_turn'] ?? s.turn ?? 'right').toLowerCase()
+  const runMm = el.start && el.end ? Math.hypot(el.end.x - el.start.x, el.end.y - el.start.y) : 0
+  const currentForm = String(el.values?.['architecture.stair_form'] ?? el.form ?? 'straight').toLowerCase()
+  const currentTurn = String(el.values?.['architecture.stair_turn'] ?? el.turn ?? 'right').toLowerCase()
   const blocked = editBlocked !== null
   return (
     <FieldGroup data-testid="architecture-stair-properties">
@@ -544,10 +551,10 @@ function ArchAddonInspector({ model, el, submit, editBlocked, notify }: { readon
         <FieldLabel>Flight span</FieldLabel>
         <Badge variant="outline">{feetText(runMm, unitSystemOf(model))}</Badge>
       </Field>
-      {typeof s.widthMm === 'number' ? (
+      {typeof el.widthMm === 'number' ? (
         <Field orientation="horizontal">
           <FieldLabel>Clear width</FieldLabel>
-          <Badge variant="outline">{feetText(s.widthMm, unitSystemOf(model))}</Badge>
+          <Badge variant="outline">{feetText(el.widthMm, unitSystemOf(model))}</Badge>
         </Field>
       ) : null}
       <MaterialField key={`mat-${el.id}`} model={model} el={el} what="stair" submit={submit} editBlocked={editBlocked} notify={notify} />

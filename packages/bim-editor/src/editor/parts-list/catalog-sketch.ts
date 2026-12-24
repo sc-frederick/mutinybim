@@ -1,8 +1,9 @@
 import {
   localBounds, partTypeDefinitionSchema, partTypeIssues, resolveDim, resolveGeometry,
-  type Dim, type PartModel, type PartTypeDefinition, type Sketch,
+  type Dim, type LocalBox, type PartModel, type PartTypeDefinition, type Sketch,
 } from '@permitzip/bim-kernel'
 import { newElementId } from '../placement'
+import { axes } from './catalog-dimensions'
 import { sumDimensions } from './transform-solid'
 
 export type BodyTool = 'sweep' | 'loft' | 'transition' | 'pattern' | 'mirror' | 'import'
@@ -10,6 +11,10 @@ export type CatalogSketchAction = 'cut' | 'revolve' | 'extrude' | BodyTool | 'mo
 
 function combine(a: Dim, b: Dim, factor: number): Dim {
   return sumDimensions([[a, 1], [b, factor]])
+}
+
+function sameBounds(a: LocalBox, b: LocalBox) {
+  return !axes.some(i => Math.abs(a.min[i] - b.min[i]) > 0.001 || Math.abs(a.max[i] - b.max[i]) > 0.001)
 }
 
 /** Continue on a new model ID without changing the pinned type or any placement.
@@ -93,9 +98,8 @@ export function catalogSketchCopy(def: PartTypeDefinition): PartTypeDefinition |
     const source = resolveGeometry(def)
     const converted = resolveGeometry(copy.data)
     for (const [i, solid] of source.entries()) {
-      const a = localBounds([solid])
-      const b = localBounds([converted[i]!])
-      if ([...a.min, ...a.max].some((x, k) => Math.abs(x - [...b.min, ...b.max][k]!) > 0.001)) {
+      const result = converted[i]
+      if (!result || !sameBounds(localBounds([solid]), localBounds([result]))) {
         return 'Shape ' + (i + 1) + ' changed size when converted. Keep editing this copy here.'
       }
     }

@@ -4,6 +4,9 @@ import {
   type PartTypeDefinition as Definition,
 } from '@permitzip/bim-kernel'
 
+/** A part whose program can hold moving groups. */
+export type MotionDefinition = Definition & { model: PartModel3 }
+
 /** Promotion is committed together with the first moving group, so opening
  * the panel or cancelling a selection never changes the stored program. */
 export function mechanism(def: Definition): PartModel3 | null {
@@ -23,12 +26,12 @@ export function unique(prefix: string, ids: readonly string[]) {
   return prefix + n
 }
 
-export function addGroup(def: Definition, name: string, features: string[], kind: JointKind) {
-  const model = mechanism(def)!
+export function addGroup(def: MotionDefinition, name: string, features: string[], kind: JointKind) {
+  const { model } = def
   const id = unique('body', model.bodies.map(b => b.id))
   const body = { id, name: name.trim(), features }
   const grouped = { ...def, model: { ...model, bodies: [...model.bodies, body] } }
-  return { id, next: setJointKind(grouped, id, kind) }
+  return { id, next: setJointKind(grouped, body, kind) }
 }
 
 /** A parent can never be the body itself or one of its descendants. */
@@ -42,9 +45,8 @@ export function parentChoices(model: PartModel3, id: string) {
   return model.bodies.filter(b => !downstream.has(b.id))
 }
 
-export function drawnBounds(def: Definition, id: string) {
-  const model = mechanism(def)!
-  const body = resolvePartModel(model, d => resolveDim(def, {}, d)).bodies?.find(b => b.id === id)
+export function drawnBounds(def: MotionDefinition, id: string) {
+  const body = resolvePartModel(def.model, d => resolveDim(def, {}, d)).bodies?.find(b => b.id === id)
   const boxes = body?.drawnBounds
   if (!boxes?.length) return null
   return ([0, 1, 2] as const).map(i => {
@@ -53,17 +55,17 @@ export function drawnBounds(def: Definition, id: string) {
   })
 }
 
-export function replaceJoint(def: Definition, next: PartJoint): Definition {
-  const model = mechanism(def)!
+export function replaceJoint(def: MotionDefinition, next: PartJoint): MotionDefinition {
+  const { model } = def
   const joints = [...model.joints.filter(j => j.child !== next.child), next]
   return { ...def, model: { ...model, joints } }
 }
 
 /** A new movement has a distinct instance control. Never reinterpret a
  * shared length parameter as an angle when switching the kind. */
-export function setJointKind(def: Definition, id: string, kind: JointKind): Definition {
-  const model = mechanism(def)!
-  const group = model.bodies.find(b => b.id === id)!
+export function setJointKind(def: MotionDefinition, group: { id: string; name: string }, kind: JointKind): MotionDefinition {
+  const { model } = def
+  const { id } = group
   const current = model.joints.find(j => j.child === id)
   if (current && model.closures.some(c => c.solve?.joints.includes(current.id))) return def
   const joint = {

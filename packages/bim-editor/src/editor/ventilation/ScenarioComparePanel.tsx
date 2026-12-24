@@ -41,29 +41,31 @@ export interface ScenarioPresetMeta {
   readonly defaultCapexUsd: number
 }
 
-export const SCENARIO_PRESETS: readonly ScenarioPresetMeta[] = [
-  {
+const PRESET_META: Readonly<Record<ScenarioPresetId, ScenarioPresetMeta>> = {
+  high_perf_glazing: {
     id: 'high_perf_glazing',
     label: 'High-Performance Glazing',
     shortLabel: 'Triple / Low-E Glazing',
     description: 'Upgrade window/skylight openings to U-0.25 (1.42 W/m²·K) and SHGC 0.25',
     defaultCapexUsd: 18_000,
   },
-  {
+  high_r_wall: {
     id: 'high_r_wall',
     label: 'High-R Wall Insulation',
     shortLabel: 'R-30 Wall Insulation',
     description: 'Upgrade walls to R-30 continuous + cavity (5.28 m²·K/W, U 0.189 W/m²·K)',
     defaultCapexUsd: 24_000,
   },
-  {
+  reduced_lpd: {
     id: 'reduced_lpd',
     label: 'Reduced Lighting Power Density',
     shortLabel: '0.40 W/ft² LED LPD',
     description: 'Reduce space lighting power density to 4.3 W/m² (0.40 W/ft²) with LED + controls',
     defaultCapexUsd: 9_500,
   },
-] as const
+}
+
+export const SCENARIO_PRESETS: readonly ScenarioPresetMeta[] = Object.values(PRESET_META)
 
 const CUSTOM_KIND_CHOICES = [
   { value: 'space', label: 'Spaces' },
@@ -198,14 +200,11 @@ export function ScenarioComparePanel({
 
   const activeItems = useMemo(() => {
     const presetItems: Array<{ readonly overlay: ScenarioOverlay; readonly capexUsd?: number; readonly isCustom: boolean }> =
-      enabledPresets.map((pid) => {
-        const meta = SCENARIO_PRESETS.find((p) => p.id === pid)!
-        return {
-          overlay: buildPresetScenarioOverlay(pid, model),
-          capexUsd: meta.defaultCapexUsd,
-          isCustom: false,
-        }
-      })
+      enabledPresets.map((pid) => ({
+        overlay: buildPresetScenarioOverlay(pid, model),
+        capexUsd: PRESET_META[pid].defaultCapexUsd,
+        isCustom: false,
+      }))
     const customList = customScenarios.map((c) => ({
       overlay: c.overlay,
       ...(c.capexUsd !== undefined ? { capexUsd: c.capexUsd } : {}),

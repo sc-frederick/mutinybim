@@ -1,4 +1,4 @@
-import { localBounds, resolveGeometry, type Dim, type PartTypeDefinition as Definition } from '@permitzip/bim-kernel'
+import { localBounds, resolveDim, resolveGeometry, type Dim, type PartTypeDefinition as Definition } from '@permitzip/bim-kernel'
 import { driveDimension } from './catalog-dimensions'
 
 type Axis = 0 | 1 | 2
@@ -13,7 +13,7 @@ export function shifted(d: Dim, by: number): Dim {
   if (typeof d === 'number') return round(d + by)
   if ('param' in d) return { ...d, add: round((d.add ?? 0) + by) }
   const prior = /^\((.*)\) ([+-]) (\d+(?:\.\d+)?)$/.exec(d.formula)
-  const delta = round(by + (prior ? Number(prior[2]! + prior[3]!) : 0))
+  const delta = round(by + (prior ? Number(prior.slice(2).join('')) : 0))
   const source = prior?.[1] ?? d.formula
   return { formula: '(' + source + ')' + (delta ? (delta > 0 ? ' + ' : ' - ') + Math.abs(delta) : '') }
 }
@@ -33,8 +33,7 @@ export function resizeCatalog(def: Definition, index: number, axis: Axis, side: 
   const original = def.geometry[index]
   // A solid pushed along its own direction (a rail brought in from a file) has no face square to an axis to pull.
   if (!original || original.kind === 'oriented_extrusion' || !Number.isFinite(growthMm) || growthMm === 0) return {}
-  const solid = resolveGeometry({ ...def, geometry: [original] })[0]!
-  const { min, max } = localBounds([solid])
+  const { min, max } = localBounds(resolveGeometry({ ...def, geometry: [original] }))
   const extent = max[axis] - min[axis]
   if (extent <= 0) return {}
   const growth = Math.max(growthMm, Math.min(0.1, extent) - extent)
@@ -49,15 +48,14 @@ export function resizeCatalog(def: Definition, index: number, axis: Axis, side: 
         ...original, height: shifted(original.height, growth),
         z: side < 0 ? shifted(original.z, -growth) : original.z,
       }
-    } else if (solid.kind === 'extrusion') {
+    } else {
       // Affine stretch keeps the proportions of sloping and recessed edges.
       const anchor = side > 0 ? min[axis] : max[axis]
-      const field = axis === 0 ? 'x' : 'y'
       geometry[index] = {
         ...original,
-        profile: original.profile.map((vertex, i) => {
+        profile: original.profile.map(vertex => {
           const point: [Dim, Dim] = [...vertex]
-          point[axis] = shifted(vertex[axis], growth * (solid.profile[i]![field] - anchor) / extent)
+          point[axis] = shifted(vertex[axis], growth * (resolveDim(def, {}, vertex[axis]) - anchor) / extent)
           return point
         }),
       }

@@ -7,7 +7,7 @@ import { MM_PER_IN } from './draft'
 import { Button } from '../../ui/button'
 import { Input } from '../../ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '../../ui/select'
-import { applySections, outlineEdges, profilePlane, sectionDraft, sweepSketch, type SectionDraft, type SectionTool, type Segment } from './section-model'
+import { applySections, outlineEdges, profilePlane, sectionDraft, sweepRoute, type SectionDraft, type SectionTool, type Segment } from './section-model'
 
 interface Props {
   def: PartTypeDefinition
@@ -51,23 +51,21 @@ function Size({ def, label, value, edit, factor }: { factor: number, def: PartTy
 // the whole turn, including the outermost point of a half-circle.
 function RoutePreview({ d, def }: { d: SectionDraft, def: PartTypeDefinition }) {
   if (!d.segments.some(s => s.turn !== 'straight')) return null
-  const shape = d.sections[0]!.shape
-  const axis = shape.startsWith('profile:') ? profilePlane(def, shape.slice(8))?.axis ?? d.axis : d.axis
+  const shape = d.sections[0]?.shape
+  const axis = shape?.startsWith('profile:') ? profilePlane(def, shape.slice(8))?.axis ?? d.axis : d.axis
   let route
-  try { route = sweepSketch('preview', 'Preview', d.segments, axis, 0) }
+  try { route = sweepRoute(d.segments, axis, 0) }
   catch { return null }
-  const points = new Map(route.points.map(p => [p.id, p]))
-  const samples = [points.get('p0')!]
-  for (const [i, s] of d.segments.entries()) {
-    if (s.turn !== 'straight') {
-      const a = points.get('p' + i)!, c = points.get('c' + i)!
+  const samples = [route.start]
+  for (const { from: a, to, center: c, turn, length, angle: sweep } of route.legs) {
+    if (c) {
       const angle = Math.atan2(a.v - c.v, a.u - c.u)
       for (let n = 1; n < 24; n++) {
-        const theta = angle + (s.turn === 'left' ? 1 : -1) * s.angle * Math.PI / 180 * n / 24
-        samples.push({ id: '', u: c.u + s.length * Math.cos(theta), v: c.v + s.length * Math.sin(theta) })
+        const theta = angle + (turn === 'left' ? 1 : -1) * sweep * Math.PI / 180 * n / 24
+        samples.push({ id: '', u: c.u + length * Math.cos(theta), v: c.v + length * Math.sin(theta) })
       }
     }
-    samples.push(points.get('p' + (i + 1))!)
+    samples.push(to)
   }
   const xs = samples.map(p => p.u), ys = samples.map(p => p.v)
   const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys)
@@ -171,8 +169,8 @@ function SectionPanel({ def, change, tool, index, unit = 'mm' }: Props) {
     })}
     {!sweep && <Button type="button" size="sm" variant="outline" className="w-full" disabled={d.sections.length >= 20}
       onClick={() => {
-        const last = d.sections[d.sections.length - 1]!
-        patch({ sections: [...d.sections, { ...last, shape: last.shape === 'round' ? 'round' : 'rect', at: resolveDim(def, {}, last.at) + 300 }] })
+        const last = d.sections.at(-1)
+        if (last) patch({ sections: [...d.sections, { ...last, shape: last.shape === 'round' ? 'round' : 'rect', at: resolveDim(def, {}, last.at) + 300 }] })
       }}><Plus />Add section</Button>}
     {sweep && <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2"><h4 className="font-semibold">Path</h4>

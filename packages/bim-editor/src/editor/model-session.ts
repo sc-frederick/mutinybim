@@ -417,8 +417,9 @@ export function moveCommandFor(view: { readonly elements: ModelState['elements']
       return k === 'duct_segment' || k === 'tap'
     })
     if (hasLegacyDuct) return 'Nothing in this selection moves on its own; legacy duct moves with its unit.'
-    if (ids.length === 1) {
-      const kind = view.elements[ids[0]!]?.kind
+    const [onlyId, ...otherIds] = ids
+    if (onlyId !== undefined && otherIds.length === 0) {
+      const kind = view.elements[onlyId]?.kind
       if (typeof kind === 'string') {
         const pretty = (kind.includes('.') ? kind.slice(kind.indexOf('.') + 1) : kind).replace(/_/g, ' ')
         return `${pretty.charAt(0).toUpperCase()}${pretty.slice(1)} cannot be moved by dragging.`
@@ -807,9 +808,10 @@ export class ModelSession {
         this.emitReferenceLoading(this.loadingRefIds.size > 0 ? this.loadingRefLabel : null)
       }
     }
-    if (this.disposed || this.referencesSuspended || this.is2dDrawingActive || !this.viewer || !this.viewerModule) return
+    const { viewer } = this
+    if (this.disposed || this.referencesSuspended || this.is2dDrawingActive || !viewer || !this.viewerModule) return
     const needsLoad = this.desiredReferences.some(
-      (r) => this.isReferenceVisible(r.id) && !this.viewer!.hasReference(r.id) && !this.referenceAborts.has(r.id),
+      (r) => this.isReferenceVisible(r.id) && !viewer.hasReference(r.id) && !this.referenceAborts.has(r.id),
     )
     if (needsLoad) {
       if (this.syncingReferences) {
@@ -849,9 +851,10 @@ export class ModelSession {
       if (this.accepted && this.view) {
         this.viewer?.setAuthored(this.accepted, this.preview ?? this.view)
       }
-      if (!this.referencesSuspended && this.viewer && this.viewerModule) {
+      const { viewer } = this
+      if (!this.referencesSuspended && viewer && this.viewerModule) {
         const needsLoad = this.desiredReferences.some(
-          (r) => this.isReferenceVisible(r.id) && !this.viewer!.hasReference(r.id) && !this.referenceAborts.has(r.id),
+          (r) => this.isReferenceVisible(r.id) && !viewer.hasReference(r.id) && !this.referenceAborts.has(r.id),
         )
         if (needsLoad) {
           void this.syncReferences(this.desiredReferences).catch((err: unknown) => {
@@ -1155,9 +1158,10 @@ export class ModelSession {
       await this.syncReferences(this.desiredReferences)
       return
     }
-    if (this.is2dDrawingActive || !this.viewer || this.desiredReferences.length === 0) return
+    const { viewer } = this
+    if (this.is2dDrawingActive || !viewer || this.desiredReferences.length === 0) return
     const needsLoad = this.desiredReferences.some(
-      (r) => this.isReferenceVisible(r.id) && !this.viewer!.hasReference(r.id) && !this.referenceAborts.has(r.id),
+      (r) => this.isReferenceVisible(r.id) && !viewer.hasReference(r.id) && !this.referenceAborts.has(r.id),
     )
     if (needsLoad) {
       await this.syncReferences(this.desiredReferences)
@@ -4374,16 +4378,15 @@ export class ModelSession {
     const view = this.view
     const kernel = this.kernel
     if (!r || !view || !kernel) return { mustLeaveAlongIncoming: false }
-    if (r.points.length >= 2) {
-      const a = r.points[r.points.length - 2]!
-      const b = r.points[r.points.length - 1]!
+    const a = r.points.at(-2)
+    const b = r.points.at(-1)
+    if (a && b) {
       if (Math.hypot(b.x - a.x, b.y - a.y) > 1) return { incomingDir: { x: b.x - a.x, y: b.y - a.y }, mustLeaveAlongIncoming: false }
       return { mustLeaveAlongIncoming: false }
     }
-    if (r.points.length === 1 && r.from) {
-      const a = r.from.point
-      const b = r.points[0]!
-      if (Math.hypot(b.x - a.x, b.y - a.y) > 1) return { incomingDir: { x: b.x - a.x, y: b.y - a.y }, mustLeaveAlongIncoming: false }
+    if (b && r.from) {
+      const from = r.from.point
+      if (Math.hypot(b.x - from.x, b.y - from.y) > 1) return { incomingDir: { x: b.x - from.x, y: b.y - from.y }, mustLeaveAlongIncoming: false }
       return { mustLeaveAlongIncoming: false }
     }
     if (r.points.length === 0 && r.from) {
@@ -4475,8 +4478,7 @@ export class ModelSession {
 
   /** The final point a free click lands on: an axis from the previous point (X, Y, 45°, or Z up and down), else the grid, the parts or the architect's model. */
   private routePoint(clientX: number, clientY: number, spec: RouteSpec): (Vec2 & { elevationMm?: number }) | null {
-    const pts = this.routePoints(clientX, clientY, spec)
-    return pts && pts.length > 0 ? pts[pts.length - 1]! : null
+    return this.routePoints(clientX, clientY, spec)?.at(-1) ?? null
   }
 
   private supportsTurnAtStart(): boolean {
@@ -4826,7 +4828,7 @@ export class ModelSession {
       return `${solved.res.error.message}.${joinedErr ? ` Connecting the two ends another way didn't fit either: ${joinedErr}.` : ''}`
     }
     const { res, worked, auto } = solved
-    const lastPt = points && points.length > 0 ? points[points.length - 1]! : null
+    const lastPt = points?.at(-1) ?? null
     this.preview = res.model
     this.previewChangedIds = res.changedIds
     if (!this.is2dDrawingActive) {

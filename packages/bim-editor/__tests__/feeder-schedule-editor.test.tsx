@@ -50,6 +50,18 @@ async function open(b: Building, template = builtinFormTemplate('feeder'), editB
 const row = (text: string) => within(screen.getByText(text).closest('tr')!)
 const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
 
+test('a filtered row keeps its own place in the schedule', async () => {
+  const b = referenceDistribution()
+  await open(b)
+  const rows = () => screen.getAllByTestId(/^form-schedule-row-/)
+  const last = rows().at(-1)
+  if (!last || rows().length < 2) throw new Error('The fixture needs at least two feeders')
+  const { testid } = last.dataset
+  const words = within(last).getAllByRole('cell')[0]?.textContent ?? ''
+  fireEvent.change(screen.getByTestId('form-schedule-filter'), { target: { value: words } })
+  expect(rows().map((r) => r.dataset.testid)).toEqual([testid])
+})
+
 test('one save edits a shared mark while preserving individual overrides, below grade and sizing basis, and undoes in one step', async () => {
   const b = referenceDistribution()
   b.ok({ type: 'save_catalog_entry', entry: type })

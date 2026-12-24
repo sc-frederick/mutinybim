@@ -43,24 +43,21 @@ function translate(point: [Dim, Dim, Dim], delta: Position): [Dim, Dim, Dim] {
 }
 
 function movePort(def: Definition, index: number, delta: Position): Patch {
-  const connectors = def.connectors.slice()
-  const c = connectors[index]!
-  connectors[index] = { ...c, position: translate(c.position, delta) }
-  return { connectors }
+  return { connectors: def.connectors.map((c, i) => i === index ? { ...c, position: translate(c.position, delta) } : c) }
 }
 
 function change(def: Definition, gesture: Gesture, delta: Position): Patch {
   const { target, handle, view } = gesture
   const { index } = target
   if (target.kind === 'port') return movePort(def, index, delta)
-  const g = def.geometry[index]!
   if (handle) {
+    const g = def.geometry[index]
     const [u, v, depth] = axes[view]
     const [horizontal, vertical] = handle
     // A circle and two edges driven by the same length have one degree
     // of freedom. Applying both changes would resize the shape twice.
     const link = horizontal && vertical ? measure(def, index, u).linked : null
-    const single = (g.kind === 'cylinder' && g.axis === axisName[depth]) || (link && link === measure(def, index, v).linked)
+    const single = (g?.kind === 'cylinder' && g.axis === axisName[depth]) || (link && link === measure(def, index, v).linked)
     if (horizontal && vertical && single) {
       const alongU = Math.abs(delta[u]) >= Math.abs(delta[v])
       const patch = alongU
@@ -88,9 +85,10 @@ type Dot = { x: number; y: number }
 
 // Opposite surfaces often have ports with identical projected positions.
 // Keep each hit target separate, with a leader to its exact model position.
+// Gives how far each one moves, or null where it has room already.
 function portTargets(points: Dot[], width: number, height: number) {
   const placed: Dot[] = []
-  for (const point of points) {
+  return points.map(point => {
     let next = point
     const clear = (p: Dot) => placed.every(d => Math.hypot(d.x - p.x, d.y - p.y) >= 28)
     if (!clear(point)) {
@@ -104,8 +102,8 @@ function portTargets(points: Dot[], width: number, height: number) {
       }
     }
     placed.push(next)
-  }
-  return placed
+    return next === point ? null : { dx: next.x - point.x, dy: next.y - point.y }
+  })
 }
 
 type OffsetLines = { left: number; bottom: number; top: number; lx: number; ty: number; px: number; py: number }
@@ -289,12 +287,11 @@ export function PartElevation({ def, view, selection, onSelect, update, onAdd, o
   const line = 'var(--mutiny-text)', accent = 'var(--mutiny-selection)', panel = 'var(--mutiny-panel)'
   const muted = 'var(--mutiny-muted)'
   const label = (i: Axis) => round(dim.max[i] - dim.min[i]) + ' mm'
-  const dots = portTargets(scene.ports.map(p => ({ x: x(p.position[u]), y: y(p.position[v]) })), width, height)
-  const markers = picture.ports.map((p,i) => {
-    const tx = x(p.position[u]), ty = y(p.position[v])
-    const dx = dots[i]!.x - x(scene.ports[i]!.position[u])
-    const dy = dots[i]!.y - y(scene.ports[i]!.position[v])
-    return { tx, ty, x: tx + dx, y: ty + dy, leader: !!(dx || dy) }
+  const shifts = portTargets(scene.ports.map(p => ({ x: x(p.position[u]), y: y(p.position[v]) })), width, height)
+  const markers = picture.ports.map((port,i) => {
+    const tx = x(port.position[u]), ty = y(port.position[v])
+    const shift = shifts[i]
+    return { port, tx, ty, x: shift ? tx + shift.dx : tx, y: shift ? ty + shift.dy : ty, leader: !!shift }
   })
   const pointed = hotPort != null && !active ? hotPort : selection?.kind === 'port' ? selection.index : null
   const named = pointed == null ? null : picture.ports[pointed]
@@ -359,10 +356,9 @@ export function PartElevation({ def, view, selection, onSelect, update, onAdd, o
       onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHover(null) }}
       onDrop={e => {
         setHover(null)
-        const match = /^part:(box|cylinder|duct|pipe|electrical)$/.exec(e.dataTransfer.getData('text/plain'))
-        if (!match) return
+        const [, item] = /^part:(box|cylinder|duct|pipe|electrical)$/.exec(e.dataTransfer.getData('text/plain')) ?? []
+        if (!item) return
         e.preventDefault()
-        const item = match[1]!
         onAdd(item, location(e).delta)
       }}>
       <defs>
@@ -423,8 +419,7 @@ export function PartElevation({ def, view, selection, onSelect, update, onAdd, o
       {offsets && <PortGuides {...offsets} />}
       {markers.map(({ tx, ty, x: px, y: py, leader }, i) => leader &&
         <path key={i} d={`M${tx} ${ty}L${px} ${py}`} stroke={line} strokeWidth={1.5} pointerEvents="none" />)}
-      {picture.ports.map((port, index) => {
-        const { x: px, y: py } = markers[index]!
+      {markers.map(({ port, x: px, y: py }, index) => {
         const current = selectedPort === port
         const focused = index === pointed
         return <g key={port.id} data-testid={'port-' + index} className="cursor-grab outline-none focus-visible:[&_circle]:stroke-(--mutiny-selection) active:cursor-grabbing"

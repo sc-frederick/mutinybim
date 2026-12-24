@@ -42,6 +42,7 @@ import {
 } from '@permitzip/bim-kernel'
 import { Box, Check, ChevronDown, ChevronRight, Layers, Palette, RotateCcw, Search, Trash2, Upload } from 'lucide-react'
 import { useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type ReactNode } from 'react'
+import { z } from 'zod'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
@@ -362,8 +363,8 @@ export function MaterialFinishPanel({
       const res = await fetch(`${libraryApiBase}/materials`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
       if (res.ok) notify(`Saved ${mat.name} to your library.`)
       else {
-        const answer = (await res.json().catch(() => null)) as { readonly error?: string } | null
-        notify(answer?.error ?? `The library didn't take ${mat.name} (${res.status}).`, 'error')
+        const refusal = z.looseObject({ error: z.string().nullish() }).safeParse(await res.json().catch(() => null))
+        notify((refusal.success ? refusal.data.error : undefined) ?? `The library didn't take ${mat.name} (${res.status}).`, 'error')
       }
     } catch {
       notify('The material library could not be reached.', 'error')

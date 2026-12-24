@@ -1504,6 +1504,13 @@ export const buildGradingSurfaceCommandSchema = z
 
 export type BuildGradingSurfaceCommand = z.output<typeof buildGradingSurfaceCommandSchema>;
 
+// The site-context import builds this step with its fields typed, as a `Command`; the kernel names no pack command itself.
+declare module "@permitzip/bim-kernel/commands" {
+  interface PackCommandTypes {
+    "civil.build_grading_surface": BuildGradingSurfaceCommand;
+  }
+}
+
 function verifySpotVertices(surface: GradingSurface, named: ReadonlyMap<string, SpotElevation>, composite: boolean): void {
   const matched = new Set<string>();
   for (const point of surface.points) {
