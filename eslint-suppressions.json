@@ -166,7 +166,7 @@
   },
   "packages/bim-pack-electrical/src/photometrics/ies-parser.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
+      "count": 7
     }
   },
   "packages/bim-pack-electrical/src/photometrics/radiosity.ts": {

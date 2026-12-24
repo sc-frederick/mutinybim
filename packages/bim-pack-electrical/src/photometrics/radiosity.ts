@@ -331,8 +331,7 @@ export function solveRoomPatchRadiosity(input: RoomRadiosityInput): RoomRadiosit
     }
   }
 
-  // Exitance starts from the first bounce: B_0[i] = rho_i * E_0[i].
-  const lit: LitPatch[] = [];
+  const direct: { readonly patch: RadiosityPatch; readonly directFc: number }[] = [];
   let hasAnyDirect = false;
   for (const p of patches) {
     let e = 0;
@@ -343,7 +342,7 @@ export function solveRoomPatchRadiosity(input: RoomRadiosityInput): RoomRadiosit
       e += input.extraDirectOnPatch(p);
     }
     if (e > 1e-6) hasAnyDirect = true;
-    lit.push({ index: lit.length, patch: p, directFc: e, exitance: p.reflectance * e, formFactors: new Float64Array(n) });
+    direct.push({ patch: p, directFc: e });
   }
 
   if (!hasAnyDirect) {
@@ -355,6 +354,11 @@ export function solveRoomPatchRadiosity(input: RoomRadiosityInput): RoomRadiosit
       gatherIndirectFc: () => 0,
     };
   }
+
+  // Exitance starts from the first bounce: B_0[i] = rho_i * E_0[i].
+  const lit = direct.map(({ patch, directFc }, index): LitPatch => (
+    { index, patch, directFc, exitance: patch.reflectance * directFc, formFactors: new Float64Array(n) }
+  ));
 
   // 2. Patch-to-patch form factors using exact reciprocity (`A_i F_ij = A_j F_ji`)
   //    and skipping redundant visibility rays inside empty convex cavities.
@@ -412,6 +416,8 @@ export function solveRoomPatchRadiosity(input: RoomRadiosityInput): RoomRadiosit
     floorIndirectSum += inc * p.areaSqFt;
     floorAreaSum += p.areaSqFt;
   }
+  // The field outlives this solve, so it holds what each patch gives off and not the form factors.
+  const emitters = lit.map(({ patch, exitance }) => ({ patch, exitance }));
   const meanIndirectFc = floorAreaSum > 1e-6 ? floorIndirectSum / floorAreaSum : 0;
 
   function gatherIndirectFc(
@@ -427,7 +433,7 @@ export function solveRoomPatchRadiosity(input: RoomRadiosityInput): RoomRadiosit
     let fSum = 0;
     let eSum = 0;
     const checkVis = !convex && occlusion !== undefined;
-    for (const { patch: b, exitance } of lit) {
+    for (const { patch: b, exitance } of emitters) {
       // Upward-facing horizontal workplane only receives bounce from ceiling & wall patches above it
       if (nz > 0.9 && b.surface === "floor") continue;
       const f = patchFormFactor(pxMm, pyMm, pzMm, nx, ny, nz, b);

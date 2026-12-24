@@ -12,7 +12,7 @@
  *   - Vertical angle in [-90°, 90°], horizontal angle in [-90°, 90°] or [0°, 90°].
  */
 
-import { isNonEmpty, last, type NonEmpty } from "@permitzip/bim-kernel/sequences";
+import { isNonEmpty, last } from "@permitzip/bim-kernel/sequences";
 
 export type IesStandard = "LM-63-1995" | "LM-63-2002" | "LM-63-19" | "LM-63-1991" | "UNKNOWN";
 export type IesPhotometricType = 1 | 2 | 3;
@@ -121,28 +121,23 @@ function tokenizeNumbers(lines: readonly string[]): number[] {
   return out;
 }
 
-/**
- * Binary search in sorted ascending `arr` (when `arr[0] < x < arr[n-1]`): the index `lo` of the value at or below `x`,
- * and how far `x` sits from it to the value after it, `0` to `1`.
- */
-function bracket(arr: NonEmpty<number>, x: number): { readonly lo: number; readonly t: number } {
+/** Zero-allocation binary search returning lower bracket index in sorted ascending `arr` (when `arr[0] < x < arr[n-1]`). */
+function bracketLo(arr: readonly number[], x: number): number {
   let lo = 0;
   let hi = arr.length - 1;
-  let start = arr[0];
-  let end = last(arr);
   while (hi - lo > 1) {
     const mid = (lo + hi) >> 1;
-    const value = arr[mid]!;
-    if (value <= x) {
-      lo = mid;
-      start = value;
-    } else {
-      hi = mid;
-      end = value;
-    }
+    if (arr[mid]! <= x) lo = mid;
+    else hi = mid;
   }
-  const span = end - start;
-  return { lo, t: span > 1e-12 ? (x - start) / span : 0 };
+  return lo;
+}
+
+/** How far `x` sits from `arr[lo]` to the value after it, `0` to `1`. */
+function bracketFraction(arr: readonly number[], lo: number, x: number): number {
+  const start = arr[lo]!;
+  const span = arr[lo + 1]! - start;
+  return span > 1e-12 ? (x - start) / span : 0;
 }
 
 /** Interpolate between two columns of a candela row. */
@@ -189,8 +184,9 @@ export function sampleCandela(web: IesPhotometricWeb, thetaDeg: number, phiDeg: 
       v0 = vLen - 1;
       v1 = vLen - 1;
     } else {
-      ({ lo: v0, t: tV } = bracket(vAngles, vAngle));
+      v0 = bracketLo(vAngles, vAngle);
       v1 = v0 + 1;
+      tV = bracketFraction(vAngles, v0, vAngle);
     }
   }
 
@@ -209,8 +205,9 @@ export function sampleCandela(web: IesPhotometricWeb, thetaDeg: number, phiDeg: 
         h0 = hLen - 1;
         h1 = hLen - 1;
       } else {
-        ({ lo: h0, t: tH } = bracket(hAngles, hVal));
+        h0 = bracketLo(hAngles, hVal);
         h1 = h0 + 1;
+        tH = bracketFraction(hAngles, h0, hVal);
       }
     } else {
       let phi = ((phiDeg % 360) + 360) % 360;
@@ -235,8 +232,9 @@ export function sampleCandela(web: IesPhotometricWeb, thetaDeg: number, phiDeg: 
         h0 = hLen - 1;
         h1 = hLen - 1;
       } else {
-        ({ lo: h0, t: tH } = bracket(hAngles, phi));
+        h0 = bracketLo(hAngles, phi);
         h1 = h0 + 1;
+        tH = bracketFraction(hAngles, h0, phi);
       }
     }
   }
@@ -295,7 +293,8 @@ export function sampleTiltFactor(web: IesPhotometricWeb, tiltDeg: number): numbe
   const x = Math.abs(tiltDeg);
   if (angles.length <= 1 || x <= angles[0]) return web.tilt.factors[0] ?? 1;
   if (x >= last(angles)) return web.tilt.factors[angles.length - 1] ?? 1;
-  const { lo: i0, t } = bracket(angles, x);
+  const i0 = bracketLo(angles, x);
+  const t = bracketFraction(angles, i0, x);
   const f0 = web.tilt.factors[i0] ?? 1;
   const f1 = web.tilt.factors[i0 + 1] ?? f0;
   return f0 + (f1 - f0) * t;
