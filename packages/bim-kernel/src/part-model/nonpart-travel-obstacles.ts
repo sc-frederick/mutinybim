@@ -4,6 +4,7 @@ import { beamDimensions } from "../elements/read";
 import { flatSlabTopOffsetMm } from "../placement/slab-top";
 import { levelOf } from "../fields/providers/level-room";
 import { classSolidsOf, hasClassSolids } from "../kinds/class-solids-point";
+import { storedField } from "../kinds";
 import { kindRowOf } from "../kinds/rows";
 import type { KindSolidShape } from "../registry/kind-row-faces";
 import { activeClassRegistry } from "../registry";
@@ -11,7 +12,8 @@ import { fittingBody, fittingMesh } from "../routing/fittings/geometry";
 import { levelElevationOf } from "../routing/levels-across";
 import { sizeWidth, sizeHeight } from "../routing/rules";
 import { elementValues } from "../store";
-import type { BimElement, ModelState, Profile, Vec2 } from "../types";
+import { forEachTriple } from "../triples";
+import type { BimElement, ModelState, Vec2 } from "../types";
 import type { TravelQuery } from "./travel-instances";
 
 // The blocks are a union. A single enclosing box around all the pieces of
@@ -21,6 +23,9 @@ function wholeSolids(id: string, shape: KindSolidShape) {
     ? shape.blocks.map(block => solidOfShape(id, { ...shape, blocks: [block] }))
     : [solidOfShape(id, shape)];
 }
+
+/** A field of a stored value of any shape. */
+const field = (value: unknown, name: string) => typeof value === "object" && value !== null ? storedField(value, name) : undefined;
 
 // Some legacy bodies get their height from view rules. Their plan extents
 // can exclude them without assuming a particular ceiling or storey height.
@@ -37,12 +42,15 @@ function planEnvelope(el: BimElement, elements: ModelState["elements"]): { point
   }
   // A pack's physical kind: read its plan extent from the fields it stores, never from its name.
   if (kindRowOf(el.kind)?.nature !== "physical") return undefined;
-  const f = el as unknown as { position?: Vec2; start?: Vec2; end?: Vec2; size?: { x?: unknown; y?: unknown }; profile?: Profile };
-  const at = f.start && f.end ? [f.start, f.end] : f.position ? [f.position] : undefined;
+  const start = storedField(el, "start"), end = storedField(el, "end"), position = storedField(el, "position");
+  const at = start && end ? [start, end] : position ? [position] : undefined;
   if (!at) return undefined;
-  if (f.profile) return { points: at, pad: f.profile.shape === "rect" ? Math.max(f.profile.width, f.profile.height) : f.profile.diameter };
-  if (typeof f.size?.x === "number" && typeof f.size.y === "number") return { points: at, pad: Math.hypot(f.size.x, f.size.y) / 2 };
-  return { points: at, pad: 300 };
+  // A pack stores what it likes. A number missing here is NaN, which rules nothing out on its axis.
+  const points = at.map(p => ({ x: Number(field(p, "x")), y: Number(field(p, "y")) }));
+  const profile = storedField(el, "profile"), size = storedField(el, "size");
+  if (profile) return { points, pad: field(profile, "shape") === "rect" ? Math.max(Number(field(profile, "width")), Number(field(profile, "height"))) : Number(field(profile, "diameter")) };
+  const x = field(size, "x"), y = field(size, "y");
+  return { points, pad: typeof x === "number" && typeof y === "number" ? Math.hypot(x, y) / 2 : 300 };
 }
 
 /** Candidate native solids. A rectangular column provides a contact witness.
@@ -58,10 +66,10 @@ export function nonpartTravelObstacles(model: ModelState, queries: readonly Trav
       for (const { reach, obstacles } of queries) {
         if (el.kind === "slab" && slabTop !== undefined &&
             (slabTop < reach.min[2] - 0.001 || slabTop - el.thickness > reach.max[2] + 0.001)) continue;
-        if (!plan.points.length || ![0, 1].some(axis => {
+        if (!plan.points.length || !([0, 1] as const).some(axis => {
           const values = plan.points.map(p => axis === 0 ? p.x : p.y);
-          return values.every(v => v + plan.pad < reach.min[axis]! - 0.001) ||
-            values.every(v => v - plan.pad > reach.max[axis]! + 0.001);
+          return values.every(v => v + plan.pad < reach.min[axis] - 0.001) ||
+            values.every(v => v - plan.pad > reach.max[axis] + 0.001);
         })) obstacles.push({ id: el.id });
       }
       // A class can add geometry beyond the default body.
@@ -83,14 +91,14 @@ export function nonpartTravelObstacles(model: ModelState, queries: readonly Trav
         }
         continue;
       }
-      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      const lo: [number, number, number] = [Infinity, Infinity, Infinity], hi: [number, number, number] = [-Infinity, -Infinity, -Infinity];
       const grow = (x: number, y: number, z: number) => {
-        lo[0] = Math.min(lo[0]!, x); lo[1] = Math.min(lo[1]!, y); lo[2] = Math.min(lo[2]!, z);
-        hi[0] = Math.max(hi[0]!, x); hi[1] = Math.max(hi[1]!, y); hi[2] = Math.max(hi[2]!, z);
+        lo[0] = Math.min(lo[0], x); lo[1] = Math.min(lo[1], y); lo[2] = Math.min(lo[2], z);
+        hi[0] = Math.max(hi[0], x); hi[1] = Math.max(hi[1], y); hi[2] = Math.max(hi[2], z);
       };
       for (const p of solid.pieces) for (const ring of [p.r0, p.r1]) for (const v of ring) grow(v.x, v.y, v.z);
       const xyz = solid.mesh?.positions;
-      if (xyz) for (let i = 0; i < xyz.length; i += 3) grow(xyz[i]!, xyz[i + 1]!, xyz[i + 2]!);
+      if (xyz) forEachTriple(xyz, grow);
       // Include the whole curved section and the external insulation. Nominal
       // drawing rings are faceted and cannot supply an exact round witness.
       let pad = solid.sizeMm ?? 0;
@@ -103,15 +111,14 @@ export function nonpartTravelObstacles(model: ModelState, queries: readonly Trav
         if (el.kind === "run_fitting" && el.family) {
           const body = fittingBody(model.elements, el);
           if (body.plates.length) {
-            const points = fittingMesh(body).positions;
-            const z = levelElevationOf(model.elements, el.levelId);
-            for (let i = 0; i < points.length; i += 3) grow(points[i]!, points[i + 1]!, points[i + 2]! + z);
+            const elevation = levelElevationOf(model.elements, el.levelId);
+            forEachTriple(fittingMesh(body).positions, (x, y, z) => grow(x, y, z + elevation));
           }
         }
       }
       for (const { reach, obstacles } of queries) {
-        if (lo.every(Number.isFinite) && hi.every(Number.isFinite) && [0, 1, 2].some(k =>
-          hi[k]! + pad < reach.min[k]! - 0.001 || lo[k]! - pad > reach.max[k]! + 0.001)) continue;
+        if (lo.every(Number.isFinite) && hi.every(Number.isFinite) && ([0, 1, 2] as const).some(k =>
+          hi[k] + pad < reach.min[k] - 0.001 || lo[k] - pad > reach.max[k] + 0.001)) continue;
         const piece = solid.pieces[0];
         if (!cls && el.kind === "column" && piece?.r0.length === 4 && piece.r1.length === 4 && solid.pieces.length === 1 && !solid.mesh) {
           obstacles.push({ id: el.id, vertices: [...piece.r0, ...piece.r1].map(p => [p.x, p.y, p.z]) });

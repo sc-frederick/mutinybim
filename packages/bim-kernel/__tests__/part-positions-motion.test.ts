@@ -67,6 +67,11 @@ function leaves(positions?: (p: Positions) => Positions, model?: (m: PartModel3)
   return { ...def, positions: positions ? positions(def.positions ?? []) : def.positions, model: model ? model(def.model) : def.model };
 }
 
+it("finds nothing to sweep in a stored travel with a negative step count", () => {
+  const def = leaves();
+  expect(partSweep(def, {}, { param: "fold_q", from: 0, to: 1, steps: -1 })).toEqual({ refusedAt: 0, why: `${def.typeName} has no solid to sweep` });
+});
+
 it("poses one prepared door independently at each joint value, including after a refusal", () => {
   const def = leaves();
   const model = def.model;

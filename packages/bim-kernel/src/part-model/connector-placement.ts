@@ -1,4 +1,5 @@
 import type { RevolveOp } from "@permitzip/bim-geometry";
+import { someTriple } from "../triples";
 import { localBounds, resolveConnectors, resolveDim, resolveGeometry, type PartTypeDefinition } from "../parts";
 import { partGeometryReady, partMesh } from "./engine";
 import { allPlanes, boundsOf, inFrame, resolvePartModel, type ResolvedPartModel } from "./resolve";
@@ -128,25 +129,24 @@ function onExteriorFace(mesh: ReturnType<typeof partMesh>, c: PlacedConnectorFra
   const { positions: v, indices } = mesh;
   const [x = 0, y = 0, z = 0] = c.position;
   const [dx = 0, dy = 0, dz = 0] = c.direction;
-  for (let t = 0; t < indices.length; t += 3) {
-    const a = indices[t]! * 3, b = indices[t + 1]! * 3, k = indices[t + 2]! * 3;
+  return someTriple(indices, (ia, ib, ik) => {
+    const a = ia * 3, b = ib * 3, k = ik * 3;
     const ux = v[b]! - v[a]!, uy = v[b + 1]! - v[a + 1]!, uz = v[b + 2]! - v[a + 2]!;
     const vx = v[k]! - v[a]!, vy = v[k + 1]! - v[a + 1]!, vz = v[k + 2]! - v[a + 2]!;
     const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
     const area2 = nx * nx + ny * ny + nz * nz;
     const facing = nx * dx + ny * dy + nz * dz;
-    if (area2 === 0 || facing <= 0 || facing * facing < 1e-8 * area2) continue;
+    if (area2 === 0 || facing <= 0 || facing * facing < 1e-8 * area2) return false;
     const px = x - v[a]!, py = y - v[a + 1]!, pz = z - v[a + 2]!;
     const distance = nx * px + ny * py + nz * pz;
-    if (distance * distance > SLACK_MM * SLACK_MM * area2) continue;
+    if (distance * distance > SLACK_MM * SLACK_MM * area2) return false;
     // Barycentric coordinates of the perpendicular projection onto the face.
     const pu = px * ux + py * uy + pz * uz, pv = px * vx + py * vy + pz * vz;
     const uv = ux * vx + uy * vy + uz * vz;
     const s = (pu * (vx * vx + vy * vy + vz * vz) - pv * uv) / area2;
     const r = (pv * (ux * ux + uy * uy + uz * uz) - pu * uv) / area2;
-    if (s >= -1e-6 && r >= -1e-6 && s + r <= 1.000001) return true;
-  }
-  return false;
+    return s >= -1e-6 && r >= -1e-6 && s + r <= 1.000001;
+  });
 }
 
 // A complete turn sweeps each radial end edge into a flat cap. At its

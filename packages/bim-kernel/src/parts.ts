@@ -25,6 +25,7 @@ import { clearanceZoneIssues, clearanceZonesSchema, partPositionIssues, partPosi
 import { INTAKE_KINDS, type IntakeKind } from "./part-model/intake-hood";
 import { mountedGeometry } from "./part-mount";
 import { lyingCorners } from "./part-lying";
+import { isNonEmpty, type NonEmpty } from "./sequences";
 import { signedPolygonArea } from "./placement/area-pieces";
 import { MIN_AREA_MM2, outlineProblem, unionRegion } from "./placement/outline-union";
 import { BUILTIN_CONNECTOR_IDS, BUILTIN_SYSTEM_KIND_IDS } from "./services/builtin";
@@ -970,7 +971,7 @@ function behaviorSubject(def: PartTypeDefinition, pose: boolean, units: UnitSyst
 
 /** A part taken through a sweep: every tested state, and the box its bodies pass through. */
 export interface PartSweepResult {
-  readonly states: readonly SweepState[];
+  readonly states: NonEmpty<SweepState>;
   readonly bounds: SweptBounds;
   /**
    * Why the tested states could not certify the travel between them. In this case `bounds` encloses
@@ -1273,7 +1274,7 @@ export function partSweep(def: PartTypeDefinition, values: Readonly<Record<strin
       }
     }
     const swept = sweptBounds(states, turn, represented);
-    if (!swept) out = { refusedAt: sweep.from, why: `${def.typeName} has no solid to sweep` };
+    if (!swept || !isNonEmpty(states)) out = { refusedAt: sweep.from, why: `${def.typeName} has no solid to sweep` };
     else {
       if ([...swept.min, ...swept.max].some((v) => !(Math.abs(v) <= MAX_SWEEP_COORDINATE_MM))) large ??= LARGE_SWEEP_BOUNDS;
       uncertified ??= large;

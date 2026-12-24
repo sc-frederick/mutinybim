@@ -48,6 +48,18 @@ it("keeps rounded corners, but declines a two-step spread even if each end is wi
   expect(partClashPrisms(loft(-12.001))).toBeNull();
 });
 
+it("declines a loft whose ends have different numbers of corners, whichever end has more", () => {
+  const triangle = [[-12, 0], [12, 0], [0, 12]] as const, square = [[-12, 0], [12, 0], [12, 12], [-12, 12]] as const;
+  const end = (at: number, corners: typeof triangle | typeof square) => ({
+    on: "front" as const, at: units.mm(at), profile: parts.polygon(corners.map(([u, v]) => [units.mm(u), units.mm(v)])),
+  });
+  const pieces = (from: typeof triangle | typeof square, to: typeof triangle | typeof square) =>
+    partClashPrisms(parts.part("Test", { type: "Bar", category: "generic" }).loft([end(0, from), end(1000, to)]).build());
+  expect(pieces(square, square)).toHaveLength(1);
+  expect(pieces(triangle, square)).toBeNull();
+  expect(pieces(square, triangle)).toBeNull();
+});
+
 it("encloses all joined tapers, including rounded mesh stations, without claiming exact material", () => {
   const section = (at: number, u: number, r: number) => ({
     at: units.mm(at), on: "front" as const,

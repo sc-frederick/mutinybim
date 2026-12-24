@@ -1,8 +1,10 @@
-import type { TriangleMesh } from "@permitzip/bim-geometry";
+import type { TriangleMesh, Vec3Tuple } from "@permitzip/bim-geometry";
 import { meshBounds } from "./mat4";
 import { parseContentDigest } from "../authorship/canonical";
 import { sha384Digest } from "../authorship/sha384";
 import { mergeHolesIntoRing, signedArea2, triangulatePolygon2 } from "../drawing/cap-triangles";
+import { closedEdges } from "../sequences";
+import { someTriple } from "../triples";
 import { asElementId, type BimElement, type ElementId, type ModelElementBase, type Vec2 } from "../types";
 import { addImportedBodyFallback, importedBodiesChanged } from "./bodies";
 import type { PartTypeDefinition } from "../parts";
@@ -34,6 +36,7 @@ export const MESH_FILE_KIND = "mesh_file";
 export const MESH_FILE_FORMAT = "mbmesh";
 const MAGIC = "MBMESH01";
 const HEADER_BYTES = 16;
+const AXES = [0, 1, 2] as const;
 
 /**
  * The most a mesh file holds: the limits a vendor's body already has (bim-geometry `IMPORT_LIMITS`), so a mesh file
@@ -84,10 +87,10 @@ function boundsOf(positions: ArrayLike<number>): { min: [number, number, number]
   const min: [number, number, number] = [Infinity, Infinity, Infinity];
   const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i + 2 < positions.length; i += 3) {
-    for (let a = 0; a < 3; a++) {
+    for (const a of AXES) {
       const v = positions[i + a] as number;
-      if (v < min[a]!) min[a] = v;
-      if (v > max[a]!) max[a] = v;
+      if (v < min[a]) min[a] = v;
+      if (v > max[a]) max[a] = v;
     }
   }
   return positions.length === 0 ? { min: [0, 0, 0], max: [0, 0, 0] } : { min, max };
@@ -229,15 +232,12 @@ export function checkMesh(positionsIn: ArrayLike<number>, indicesIn: ArrayLike<n
   if (many > 0) return `it isn't one solid surface: ${many} ${many === 1 ? "edge is" : "edges are"} shared by three or more triangles`;
   // 4. Wound one way round each piece: walk from triangle to neighbour; a shared edge runs opposite ways in two triangles wound alike.
   const flip = new Int8Array(nt); // 0 unseen, 1 as given, -1 turned
-  const pieceOf = new Int32Array(nt).fill(-1);
-  const pieces: number[] = [];
+  let pieces = 0;
   const corner = (t: number, e: number) => (flip[t] === -1 ? tris[t * 3 + (2 - e)] : tris[t * 3 + e]) as number;
   for (let start = 0; start < nt; start++) {
     if (flip[start] !== 0) continue;
-    const piece = pieces.length;
-    pieces.push(0);
+    pieces++;
     flip[start] = 1;
-    pieceOf[start] = piece;
     const stack = [start];
     while (stack.length > 0) {
       const t = stack.pop() as number;
@@ -250,7 +250,6 @@ export function checkMesh(positionsIn: ArrayLike<number>, indicesIn: ArrayLike<n
         const want: 1 | -1 = sameWay ? 1 : -1;
         if (flip[other] === 0) {
           flip[other] = want;
-          pieceOf[other] = piece;
           stack.push(other);
         } else if (flip[other] !== want) return "it is a one-sided surface: its triangles can't all face out";
       }
@@ -259,34 +258,27 @@ export function checkMesh(positionsIn: ArrayLike<number>, indicesIn: ArrayLike<n
   // One piece only. A hollow (a shell with another inside it) would be one solid, but telling a hollow from a piece
   // beside, across or touching the shell needs an exact inside test that edges and touching faces can fool, and real
   // nested hollows are rare in imported objects. So any mesh of more than one piece stays linked, saying so.
-  if (pieces.length > 1) return MESH_SEVERAL_PIECES;
+  if (pieces > 1) return MESH_SEVERAL_PIECES;
   // The piece keeps the way round most of its triangles are given in the file (a few wound against it are turned).
-  const against = new Array<number>(pieces.length).fill(0);
-  const size = new Array<number>(pieces.length).fill(0);
-  for (let t = 0; t < nt; t++) {
-    size[pieceOf[t] as number]! += 1;
-    if (flip[t] === -1) against[pieceOf[t] as number]! += 1;
-  }
-  for (let t = 0; t < nt; t++) {
-    const k = pieceOf[t] as number;
-    if (2 * (against[k] as number) > (size[k] as number)) flip[t] = flip[t] === -1 ? 1 : -1;
-  }
+  let against = 0;
+  for (const way of flip) if (way === -1) against++;
+  if (2 * against > nt) flip.forEach((way, t) => { flip[t] = -way; });
   // Volumes from the middle of the box, for precision.
   const box = boundsOf(positionsOut);
-  const mid = [0, 1, 2].map((a) => (box.min[a]! + box.max[a]!) / 2) as [number, number, number];
-  for (let a = 0; a < 3; a++) if (box.max[a]! - box.min[a]! > MESH_FILE_LIMITS.extentMm) return `it is ${Math.round((box.max[a]! - box.min[a]!) / 1000)} m across, more than a part may be (${MESH_FILE_LIMITS.extentMm / 1000} m)`;
-  const p = (k: number, a: number) => (positionsOut[k * 3 + a] as number) - mid[a]!;
+  const mid: Vec3Tuple = [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, (box.min[2] + box.max[2]) / 2];
+  const spans = AXES.map((a) => box.max[a] - box.min[a]);
+  for (const span of spans) if (span > MESH_FILE_LIMITS.extentMm) return `it is ${Math.round(span / 1000)} m across, more than a part may be (${MESH_FILE_LIMITS.extentMm / 1000} m)`;
+  const p = (k: number, a: 0 | 1 | 2) => (positionsOut[k * 3 + a] as number) - mid[a];
+  let volume = 0;
   for (let t = 0; t < nt; t++) {
     const a = corner(t, 0), b = corner(t, 1), c = corner(t, 2);
     const det = p(a, 0) * (p(b, 1) * p(c, 2) - p(b, 2) * p(c, 1)) - p(a, 1) * (p(b, 0) * p(c, 2) - p(b, 2) * p(c, 0)) + p(a, 2) * (p(b, 0) * p(c, 1) - p(b, 1) * p(c, 0));
-    pieces[pieceOf[t] as number]! += det / 6;
+    volume += det / 6;
   }
-  let volume = 0;
-  for (const v of pieces) volume += v;
   // A piece that holds next to nothing (under a millionth of a millionth of the box's cube): a face given twice, back to
   // back, a sliver, or a speck beside the rest. Its volume can't be told from rounding, so it isn't kept.
-  const scale = Math.max(1, ...[0, 1, 2].map((a) => box.max[a]! - box.min[a]!)) ** 3;
-  if (pieces.some((v) => Math.abs(v) <= scale * 1e-12)) return "part of it encloses next to no volume: a face given twice, back to back, or a piece too thin or too small beside the rest to measure";
+  const scale = Math.max(1, ...spans) ** 3;
+  if (Math.abs(volume) <= scale * 1e-12) return "part of it encloses next to no volume: a face given twice, back to back, or a piece too thin or too small beside the rest to measure";
   // Inside out as a whole: every triangle turned.
   const outward = volume < 0 ? -1 : 1;
   volume = Math.abs(volume);
@@ -323,15 +315,18 @@ interface Point3 {
 export function faceTriangles(loops: readonly (readonly Point3[])[]): number[] | null {
   const [outer, ...holes] = loops;
   if (!outer || outer.length < 3) return null;
-  if (outer.length === 3 && holes.length === 0) return [outer[0]!.x, outer[0]!.y, outer[0]!.z, outer[1]!.x, outer[1]!.y, outer[1]!.z, outer[2]!.x, outer[2]!.y, outer[2]!.z];
+  const out: number[] = [];
+  if (outer.length === 3 && holes.length === 0) {
+    for (const p of outer) out.push(p.x, p.y, p.z);
+    return out;
+  }
   // The face's normal (Newell's), and the axis it is most along, dropped to lay the face flat.
   let nx = 0, ny = 0, nz = 0;
-  outer.forEach((p, i) => {
-    const q = outer[(i + 1) % outer.length]!;
+  for (const [p, q] of closedEdges(outer)) {
     nx += (p.y - q.y) * (p.z + q.z);
     ny += (p.z - q.z) * (p.x + q.x);
     nz += (p.x - q.x) * (p.y + q.y);
-  });
+  }
   const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
   if (!(ax + ay + az > 0)) return null;
   const drop = az >= ax && az >= ay ? 2 : ay >= ax ? 1 : 0;
@@ -345,24 +340,23 @@ export function faceTriangles(loops: readonly (readonly Point3[])[]): number[] |
   const outer2 = ring2(outer);
   const holes2 = holes.map(ring2);
   const ring = holes2.length > 0 ? mergeHolesIntoRing(outer2, holes2) : outer2;
-  const tri = triangulatePolygon2(ring);
   // Every triangle the right way round, and together exactly the face's area.
   const sign = (drop === 2 ? nz : drop === 1 ? ny : nx) > 0 ? 1 : -1;
   const want = Math.abs(signedArea2(outer2)) - holes2.reduce((a, h) => a + Math.abs(signedArea2(h)), 0);
   let got = 0;
-  const out: number[] = [];
-  for (let t = 0; t + 2 < tri.length; t += 3) {
-    let abc = [ring[tri[t]!]!, ring[tri[t + 1]!]!, ring[tri[t + 2]!]!];
+  const lost = someTriple(triangulatePolygon2(ring), (i, j, k) => {
+    let abc: [Vec2, Vec2, Vec2] = [ring[i]!, ring[j]!, ring[k]!];
     const area = signedArea2(abc);
     got += Math.abs(area);
-    if (area * sign < 0) abc = [abc[0]!, abc[2]!, abc[1]!];
+    if (area * sign < 0) abc = [abc[0], abc[2], abc[1]];
     for (const q of abc) {
       const p = back.get(`${q.x},${q.y}`);
-      if (!p) return null;
+      if (!p) return true;
       out.push(p.x, p.y, p.z);
     }
-  }
-  if (!(want > 0) || Math.abs(got - want) > want * 1e-6) return null;
+    return false;
+  });
+  if (lost || !(want > 0) || Math.abs(got - want) > want * 1e-6) return null;
   return out;
 }
 
@@ -396,8 +390,7 @@ export function meshFileOf(mesh: MeshFileMesh): { readonly bytes: Uint8Array; re
 /** The record naming a mesh file: the same record for the same file, whoever adds it. */
 export function meshFileRecord(info: MeshFileInfo, partition?: ModelElementBase["partition"]): BimElement {
   const record: MeshFileRecord = { id: meshFileId(info.digest), kind: MESH_FILE_KIND, version: 0, authoredRev: {}, ...(partition ? { partition } : {}), mesh: info };
-  // A record kind outside the element union (`kinds/records/rows.ts`), stored like the others there.
-  return record as unknown as BimElement;
+  return record;
 }
 
 /** What a `mesh_file` record keeps, when `el` is one. */

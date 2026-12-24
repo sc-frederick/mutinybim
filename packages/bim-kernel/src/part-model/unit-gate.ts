@@ -183,9 +183,7 @@ function followWallFaceHosts(base: ModelState, working: Record<string, BimElemen
   //    without already updating its host record: snap via the spatial wall grid and carry connected runs.
   const workingModel: ModelState = { ...base, elements: working };
   const wallFaceAllowed = peerReads(PARTS_WALL_FACE_HOST_FEATURE);
-  const initialCount = touchedIds.length;
-  for (let i = 0; i < initialCount; i++) {
-    const id = touchedIds[i]!;
+  for (const id of [...touchedIds]) {
     const next = working[id];
     if (next?.kind !== "part" || next.planned !== undefined) continue;
     const prev = base.elements[id];
