@@ -91,10 +91,9 @@ function cellKey(cx: number, cy: number): string {
   return `${cx},${cy}`;
 }
 
-function buildSegGrid(segs: readonly PlaneSeg[]): Map<string, number[]> {
-  const grid = new Map<string, number[]>();
-  for (let i = 0; i < segs.length; i++) {
-    const s = segs[i]!;
+function buildSegGrid(segs: readonly PlaneSeg[]): Map<string, PlaneSeg[]> {
+  const grid = new Map<string, PlaneSeg[]>();
+  for (const s of segs) {
     const minCx = Math.floor(Math.min(s.a.x, s.b.x) / GRID_CELL_MM);
     const maxCx = Math.floor(Math.max(s.a.x, s.b.x) / GRID_CELL_MM);
     const minCy = Math.floor(Math.min(s.a.y, s.b.y) / GRID_CELL_MM);
@@ -103,16 +102,16 @@ function buildSegGrid(segs: readonly PlaneSeg[]): Map<string, number[]> {
     if ((maxCx - minCx + 1) * (maxCy - minCy + 1) > 400) {
       const k = "wide";
       const list = grid.get(k);
-      if (list) list.push(i);
-      else grid.set(k, [i]);
+      if (list) list.push(s);
+      else grid.set(k, [s]);
       continue;
     }
     for (let cx = minCx; cx <= maxCx; cx++) {
       for (let cy = minCy; cy <= maxCy; cy++) {
         const k = cellKey(cx, cy);
         const list = grid.get(k);
-        if (list) list.push(i);
-        else grid.set(k, [i]);
+        if (list) list.push(s);
+        else grid.set(k, [s]);
       }
     }
   }
@@ -243,15 +242,14 @@ function queryNearest(
   halfWidthMm: number,
   toleranceMm: number,
   angleToleranceDeg: number,
-  segs: readonly PlaneSeg[],
-  grid: ReadonlyMap<string, number[]>,
+  grid: ReadonlyMap<string, PlaneSeg[]>,
   radiusMm: number,
 ): { readonly faceDist: number; readonly rawDist: number; readonly nearestPt: Vec2; readonly layer: string; readonly angleDiffDeg: number | null } | null {
   const minCx = Math.floor((pt.x - radiusMm) / GRID_CELL_MM);
   const maxCx = Math.floor((pt.x + radiusMm) / GRID_CELL_MM);
   const minCy = Math.floor((pt.y - radiusMm) / GRID_CELL_MM);
   const maxCy = Math.floor((pt.y + radiusMm) / GRID_CELL_MM);
-  const visited = new Set<number>();
+  const visited = new Set<PlaneSeg>();
   let bestFaceDist = Infinity;
   let bestRawDist = Infinity;
   let bestPt: Vec2 | null = null;
@@ -259,10 +257,9 @@ function queryNearest(
   let bestAngle: number | null = null;
   let bestAligned = false;
 
-  const inspect = (idx: number) => {
-    if (visited.has(idx)) return;
-    visited.add(idx);
-    const s = segs[idx]!;
+  const inspect = (s: PlaneSeg) => {
+    if (visited.has(s)) return;
+    visited.add(s);
     const hit = nearestPointOnSeg(pt, s);
     if (hit.dist > radiusMm) return;
     const ang = axis2d ? angleDiffParallel(axis2d, s.dir) : null;
@@ -295,11 +292,11 @@ function queryNearest(
   for (let cx = minCx; cx <= maxCx; cx++) {
     for (let cy = minCy; cy <= maxCy; cy++) {
       const bucket = grid.get(cellKey(cx, cy));
-      if (bucket) for (const idx of bucket) inspect(idx);
+      if (bucket) for (const s of bucket) inspect(s);
     }
   }
   const wide = grid.get("wide");
-  if (wide) for (const idx of wide) inspect(idx);
+  if (wide) for (const s of wide) inspect(s);
 
   if (!bestPt || bestLayer === null || !Number.isFinite(bestFaceDist)) return null;
   return { faceDist: bestFaceDist, rawDist: bestRawDist, nearestPt: bestPt, layer: bestLayer, angleDiffDeg: bestAngle };
@@ -308,7 +305,7 @@ function queryNearest(
 interface AlignmentGrid {
   readonly key: string;
   readonly planeSegs: readonly PlaneSeg[];
-  readonly grid: ReadonlyMap<string, number[]>;
+  readonly grid: ReadonlyMap<string, PlaneSeg[]>;
 }
 
 // An immutable drawing owns its linework, calibration and visibility. Its host can
@@ -409,7 +406,7 @@ export function prepareUnderlayAlignment(model: ModelState, underlayId: ElementI
     // Whole-element alignment requires every probe point to match within tolerance; a single-point or short-stub match is not aligned.
     const probeHits: Array<ProbeHit | null> = [];
     for (const pp of projected) {
-      const q = queryNearest({ x: pp.u, y: pp.v }, axis2d, halfW, toleranceMm, angleToleranceDeg, planeSegs, grid, effectiveRadius);
+      const q = queryNearest({ x: pp.u, y: pp.v }, axis2d, halfW, toleranceMm, angleToleranceDeg, grid, effectiveRadius);
       if (!q || q.faceDist > searchRadiusMm) {
         probeHits.push(null);
         continue;
@@ -435,7 +432,8 @@ export function prepareUnderlayAlignment(model: ModelState, underlayId: ElementI
 
     const matchedHits = probeHits.filter((h): h is ProbeHit => h !== null);
     const alignedPoints = matchedHits.filter((h) => h.aligned).length;
-    const wholeMatched = projected.length > 0 && matchedHits.length === projected.length;
+    const [firstHit] = matchedHits;
+    const wholeMatched = firstHit !== undefined && matchedHits.length === projected.length;
     const wholeAligned = wholeMatched && alignedPoints === projected.length;
 
     if (!wholeMatched) {
@@ -458,7 +456,7 @@ export function prepareUnderlayAlignment(model: ModelState, underlayId: ElementI
     }
 
     // Whole-element worst offset across all probe points, and average rigid shift across probe points.
-    let worstHit = matchedHits[0]!;
+    let worstHit = firstHit;
     let sumShiftU = 0;
     let sumShiftV = 0;
     for (const h of matchedHits) {

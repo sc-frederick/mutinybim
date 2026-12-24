@@ -5,6 +5,7 @@ import type { PackRefusal } from "../packs/points";
 import { activePackSet } from "../packs/scope";
 import { RATING_KIND_POINT, ratingOf } from "../registry/rating-kind-point";
 import { lineJoinsOf } from "../joins/solve";
+import { storedField } from "../kinds";
 import type { BimElement, ElementId, ModelState, Vec2 } from "../types";
 import { boundarySegmentsNear } from "./boundaries/boundary-index";
 import { ancestorsOf } from "./nesting";
@@ -81,7 +82,7 @@ type Elements = Readonly<Record<string, BimElement>>;
 const PROBES_MM = [60, 160, 320, 640] as const;
 
 function numberField(el: BimElement | undefined, key: string): number | null {
-  const v = el ? (el as unknown as Readonly<Record<string, unknown>>)[key] : undefined;
+  const v = el ? storedField(el, key) : undefined;
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 

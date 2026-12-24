@@ -27,6 +27,7 @@ import { componentBaseMm, componentHeightMm } from "../elements/component-box";
 import { elementSolid, kindHasBody } from "../drawing/solids";
 import { levelOf } from "../fields/providers/level-room";
 import { componentPlanOutline, convexHullCcw } from "../geometry";
+import { closedEdges } from "../sequences";
 import { elementValues } from "../store";
 import type { BimElement, ModelState, Vec2 } from "../types";
 
@@ -141,16 +142,21 @@ export function planObstaclesInBand(model: ModelState, levelId: string, band: He
       const outline = convexHull2D(ring);
       if (outline.length < 3) continue; // a body with no plan area (a line) cannot narrow a passage below its own nothing
       const upright = piece.r0.length === piece.r1.length &&
-        piece.r0.every((p, i) => Math.abs(p.x - piece.r1[i]!.x) < 1e-3 && Math.abs(p.y - piece.r1[i]!.y) < 1e-3);
+        piece.r0.every((p, i) => {
+          const q = piece.r1[i];
+          return q !== undefined && Math.abs(p.x - q.x) < 1e-3 && Math.abs(p.y - q.y) < 1e-3;
+        });
       obstacles.push({ id: el.id, outline, grade: upright ? "exact" : "outer" });
     }
     const mesh = solid.mesh?.positions;
     if (mesh && mesh.length >= 9) {
       let lo = Infinity, hi = -Infinity;
       const pts: Vec2[] = [];
-      for (let i = 0; i + 2 < mesh.length; i += 3) {
-        lo = Math.min(lo, mesh[i + 2]!); hi = Math.max(hi, mesh[i + 2]!);
-        pts.push({ x: mesh[i]!, y: mesh[i + 1]! });
+      for (let i = 0; ; i += 3) {
+        const x = mesh[i], y = mesh[i + 1], z = mesh[i + 2];
+        if (x === undefined || y === undefined || z === undefined) break;
+        lo = Math.min(lo, z); hi = Math.max(hi, z);
+        pts.push({ x, y });
       }
       if (inBand(lo, hi)) {
         const outline = convexHull2D(pts);
@@ -164,8 +170,7 @@ export function planObstaclesInBand(model: ModelState, levelId: string, band: He
 /** Whether two convex outlines overlap by more than `tolMm` (separating axes). */
 function overlaps(a: readonly Vec2[], b: readonly Vec2[], tolMm: number): boolean {
   for (const poly of [a, b]) {
-    for (let i = 0; i < poly.length; i++) {
-      const p = poly[i]!, q = poly[(i + 1) % poly.length]!;
+    for (const [p, q] of closedEdges(poly)) {
       const len = Math.hypot(q.x - p.x, q.y - p.y);
       if (len < 1e-9) continue;
       const nx = -(q.y - p.y) / len, ny = (q.x - p.x) / len;

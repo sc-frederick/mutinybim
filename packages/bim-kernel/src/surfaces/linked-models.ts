@@ -54,6 +54,11 @@ export interface LinkedModelSummary {
   readonly levelCount: number;
 }
 
+/** An add-on's record of a linked model. No kernel type describes its fields. */
+function isLinkedModelRecord(el: { readonly kind: string }): el is { readonly kind: string } & Readonly<Record<string, unknown>> {
+  return el.kind === "reference_model" || el.kind === "linked_model";
+}
+
 /** Only inspect the caller's visible elements and the supplied linked sources. */
 export function summarizeLinkedModels(
   sources: readonly LinkedSurfaceSource[],
@@ -80,8 +85,8 @@ export function summarizeLinkedModels(
       }
     } else if (el.kind === "view" && el.props?.references) {
       for (const id of Object.keys(el.props.references)) remember(id);
-    } else if ((el.kind as string) === "reference_model" || (el.kind as string) === "linked_model") {
-      const rec = el as unknown as Record<string, unknown>;
+    } else if (isLinkedModelRecord(el)) {
+      const rec: Readonly<Record<string, unknown>> = el;
       const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : typeof rec.label === "string" && rec.label.trim() ? rec.label.trim() : el.id;
       const fmt = typeof rec.format === "string" && rec.format.toLowerCase() === "ifc" ? "ifc" : "linked";
       const rev = typeof rec.revision === "string" ? rec.revision : typeof rec.revision === "number" ? String(rec.revision) : undefined;

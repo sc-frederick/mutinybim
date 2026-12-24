@@ -761,12 +761,7 @@
   },
   "packages/bim-kernel/src/circulation/path-of-travel.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 56
-    }
-  },
-  "packages/bim-kernel/src/circulation/plan-obstacles.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 8
+      "count": 14
     }
   },
   "packages/bim-kernel/src/commands/copy-to-levels.ts": {
@@ -1045,17 +1040,7 @@
   },
   "packages/bim-kernel/src/performance/curves.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 49
-    }
-  },
-  "packages/bim-kernel/src/performance/schedules.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
-  "packages/bim-kernel/src/performance/table-adapter.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 13
+      "count": 1
     }
   },
   "packages/bim-kernel/src/qto/measure.ts": {
@@ -1106,72 +1091,9 @@
       "count": 2
     }
   },
-  "packages/bim-kernel/src/spaces/analytical-boundaries.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 21
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/spaces/boundary-facts.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/spaces/rectangle-coverage.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
-    }
-  },
-  "packages/bim-kernel/src/spaces/reference-measurement.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 10
-    }
-  },
-  "packages/bim-kernel/src/spaces/space-geometry.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
-  "packages/bim-kernel/src/spaces/underlay-alignment.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
-  "packages/bim-kernel/src/spaces/underlay-plane.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/spaces/zone-space-areas.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
   "packages/bim-kernel/src/submittals/records.ts": {
     "no-restricted-syntax": {
       "count": 4
-    }
-  },
-  "packages/bim-kernel/src/surfaces/linked-geometry.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 4
-    }
-  },
-  "packages/bim-kernel/src/surfaces/linked-models.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/surfaces/vertical-face-contact.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 8
-    }
-  },
-  "packages/bim-kernel/src/surfaces/wall-junction-clearance.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 15
     }
   },
   "packages/bim-kernel/src/validity/record-reliance.ts": {

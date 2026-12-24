@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { polygonBounds, signedPolygonArea } from "../drawing/polygon-clip";
 import { wallBodyProfile } from "../placement/surface-bind";
+import { closedEdges, consecutivePairs, last } from "../sequences";
 import { selfIntersects } from "../spaces/space-geometry";
 import type { BimElement, Vec2, Wall, WallBodyPoint } from "../types";
 import { elementLevel } from "./faces";
@@ -61,8 +62,8 @@ function validRing(points: readonly Vec2[]): boolean {
   const cached = ringValidity.get(points);
   if (cached !== undefined) return cached;
   let valid = false;
-  if (points.length >= 3 && points.every(finitePoint)) {
-    const origin = points[0]!;
+  const [origin] = points;
+  if (origin !== undefined && points.length >= 3 && points.every(finitePoint)) {
     const area = signedPolygonArea(points.map(({ x, y }) => ({ x: x - origin.x, y: y - origin.y })));
     valid = Number.isFinite(area) && area !== 0 && !selfIntersects(points);
   }
@@ -77,8 +78,7 @@ function ringOf(outline: readonly Vec2[], toLocal: (p: Vec2) => Vec2, length: nu
       bounds.max.x <= 0 || bounds.min.x >= length || bounds.max.y < -halfWidth || bounds.min.y > halfWidth) return null;
   const edges: Edge[] = [];
   const verticalCuts: number[] = [];
-  for (let i = 0; i < points.length; i++) {
-    const a = points[i]!, b = points[(i + 1) % points.length]!;
+  for (const [a, b] of closedEdges(points)) {
     const [anchor, end] = a.x <= b.x ? [a, b] : [b, a];
     const run = end.x - anchor.x;
     if (run <= EPS_MM) {
@@ -99,7 +99,11 @@ function sectionAt(ring: Ring, station: number): Section[] {
   const edges = ring.edges.filter(edge => edge.anchor.x <= station && station < edge.until);
   edges.sort((a, b) => sideAt(a, station) - sideAt(b, station));
   const sections: Section[] = [];
-  for (let i = 1; i < edges.length; i += 2) sections.push([edges[i - 1]!, edges[i]!]);
+  let lower: Edge | undefined;
+  for (const edge of edges) {
+    if (lower) sections.push([lower, edge]);
+    lower = lower ? undefined : edge;
+  }
   return sections;
 }
 
@@ -157,9 +161,10 @@ function stationsOf(rings: readonly Ring[], length: number, halfWidth: number, p
     });
   });
   // Edges of a simple ring meet only at vertices. Only edges of distinct rings can add intersection stations.
-  for (let i = 0; i < relevantEdges.length; i++) {
-    for (let j = i + 1; j < relevantEdges.length; j++) {
-      for (const a of relevantEdges[i]!) for (const b of relevantEdges[j]!) {
+  const earlier: (readonly Edge[])[] = [];
+  for (const edges of relevantEdges) {
+    for (const others of earlier) {
+      for (const a of others) for (const b of edges) {
         const from = Math.max(0, a.anchor.x, b.anchor.x), to = Math.min(length, a.until, b.until);
         if (to - from <= EPS_MM) continue;
         const t = crossing(sideAt(a, from) - sideAt(b, from), sideAt(a, to) - sideAt(b, to));
@@ -168,10 +173,11 @@ function stationsOf(rings: readonly Ring[], length: number, halfWidth: number, p
         if (Math.abs(sideAt(a, station)) <= halfWidth + EPS_MM) stations.push(station);
       }
     }
+    earlier.push(edges);
   }
-  const cuts = [0];
+  const cuts: [number, ...number[]] = [0];
   for (const station of stations.sort((a, b) => a - b)) {
-    if (station - cuts[cuts.length - 1]! > EPS_MM && length - station > EPS_MM) cuts.push(station);
+    if (station - last(cuts) > EPS_MM && length - station > EPS_MM) cuts.push(station);
   }
   cuts.push(length);
   return cuts;
@@ -237,21 +243,29 @@ export function measureWallSurface<W extends WallJunctionWitness>(
   if (!domains.length) return NO_JUNCTION;
 
   const profile = wallBodyProfile(wall) ?? [{ atMm: 0, topMm: wall.height, baseMm: 0 }, { atMm: length, topMm: wall.height, baseMm: 0 }];
-  if (profile.some((p, i) => !Number.isFinite(p.atMm) || !Number.isFinite(p[height]) || (i > 0 && p.atMm < profile[i - 1]!.atMm))) return NO_JUNCTION;
   const profileSpans: [WallBodyPoint, WallBodyPoint][] = [];
-  for (let i = 1; i < profile.length; i++) {
-    const a = profile[i - 1]!, b = profile[i]!;
-    if (b.atMm - a.atMm > EPS_MM) profileSpans.push([a, b]);
+  let previous: WallBodyPoint | undefined;
+  for (const knot of profile) {
+    if (!Number.isFinite(knot.atMm) || !Number.isFinite(knot[height])) return NO_JUNCTION;
+    if (previous && knot.atMm < previous.atMm) return NO_JUNCTION;
+    if (previous && knot.atMm - previous.atMm > EPS_MM) profileSpans.push([previous, knot]);
+    previous = knot;
   }
-  if (!profileSpans.length) return NO_JUNCTION;
+  let profileIndex = 0;
+  let span = profileSpans[profileIndex];
+  if (!span) return NO_JUNCTION;
   const stations = stationsOf([...new Set([outer, ...domains])], length, half, profile);
   const width: Section = [parallel(-half), parallel(half)];
-  let profileIndex = 0;
   let low: W | null = null, high: W | null = null;
-  for (let i = 1; i < stations.length; i++) {
-    const start = stations[i - 1]!, end = stations[i]!, mid = (start + end) / 2;
-    while (profileIndex + 1 < profileSpans.length && profileSpans[profileIndex]![1].atMm <= mid) profileIndex++;
-    const [a, b] = profileSpans[profileIndex]!;
+  for (const [start, end] of consecutivePairs(stations)) {
+    const mid = (start + end) / 2;
+    while (span[1].atMm <= mid) {
+      const next = profileSpans[profileIndex + 1];
+      if (!next) break;
+      span = next;
+      profileIndex++;
+    }
+    const [a, b] = span;
     // Both sides of a repeated profile station are measured from their own open stretch.
     const wallAt = (s: number) => wallLevel + mix(a[height], b[height], (s - a.atMm) / (b.atMm - a.atMm));
     for (const [side, from, to] of closestIntervals(nearestSides(outer, domains, width, mid), start, end)) {
