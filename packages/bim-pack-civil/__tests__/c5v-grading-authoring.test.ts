@@ -528,6 +528,21 @@ describe("Constrained Delaunay TIN builder, compositing, and dirty-region rebuil
     }
   });
 
+  it("keeps a breakline's own grade at later crossings when an earlier one raises its end", () => {
+    const line = (priority: number, ...points: [number, number, number][]) => ({ priority, points: points.map(([xMm, yMm, elevationMm]) => ({ xMm, yMm, elevationMm })) });
+    const tin = buildConstrainedTin({
+      name: "Raised end", role: "proposed", linearUnit: "mm",
+      breaklines: [
+        line(10, [0, 0, 0], [10_000, 0, 0]),
+        line(20, [0.5, -3_000, 4_000], [0.5, 3_000, 4_000]), // Crosses within the merge distance of the first line's start.
+        line(5, [5_000, -3_000, 900], [5_000, 3_000, 900]),
+      ],
+    });
+    const heightAt = (xMm: number) => tin.points.filter((p) => Math.abs(to(p.easting, "mm") - xMm) < 1 && Math.abs(to(p.northing, "mm")) < 1).map((p) => to(p.elevation, "mm"));
+    expect(heightAt(0)).toEqual([expect.closeTo(4_000, 6)]);
+    expect(heightAt(5_000)).toEqual([expect.closeTo(0, 6)]);
+  });
+
   it("refuses to composite an overlay whose outline names a point it doesn't have", () => {
     const existing = makeRectTin("gs-eg", "Existing", "existing", "ft", 0, 0, 100, 100, 100);
     const pad = makeRectTin("gs-pad", "Pad", "proposed", "ft", 30, 30, 70, 70, 104);

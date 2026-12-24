@@ -166,7 +166,7 @@
   },
   "packages/bim-pack-civil/src/tin-builder.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 84
+      "count": 1
     }
   },
   "packages/bim-pack-electrical/src/photometrics/ies-parser.ts": {
