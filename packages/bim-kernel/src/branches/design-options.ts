@@ -79,14 +79,10 @@ function shape(level: string | undefined, outline: readonly Vec2[]): Shape | nul
   if (!level || outline.length < 3 || outline.length > 256 ||
       !outline.every(({ x, y }) => Number.isFinite(x) && Number.isFinite(y))) return null;
   // Canonicalize start and winding without changing the saved outline coordinates.
-  const key = (p: Vec2) => [p.x, p.y] as const;
-  const min = outline.reduce((best, point, i) => point.x < outline[best]!.x ||
-    (point.x === outline[best]!.x && point.y < outline[best]!.y) ? i : best, 0);
-  const rotate = (direction: 1 | -1) => outline.map((_, i) => {
-    const [x, y] = key(outline[(min + direction * i + outline.length) % outline.length]!);
-    return { x, y };
-  });
-  const a = rotate(1), b = rotate(-1);
+  const lowest = outline.reduce((best, point) => point.x < best.x || (point.x === best.x && point.y < best.y) ? point : best);
+  const min = outline.indexOf(lowest);
+  const a = [...outline.slice(min), ...outline.slice(0, min)].map(({ x, y }) => ({ x, y }));
+  const b = [...a.slice(0, 1), ...a.slice(1).reverse()];
   const normalized = canonicalJson(a) < canonicalJson(b) ? a : b;
   const { areaMm2 } = polygonAreaAndCentroid(normalized);
   return Number.isFinite(areaMm2) && areaMm2 > 0 ? { level, outline: normalized, area: measure("area", areaMm2, "mm2") } : null;
@@ -206,11 +202,40 @@ const PAIR_STEP_MM = 275;
 const projectPlan = (point: Vec2, origin: Vec2, ratio: number): Vec2 =>
   ({ x: (point.x - origin.x) / ratio, y: (origin.y - point.y) / ratio });
 
+type MeasuredOption = Extract<DesignOptionEvidence, { status: "measured" }>;
+type LaidOutPair = Extract<DesignOptionPair, { status: "laid_out" }>;
+/** One outline as each option has it. */
+type PairedOutline = {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: LaidOutPair["frames"][number]["outlines"][number]["kind"];
+  readonly left: Shape;
+  readonly right: Shape;
+};
+
+/** The envelope, then each program space in brief order. Null unless both options have every space on their envelope's level. */
+function pairedOutlines(brief: DesignOptionBrief, left: MeasuredOption, right: MeasuredOption, leftEnvelope: Shape, rightEnvelope: Shape): PairedOutline[] | null {
+  const outlines: PairedOutline[] = [{ id: brief.envelopeId, label: "Envelope", kind: "envelope", left: leftEnvelope, right: rightEnvelope }];
+  for (const [i, row] of brief.program.entries()) {
+    const l = left.program[i], r = right.program[i];
+    if (l?.id !== row.id || l.shape?.level !== leftEnvelope.level || r?.id !== row.id || r.shape?.level !== rightEnvelope.level) return null;
+    outlines.push({ id: row.id, label: row.label, kind: row.retainOutline ? "held" : "program", left: l.shape, right: r.shape });
+  }
+  return outlines;
+}
+
 /** Place two comparable native plan outlines using one bounds, orientation and scale. Coordinates are paper mm. */
 export function layoutDesignOptionPair(
   brief: DesignOptionBrief, base: DesignOptionEvidence, left: DesignOptionEvidence, right: DesignOptionEvidence,
 ): DesignOptionPair {
-  const stop = (reason: string): DesignOptionPair => ({ status: "unreviewed", reason });
+  const layout = layOutPair(brief, base, left, right);
+  return layout.status === "laid_out" ? layout.pair : layout;
+}
+
+function layOutPair(
+  brief: DesignOptionBrief, base: DesignOptionEvidence, left: DesignOptionEvidence, right: DesignOptionEvidence,
+): Extract<DesignOptionPair, { status: "unreviewed" }> | { readonly status: "laid_out"; readonly pair: LaidOutPair; readonly outlines: readonly PairedOutline[] } {
+  const stop = (reason: string) => ({ status: "unreviewed" as const, reason });
   if (left.status !== "measured" || right.status !== "measured" || !left.basis.envelope || !right.basis.envelope) {
     return stop("Both options need readable native slab outlines.");
   }
@@ -218,20 +243,9 @@ export function layoutDesignOptionPair(
   if (leftCheck.frame !== "retained" || rightCheck.frame !== "retained" || !leftCheck.program || !rightCheck.program) {
     return stop("Both options need the same brief and native coordinate frame.");
   }
-  const raw = [left, right].map((e) => {
-    const records = [{ kind: "envelope" as const, shape: e.basis.envelope! }];
-    return [
-      ...records,
-      ...brief.program.flatMap((row, i) => {
-        const reported = e.program[i];
-        return reported?.id === row.id && reported.shape && reported.shape.level === e.basis.envelope?.level
-          ? [{ kind: row.retainOutline ? "held" as const : "program" as const, shape: reported.shape }]
-          : [];
-      }),
-    ];
-  });
-  if (raw.some((rows) => rows.length !== brief.program.length + 1)) return stop("Draw one level at a time with all selected outlines readable.");
-  const coords = raw.flatMap((rows) => rows.flatMap((row) => row.shape.outline));
+  const outlines = pairedOutlines(brief, left, right, left.basis.envelope, right.basis.envelope);
+  if (!outlines) return stop("Draw one level at a time with all selected outlines readable.");
+  const coords = [...outlines.flatMap((row) => row.left.outline), ...outlines.flatMap((row) => row.right.outline)];
   if (coords.length < 6 || coords.length > 2000 || coords.some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y))) {
     return stop("Select no more than 2,000 readable plan vertices.");
   }
@@ -240,20 +254,23 @@ export function layoutDesignOptionPair(
   const w = Math.max(...x) - minX, h = maxY - Math.min(...y);
   if (!(w > 0 && h > 0) || !Number.isFinite(w) || !Number.isFinite(h)) return stop("The native plan extent could not be measured.");
   const ratio = Math.ceil(Math.max(w / 245, h / 170, 1));
-  const checks = [leftCheck, rightCheck] as const;
+  const sides = [
+    { side: "left" as const, decision: leftCheck.status, program: leftCheck.program },
+    { side: "right" as const, decision: rightCheck.status, program: rightCheck.program },
+  ];
   const modelPlanOrigin = { x: minX, y: maxY };
-  return { status: "laid_out", ratio, modelPlanOrigin, frames: raw.map((rows, i) => ({
-    decision: checks[i]!.status,
-    summaries: checks[i]!.program!.slice(0, 8).map((row) => {
+  return { status: "laid_out", outlines, pair: { status: "laid_out", ratio, modelPlanOrigin, frames: sides.map(({ side, decision, program }, i) => ({
+    decision,
+    summaries: program.slice(0, 8).map((row) => {
       const actual = row.area ? `${measureIn(row.area, "m2").toFixed(2)} m²` : "not measured";
       const delta = row.deltaArea ? `${measureIn(row.deltaArea, "m2").toFixed(2)} m² vs base` : "no delta";
       return `${row.label} · ${actual} · ${delta} · ${row.status.replaceAll("_", " ")}${row.retained === "not_requested" ? "" : ` · lock ${row.retained}`}`;
     }),
-    outlines: rows.map(({ kind, shape }) => ({ kind, points: shape.outline.map((p) => {
+    outlines: outlines.map((row) => ({ kind: row.kind, points: row[side].outline.map((p) => {
       const shared = projectPlan(p, modelPlanOrigin, ratio);
       return { x: PAIR_LEFT_MM + i * PAIR_STEP_MM + shared.x, y: PAIR_TOP_MM + shared.y };
     }) })),
-  })) };
+  })) } };
 }
 
 export type DesignOptionPairDelta = { readonly status: "unreviewed"; readonly reason: string } | {
@@ -279,8 +296,9 @@ export type DesignOptionPairDelta = { readonly status: "unreviewed"; readonly re
 export function compareNativeDesignOptionPair(
   brief: DesignOptionBrief, base: DesignOptionEvidence, left: DesignOptionEvidence, right: DesignOptionEvidence,
 ): DesignOptionPairDelta {
-  const pair = layoutDesignOptionPair(brief, base, left, right);
-  if (pair.status !== "laid_out") return pair;
+  const layout = layOutPair(brief, base, left, right);
+  if (layout.status !== "laid_out") return layout;
+  const { pair, outlines } = layout;
   // The legacy review sheet may show blocked alternatives without confirmed elevations.
   // A common-origin overlay must also prove a common native level plane.
   if (left.status !== "measured" || right.status !== "measured") return { status: "unreviewed", reason: "Read both saved options." };
@@ -290,10 +308,7 @@ export function compareNativeDesignOptionPair(
     canonicalJson(elevation) !== canonicalJson(b.levelElevation)) {
     return { status: "unreviewed", reason: "The options need the same pinned native level and saved elevation for an overlay." };
   }
-  const native = [{ id: brief.envelopeId, label: "Envelope", left: a, right: b }, ...brief.program.map((row, i) => ({
-    id: row.id, label: row.label, left: left.program[i]!.shape!, right: right.program[i]!.shape!,
-  }))];
-  const rows = native.map((entry) => {
+  const rows = outlines.map((entry) => {
     const overlap = (shape: Shape) => shape.outline.map((point) => projectPlan(point, pair.modelPlanOrigin, pair.ratio));
     const change = canonicalJson(entry.left.outline) === canonicalJson(entry.right.outline) ? "unchanged" as const : "outline_changed" as const;
     return { id: entry.id, label: entry.label, change, leftArea: entry.left.area, rightArea: entry.right.area,

@@ -22,8 +22,9 @@ import { compareModels, type ModelDiffSummary } from "../graph/model-diff";
 import { withUpgradePolicy, type UpgradePolicy } from "../schema-version/registry";
 import { elementsOfKind } from "../store";
 import type { BimElement, ElementId, ModelState } from "../types";
-import { findDuplicateOrOverlappingViewport, findDuplicateScheduleView, mixedScheduleConflicts, threeWayMerge } from "./merge";
+import { findDuplicateOrOverlappingViewport, findDuplicateScheduleView, threeWayMerge } from "./merge";
 import type { MergeFieldConflict } from "./merge-types";
+import { mixedScheduleHits } from "./mixed-schedules";
 
 export interface RebaseConflict {
   readonly stepIndex: number;
@@ -72,7 +73,7 @@ export interface RebaseCommandsResult {
   readonly allBlockingDeterminationIds: readonly string[];
 }
 
-function isTargetedNoteEdit(cmd: Command): boolean {
+function isTargetedNoteEdit(cmd: Command): cmd is Extract<Command, { type: "edit_text_note" }> {
   if (cmd.type !== "edit_text_note") return false;
   const rec = cmd as Record<string, unknown>;
   return (
@@ -89,7 +90,8 @@ function attachOverrides(cmd: Command, overrideIds: readonly string[]): Command 
     ? ((cmd as Record<string, unknown>).overrideDeterminationIds as readonly string[])
     : [];
   const merged = [...new Set([...existing, ...overrideIds])];
-  return { ...(cmd as Record<string, unknown>), overrideDeterminationIds: merged } as unknown as Command;
+  const attached = { ...cmd, overrideDeterminationIds: merged };
+  return attached;
 }
 
 function extractBlockingDeterminations(code: string, message: string, elementIds: readonly string[]): readonly string[] {
@@ -207,19 +209,15 @@ function rebaseCommandsInner(
   let headCur = headModel;
   const rebasedCommands: Command[] = [];
   const conflicts: RebaseConflict[] = [];
-  const placementSteps = new Map<ElementId, number>();
+  const placementSteps = new Map<ElementId, { readonly stepIndex: number; readonly commandType: string }>();
 
-  for (let i = 0; i < commands.length; i++) {
-    let cmd = commands[i]!;
+  for (const [i, command] of commands.entries()) {
+    let cmd = command;
 
     if (autoRefreshTargetedNotes && isTargetedNoteEdit(cmd)) {
-      const itemId = (cmd as { readonly itemId?: string }).itemId;
-      const liveItem = itemId ? headCur.elements[itemId] : undefined;
+      const liveItem = cmd.itemId ? headCur.elements[cmd.itemId] : undefined;
       if (liveItem && liveItem.kind === "drawing_item") {
-        cmd = {
-          ...(cmd as Record<string, unknown>),
-          expectedContent: noteContentFingerprint(liveItem),
-        } as unknown as Command;
+        cmd = { ...cmd, expectedContent: noteContentFingerprint(liveItem) };
       }
     }
 
@@ -281,7 +279,7 @@ function rebaseCommandsInner(
 
     for (const id of [...res.changedIds, ...res.removedIds]) {
       const el = res.model.elements[id] ?? headCur.elements[id];
-      if (el?.kind === "viewport" || el?.kind === "drawing_item") placementSteps.set(id, i);
+      if (el?.kind === "viewport" || el?.kind === "drawing_item") placementSteps.set(id, { stepIndex: i, commandType: command.type });
     }
     rebasedCommands.push(cmd);
     headCur = res.model;
@@ -289,15 +287,14 @@ function rebaseCommandsInner(
 
   // A migration may delete the old table after placing its replacement.
   if (!conflicts.length && placementSteps.size) {
-    const writes = [...placementSteps.keys()].map((elementId) => ({ elementId, record: headCur.elements[elementId] ?? null }));
-    const mixed = mixedScheduleConflicts(
+    const writes = [...placementSteps].map(([elementId, step]) => ({ elementId, record: headCur.elements[elementId] ?? null, step }));
+    const mixed = mixedScheduleHits(
       elementsOfKind(headModel.elements, "viewport", "drawing_item"),
       (id) => headModel.elements[id] ?? null, (id) => headCur.elements[id] ?? null, writes,
     );
-    for (const c of mixed) {
-      const stepIndex = placementSteps.get(c.elementId)!;
+    for (const { write, conflict: c } of mixed) {
       conflicts.push({
-        stepIndex, commandType: commands[stepIndex]!.type, code: "duplicate_document", message: c.words,
+        ...write.step, code: "duplicate_document", message: c.words,
         elementIds: [c.elementId, ...(c.duplicateOfElementId ? [c.duplicateOfElementId] : [])],
         blockingDeterminationIds: [], canResolveWithOverride: false, fieldConflicts: [],
       });

@@ -1,3 +1,4 @@
+import type { IfcSetRecord } from "../import/kept-sets";
 import type { ElementKind } from "../types";
 import type { PackSet } from "../packs/set";
 import { activePackSet } from "../packs/scope";
@@ -62,7 +63,9 @@ export const ADDON_HOSTED_ELEMENT_KINDS = ["equipment", "duct_segment", "tap", "
 /** Every element kind a stored record of this release may have, at runtime, so a library file's recognition rule can be checked. */
 export const ELEMENT_KINDS = [...KERNEL_ELEMENT_KINDS, ...ADDON_HOSTED_ELEMENT_KINDS] as const;
 
-type MissingKind = Exclude<ElementKind, (typeof ELEMENT_KINDS)[number]>;
+/** A kept IFC set is a record, not an element; its row is in `kinds/records/rows.ts`. */
+type RecordKind = IfcSetRecord["kind"];
+type MissingKind = Exclude<ElementKind, (typeof ELEMENT_KINDS)[number] | RecordKind>;
 /** Fails to compile when the kernel gains an element kind this list lacks. */
 const exhaustive: MissingKind extends never ? true : MissingKind = true;
 void exhaustive;

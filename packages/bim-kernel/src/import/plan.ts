@@ -11,6 +11,7 @@ import { activePackSet, withModelStatePacks } from "../packs/scope";
 import { elementsOfKind, readonlyElementValues } from "../store";
 import { elementClass } from "../categories/element";
 import { datumRow } from "../datums/point";
+import { storedField } from "../kinds";
 import { kindRowOf } from "../kinds/rows";
 import { elementLevel } from "../surfaces/faces";
 import { GLOBAL_PARTITION } from "../partition";
@@ -116,7 +117,7 @@ function namedClass(records: readonly BimElement[], classId: string, product: Im
   if (!own || ("classId" in own && typeof own.classId === "string")) return { records, landsAs: classId };
   const near: Record<string, BimElement> = {};
   for (const key of ["typeId", "systemId"] as const) {
-    const id: unknown = key in own ? (own as unknown as Record<string, unknown>)[key] : undefined;
+    const id = storedField(own, key);
     if (typeof id !== "string") continue;
     const hit = records.find((r) => r.id === id) ?? planned(id as ElementId);
     if (hit) near[id] = hit;

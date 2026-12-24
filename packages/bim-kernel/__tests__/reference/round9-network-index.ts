@@ -58,6 +58,7 @@ export const DOWNSTREAM_ENDS: Record<BimElement["kind"], readonly ConnectorEnd[]
   construction_stage: [],
   space_separator: [],
   reference_plane: [],
+  ifc_set: [],
 };
 
 const MAX_DOWNSTREAM_ENDS = Math.max(...Object.values(DOWNSTREAM_ENDS).map((ends) => ends.length));

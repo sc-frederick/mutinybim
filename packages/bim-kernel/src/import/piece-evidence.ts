@@ -1,6 +1,6 @@
 import { signedPolygonArea } from "../placement/area-pieces";
 import type { Vec2 } from "../types";
-import { cornersAtTwoEnds, prismFromFaces, simpleRing } from "./prism-evidence";
+import { cornersAtTwoEnds, isRing, prismFromFaces, simpleRing, type Ring } from "./prism-evidence";
 import type { ImportPiece, ImportPoint } from "./types";
 
 // As in prism-evidence: only the noise of transforming between frames (mm).
@@ -36,14 +36,16 @@ export function solidFromPiece(piece: ImportPiece, local: (p: ImportPoint) => Im
   if (evidence === "extrusion" || evidence === "circle") {
     const [solid] = piece.extrusions;
     if (piece.extrusions.length !== 1 || !solid || solid.outerBound || solid.holes || solid.topCuts || solid.footCuts) return PIECE_NOT_PRISM;
-    const base = solid.base.map(local);
-    const far = local({ x: solid.base[0]!.x + solid.along.x, y: solid.base[0]!.y + solid.along.y, z: solid.base[0]!.z + solid.along.z });
-    const along = sub(far, base[0]!);
+    const [corner, ...rest] = solid.base;
+    if (!corner) return PIECE_NOT_PRISM;
+    const foot = local(corner);
+    const base = [foot, ...rest.map(local)];
+    const along = sub(local(add(corner, solid.along)), foot);
     const length = norm(along);
     if (!(length > EPS_MM) || base.length < 3 || ![...base, along].every(finite)) return PIECE_NOT_PRISM;
     const d = scale(along, 1 / length);
     // A right prism: its outline in one plane square across the push. Pushed at a slant to it, it is oblique.
-    if (base.some((p) => Math.abs(dot(sub(p, base[0]!), d)) > EPS_MM)) return PIECE_OBLIQUE;
+    if (base.some((p) => Math.abs(dot(sub(p, foot), d)) > EPS_MM)) return PIECE_OBLIQUE;
     const axis = canonical(d);
     const flip = dot(axis, d) < 0;
     const start = flip ? base.map((p) => add(p, along)) : base;
@@ -51,11 +53,11 @@ export function solidFromPiece(piece: ImportPiece, local: (p: ImportPoint) => Im
       const circle = solid.circle;
       if (!circle || !(circle.radius > EPS_MM) || !finite(circle.centre)) return PIECE_NOT_PRISM;
       const centre = local(circle.centre);
-      if (Math.abs(dot(sub(centre, base[0]!), d)) > EPS_MM) return PIECE_NOT_PRISM;
+      if (Math.abs(dot(sub(centre, foot), d)) > EPS_MM) return PIECE_NOT_PRISM;
       return { kind: "cylinder", origin: flip ? add(centre, along) : centre, axis, radius: steady(circle.radius), length: steady(length) };
     }
     const across = acrossOf(axis), up = cross(axis, across);
-    const o = start[0]!;
+    const o = flip ? add(foot, along) : foot;
     const ring = simpleRing(start.map((p) => ({ x: dot(sub(p, o), across), y: dot(sub(p, o), up) })));
     if (typeof ring === "string") return ring;
     if (!ring) return PIECE_NOT_PRISM;
@@ -71,13 +73,17 @@ export function solidFromPiece(piece: ImportPiece, local: (p: ImportPoint) => Im
  * checks every face against it.
  */
 function prismFromPieceFaces(faces: readonly (readonly ImportPoint[])[], precisionMm: number | undefined): PieceSolid | string {
-  if (faces.length < 5 || faces.some((face) => face.length < 3 || !face.every(finite))) return PIECE_NOT_PRISM;
-  const o = faces[0]![0]!;
+  const o = faces[0]?.[0];
+  if (!o || faces.length < 5 || !faces.every((face): face is Ring<ImportPoint> => isRing(face) && face.every(finite))) return PIECE_NOT_PRISM;
   const seen = new Set<string>();
   let why: string | null = null;
   for (const face of faces) {
-    for (const [i, p] of face.entries()) {
-      const edge = sub(face[(i + 1) % face.length]!, p);
+    const [first] = face;
+    let previous: ImportPoint = first;
+    for (let i = 1; i <= face.length; i++) {
+      const p = previous;
+      previous = face[i] ?? first;
+      const edge = sub(previous, p);
       const length = norm(edge);
       if (!(length > EPS_MM)) continue;
       const axis = canonical(scale(edge, 1 / length));
@@ -88,8 +94,8 @@ function prismFromPieceFaces(faces: readonly (readonly ImportPoint[])[], precisi
       if (!cornersAtTwoEnds(faces, (v) => dot(sub(v, o), axis), precisionMm)) continue;
       const across = acrossOf(axis), up = cross(axis, across);
       const upright = prismFromFaces(faces.map((f) => f.map((v): ImportPoint => {
-        const q = sub(v, o);
-        return { x: dot(q, across), y: dot(q, up), z: dot(q, axis) };
+        const at = sub(v, o);
+        return { x: dot(at, across), y: dot(at, up), z: dot(at, axis) };
       })), 0, precisionMm);
       if (typeof upright === "string") why ??= upright;
       if (!upright || typeof upright === "string" || upright.shape.kind !== "extrusion") continue;

@@ -1012,45 +1012,9 @@
       "count": 1
     }
   },
-  "packages/bim-kernel/src/branches/design-options.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 12
-    }
-  },
-  "packages/bim-kernel/src/branches/history-graph.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 20
-    }
-  },
-  "packages/bim-kernel/src/branches/merge-deps.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 14
-    }
-  },
-  "packages/bim-kernel/src/branches/merge-into.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
   "packages/bim-kernel/src/branches/merge.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 12
-    },
     "no-restricted-syntax": {
-      "count": 12
-    }
-  },
-  "packages/bim-kernel/src/branches/protection.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
       "count": 1
-    }
-  },
-  "packages/bim-kernel/src/branches/rebase.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    },
-    "no-restricted-syntax": {
-      "count": 2
     }
   },
   "packages/bim-kernel/src/camera-path.ts": {
@@ -1438,59 +1402,6 @@
       "count": 7
     }
   },
-  "packages/bim-kernel/src/import/box-evidence.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 18
-    }
-  },
-  "packages/bim-kernel/src/import/footing-block.ts": {
-    "permitzip-mutinybim-data/no-unchecked-json": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/import/kept-sets.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/import/material-layers.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    },
-    "no-restricted-syntax": {
-      "count": 3
-    }
-  },
-  "packages/bim-kernel/src/import/member-outline.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 4
-    }
-  },
-  "packages/bim-kernel/src/import/piece-evidence.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 10
-    }
-  },
-  "packages/bim-kernel/src/import/pipe-size.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/import/plan.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/import/prism-evidence.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 34
-    }
-  },
-  "packages/bim-kernel/src/import/rules.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 7
-    }
-  },
   "packages/bim-kernel/src/joins/carry.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 2
@@ -1709,17 +1620,9 @@
       "count": 40
     }
   },
-  "packages/bim-kernel/src/registry/kind-row-faces.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
   "packages/bim-kernel/src/registry/recognition.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 33
-    },
-    "no-restricted-syntax": {
-      "count": 3
+      "count": 8
     }
   },
   "packages/bim-kernel/src/rendering-photometrics.ts": {

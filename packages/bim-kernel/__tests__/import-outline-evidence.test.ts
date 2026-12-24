@@ -26,3 +26,13 @@ it("accepts the same boundary in either direction with a different first corner"
     expect(statedOutlineBlock(product, ring, () => 0)).toMatchObject({ block: { depthMm: 500 } });
   }
 });
+
+it("reads the stated outline from JSON text or a list, and refuses anything that isn't 3 to 200 [x, y] corners", () => {
+  expect(statedOutlineBlock(product, JSON.stringify(drawn), () => 0)).toMatchObject({ block: { outline: drawn.map(([x, y]) => ({ x, y })) } });
+  expect(statedOutlineBlock(product, "not json", () => 0)).toEqual({ reason: "the outline it states is not valid JSON" });
+  const triangle = [[0, 0], [1000, 0], [0, 1000]];
+  const tooMany = Array.from({ length: 201 }, (_, i) => [i, i * i]);
+  for (const stated of [null, "{}", "[]", triangle.slice(1), [...triangle, [1]], [...triangle, [1, 2, 3]], [...triangle, ["1", 2]], [...triangle, [NaN, 2]], [...triangle, [1, Infinity]], tooMany]) {
+    expect(statedOutlineBlock(product, stated, () => 0)).toEqual({ reason: "the outline it states is not a list of 3 to 200 [x, y] corners" });
+  }
+});

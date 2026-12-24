@@ -1,4 +1,5 @@
 import { signedPolygonArea } from "../placement/area-pieces";
+import { closedEdges, last, type Pair } from "../sequences";
 import type { Vec2 } from "../types";
 import type { ImportGeometry, ImportPoint } from "./types";
 
@@ -10,6 +11,10 @@ const EPS_MM = 1e-6;
  * is missing, not a number, zero, negative or below `EPS_MM` leaves it at `EPS_MM`.
  */
 export const MAX_LEVEL_TOLERANCE_MM = 0.01;
+/** An outline with corners enough to enclose something. */
+export type Ring<T> = readonly [T, T, T, ...T[]];
+export const isRing = <T>(points: readonly T[]): points is Ring<T> => points.length >= 3;
+
 /** The most corners a part's extrusion keeps (`primitiveSchema`). */
 export const MAX_PRISM_CORNERS = 64;
 
@@ -50,10 +55,10 @@ export function prismFromEvidence(geometry: ImportGeometry, hintDeg = 0): Eviden
     // Faces come with the reader's own reason it couldn't read them (a mesh); one extrusion must be read whole.
     if (geometry.unread || geometry.extrusions.length !== 1 || !solid || solid.outerBound || solid.holes || solid.topCuts || solid.footCuts) return null;
     const { base, along } = solid;
-    if (base.length < 3 || base.some((p) => !finite(p)) || !finite(along)) return null;
+    if (!isRing(base) || base.some((p) => !finite(p)) || !finite(along)) return null;
     // A level outline pushed straight up or down. Pushed level, it lies on its side; anything else is tilted or skewed.
     if (Math.abs(along.z) <= EPS_MM) return evidence === "circle" ? LYING_CYLINDER : lyingFromExtrusion(base, along, hintDeg);
-    const z0 = base[0]!.z;
+    const [{ z: z0 }] = base;
     if (base.some((p) => Math.abs(p.z - z0) > EPS_MM)) return TILTED_PRISM;
     if (Math.hypot(along.x, along.y) > EPS_MM) return TILTED_PRISM;
     const height = Math.abs(along.z);
@@ -77,11 +82,11 @@ export function prismFromEvidence(geometry: ImportGeometry, hintDeg = 0): Eviden
  * An outline pushed level: a right prism lying on its side when the outline is square across the push (a plumb
  * cross-section), each corner within `EPS_MM` of that plane. Pushed at a slant to its outline, it is oblique.
  */
-function lyingFromExtrusion(base: readonly ImportPoint[], along: ImportPoint, hintDeg: number): EvidencePrism | string | null {
+function lyingFromExtrusion(base: Ring<ImportPoint>, along: ImportPoint, hintDeg: number): EvidencePrism | string | null {
   const length = Math.hypot(along.x, along.y);
   if (!(length > EPS_MM)) return null;
   const d = { x: along.x / length, y: along.y / length, z: 0 };
-  const o = base[0]!;
+  const [o] = base;
   if (base.some((p) => Math.abs((p.x - o.x) * d.x + (p.y - o.y) * d.y) > EPS_MM)) return OBLIQUE_PRISM;
   // The cross-section in the plane across the push, (across, up) from its first corner; `simpleRing` vets it as for a plan.
   const e = { x: -d.y, y: d.x };
@@ -128,12 +133,11 @@ export function cornersAtTwoEnds(
  * and checks every face against it, as it does standing up: on an end or one side, facing out, each covered once.
  */
 function lyingFromFaces(faces: readonly (readonly ImportPoint[])[], hintDeg: number, precisionMm: number | undefined): EvidencePrism | string | null {
-  if (faces.length < 5 || faces.some((face) => face.length < 3 || face.some((p) => !finite(p)))) return null;
-  const o = faces[0]![0]!;
+  const o = faces[0]?.[0];
+  if (!o || faces.length < 5 || faces.some((face) => face.length < 3 || face.some((p) => !finite(p)))) return null;
   const seen = new Set<string>();
   for (const face of faces) {
-    for (const [i, p] of face.entries()) {
-      const q = face[(i + 1) % face.length]!;
+    for (const [p, q] of closedEdges(face)) {
       const [dx, dy] = [q.x - p.x, q.y - p.y];
       const length = Math.hypot(dx, dy);
       // A level edge: the push runs along one (each side of a lying prism has two).
@@ -180,7 +184,7 @@ function lyingSeated(ring: readonly Vec2[], o: ImportPoint, d: ImportPoint, leng
   const end = forward ? length : 0;
   const origin = { x: o.x + d.x * end - s * my, y: o.y + d.y * end + c * my, z: o.z + bottom };
   // The type's outline: x its height above the bottom, y across from the middle.
-  const profile = ring.map((_q, i) => ({ x: steady(zs[i]! - bottom), y: steady(ys[i]! - my) }));
+  const profile = ring.map((q) => ({ x: steady(q.y - bottom), y: steady(flip * q.x - my) }));
   return { origin, rotationDeg, height: steady(length), shape: { kind: "extrusion", profile: area(profile) < 0 ? profile.reverse() : profile }, lying: true };
 }
 
@@ -207,8 +211,7 @@ export function prismFromFaces(faces: readonly (readonly ImportPoint[])[], hintD
   const directed = new Map<string, { from: Vec2; to: Vec2 }>();
   for (const face of faces) {
     if (!face.every((p) => Math.abs(p.z - z0) <= tol)) continue;
-    for (const [i, p] of face.entries()) {
-      const q = face[(i + 1) % face.length]!;
+    for (const [p, q] of closedEdges(face)) {
       const [a, b] = [{ x: p.x, y: p.y }, { x: q.x, y: q.y }];
       const back = `${key(b)}>${key(a)}`;
       if (directed.has(back)) directed.delete(back);
@@ -242,11 +245,11 @@ export function levelTolerance(precisionMm: number | undefined, height: number):
 }
 
 /** The prism at the hint's turn: its insertion point the middle of the bottom of its plan box in that turn. */
-function seated(ring: readonly Vec2[], bottom: number, height: number, hintDeg: number): EvidencePrism {
+function seated(ring: Ring<Vec2>, bottom: number, height: number, hintDeg: number): EvidencePrism {
   const rotationDeg = turn(hintDeg);
   const a = (rotationDeg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
   // Local offsets from the first corner, so survey coordinates don't swamp a thin outline.
-  const anchor = ring[0]!;
+  const [anchor] = ring;
   const local = ring.map((p) => ({ u: c * (p.x - anchor.x) + s * (p.y - anchor.y), v: c * (p.y - anchor.y) - s * (p.x - anchor.x) }));
   const us = local.map((p) => p.u), vs = local.map((p) => p.v);
   const mu = (Math.min(...us) + Math.max(...us)) / 2, mv = (Math.min(...vs) + Math.max(...vs)) / 2;
@@ -264,14 +267,15 @@ function seated(ring: readonly Vec2[], bottom: number, height: number, hintDeg: 
 export function matchesPrismFaces(faces: readonly (readonly ImportPoint[])[], prism: EvidencePrism, levelTol = EPS_MM): boolean {
   if (prism.shape.kind !== "extrusion") return false;
   const profile = prism.shape.profile;
-  const n = profile.length;
+  const outline = closedEdges(profile);
   const h = prism.height;
   const a = (prism.rotationDeg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
   const local = (p: ImportPoint): ImportPoint => {
     const x = p.x - prism.origin.x, y = p.y - prism.origin.y;
     return { x: c * x + s * y, y: c * y - s * x, z: p.z - prism.origin.z };
   };
-  const cover = { bottom: 0, top: 0, sides: new Array<number>(n).fill(0) };
+  const cover = { bottom: 0, top: 0 };
+  const sides = outline.map(([from, to]) => ({ from, to, length: dist(from, to), covered: 0 }));
   const edges = new Set<string>();
   const pointKey = (p: ImportPoint) => `${p.x},${p.y},${p.z}`;
   for (const face of faces) {
@@ -288,22 +292,21 @@ export function matchesPrismFaces(faces: readonly (readonly ImportPoint[])[], pr
       if (!Array.isArray(simpleRing(plan))) return false;
       const twice = area(plan);
       const top = levels[0] === 1;
-      if (!((top ? twice : -twice) > 0) || !within(plan, profile)) return false;
+      if (!((top ? twice : -twice) > 0) || !within(plan, outline)) return false;
       if (top) cover.top += Math.abs(twice);
       else cover.bottom += Math.abs(twice);
     } else {
       // A side: upright, on one edge of the outline, facing out of it (to the right of the edge, the outline running counter-clockwise).
-      const side = profile.findIndex((p, i) => plan.every((q) => onSegment(q, p, profile[(i + 1) % n]!)));
-      if (side < 0) return false;
-      const p = profile[side]!, q = profile[(side + 1) % n]!;
-      const length = Math.hypot(q.x - p.x, q.y - p.y);
+      const side = sides.find(({ from, to }) => plan.every((q) => onSegment(q, from, to)));
+      if (!side) return false;
+      const { from: p, to: q, length } = side;
       const t = (v: ImportPoint) => ((v.x - p.x) * (q.x - p.x) + (v.y - p.y) * (q.y - p.y)) / length;
       // Seen from outside the edge runs left to right along t: the loop is then counter-clockwise in (t, z).
       const upright = pts.map((v) => ({ x: t(v), y: v.z }));
       if (!Array.isArray(simpleRing(upright))) return false;
       const twice = area(upright);
       if (!(twice > 0)) return false;
-      cover.sides[side] = cover.sides[side]! + twice;
+      side.covered += twice;
     }
     for (const [i, from] of keys.entries()) {
       const edge = `${from}>${keys[(i + 1) % keys.length]}`;
@@ -319,13 +322,11 @@ export function matchesPrismFaces(faces: readonly (readonly ImportPoint[])[], pr
   // a side's corners may also sit `levelTol` off its bottom or top (no more than `EPS_MM` unless the file states a
   // coarser precision), which moves its area by at most that along its length.
   const twiceArea = area(profile);
-  const perimeter = profile.reduce((sum, p, i) => sum + dist(p, profile[(i + 1) % n]!), 0);
+  const perimeter = sides.reduce((sum, { length }) => sum + length, 0);
   const same = (got: number, want: number, edge: number) => Math.abs(got - want) <= 1e-9 * want + 4 * EPS_MM * edge;
   return same(cover.bottom, twiceArea, perimeter) && same(cover.top, twiceArea, perimeter)
-    && profile.every((p, i) => {
-      const length = dist(p, profile[(i + 1) % n]!);
-      return Math.abs(cover.sides[i]! - 2 * length * h) <= 2e-9 * length * h + 4 * EPS_MM * (length + h) + 4 * (levelTol - EPS_MM) * length;
-    });
+    && sides.every(({ length, covered }) =>
+      Math.abs(covered - 2 * length * h) <= 2e-9 * length * h + 4 * EPS_MM * (length + h) + 4 * (levelTol - EPS_MM) * length);
 }
 
 /**
@@ -333,52 +334,65 @@ export function matchesPrismFaces(faces: readonly (readonly ImportPoint[])[], pr
  * out. Null when it doubles back on itself, crosses or touches itself, or has no area. A text when it has more corners
  * than a part keeps.
  */
-export function simpleRing(points: readonly Vec2[]): Vec2[] | string | null {
-  let ring = points.filter((p, i) => i === 0 || dist(p, points[i - 1]!) > EPS_MM);
-  while (ring.length > 1 && dist(ring[0]!, ring[ring.length - 1]!) <= EPS_MM) ring = ring.slice(0, -1);
+export function simpleRing(points: readonly Vec2[]): (Vec2[] & Ring<Vec2>) | string | null {
+  const distinct: Vec2[] = [];
+  let previous: Vec2 | undefined;
+  for (const p of points) {
+    if (!previous || dist(p, previous) > EPS_MM) distinct.push(p);
+    previous = p;
+  }
+  const [start] = distinct;
+  if (!start) return null;
+  // Corners at the end that repeat the first one.
+  let ring = distinct.slice(0, distinct.findLastIndex((p) => !(dist(start, p) <= EPS_MM)) + 1);
   // A corner on the straight line between its neighbours, and between them, isn't one. Going back along the line is a spike.
-  for (let changed = true; changed && ring.length >= 3;) {
+  for (let changed = true; changed && isRing(ring);) {
     changed = false;
-    for (let i = 0; i < ring.length; i++) {
-      const prev = ring[(i - 1 + ring.length) % ring.length]!, p = ring[i]!, next = ring[(i + 1) % ring.length]!;
-      if (offLine(p, prev, next) > EPS_MM) continue;
-      if ((p.x - prev.x) * (next.x - p.x) + (p.y - prev.y) * (next.y - p.y) <= 0) return null;
-      ring = ring.filter((_, j) => j !== i);
-      changed = true;
-      break;
+    const [first] = ring;
+    let prev = last(ring), p: Vec2 = first;
+    for (let i = 1; i <= ring.length; i++) {
+      const next = ring[i] ?? first;
+      if (!(offLine(p, prev, next) > EPS_MM)) {
+        if ((p.x - prev.x) * (next.x - p.x) + (p.y - prev.y) * (next.y - p.y) <= 0) return null;
+        ring = ring.filter((_, j) => j !== i - 1);
+        changed = true;
+        break;
+      }
+      prev = p;
+      p = next;
     }
   }
-  if (ring.length < 3) return null;
+  if (!isRing(ring)) return null;
   if (ring.length > MAX_PRISM_CORNERS) return TOO_MANY_CORNERS;
   // Each corner once, and no two sides that aren't neighbours meeting.
-  const n = ring.length;
-  for (let i = 0; i < n; i++) {
-    for (let j = i + 1; j < n; j++) {
-      if (dist(ring[i]!, ring[j]!) <= EPS_MM) return null;
-      if (j === i + 1 || (i === 0 && j === n - 1)) continue;
-      if (segmentsMeet(ring[i]!, ring[(i + 1) % n]!, ring[j]!, ring[(j + 1) % n]!)) return null;
+  const earlier: Pair<Vec2>[] = [];
+  for (const side of closedEdges(ring)) {
+    const [b, bEnd] = side, j = earlier.length;
+    for (const [i, [a, aEnd]] of earlier.entries()) {
+      if (dist(a, b) <= EPS_MM) return null;
+      if (j === i + 1 || (i === 0 && j === ring.length - 1)) continue;
+      if (segmentsMeet(a, aEnd, b, bEnd)) return null;
     }
+    earlier.push(side);
   }
   return Math.abs(area(ring)) > EPS_MM ? ring : null;
 }
 
 /** Whether a face's plan polygon lies inside the outline: corners and edge midpoints in it, no edge crossing it, no corner of it inside the face. */
-function within(face: readonly Vec2[], outline: readonly Vec2[]): boolean {
-  const n = outline.length, m = face.length;
+function within(face: readonly Vec2[], outline: readonly Pair<Vec2>[]): boolean {
+  const faceEdges = closedEdges(face);
   const inside = (p: Vec2) => inPolygon(p, outline) !== "out";
-  for (let i = 0; i < m; i++) {
-    const p = face[i]!, q = face[(i + 1) % m]!;
+  for (const [p, q] of faceEdges) {
     if (!inside(p) || !inside({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 })) return false;
-    for (let j = 0; j < n; j++) if (properlyCross(p, q, outline[j]!, outline[(j + 1) % n]!)) return false;
+    if (outline.some(([a, b]) => properlyCross(p, q, a, b))) return false;
   }
-  return outline.every((p) => inPolygon(p, face) !== "in");
+  return outline.every(([p]) => inPolygon(p, faceEdges) !== "in");
 }
 
-/** In, on the edge (within `EPS_MM`) or out of a polygon. */
-function inPolygon(p: Vec2, poly: readonly Vec2[]): "in" | "on" | "out" {
+/** In, on the edge (within `EPS_MM`) or out of a polygon, given as its closed edges. */
+function inPolygon(p: Vec2, edges: readonly Pair<Vec2>[]): "in" | "on" | "out" {
   let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const a = poly[i]!, b = poly[j]!;
+  for (const [b, a] of edges) {
     if (onSegment(p, a, b)) return "on";
     if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
   }
