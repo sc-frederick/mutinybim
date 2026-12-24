@@ -1,5 +1,6 @@
 import { to } from "@permitzip/bim-units";
 import type { BimElement, FieldProvider, FieldWriter } from "@permitzip/bim-kernel";
+import { polylineEdges } from "@permitzip/bim-kernel/sequences";
 import { CIVIL_CLASS, STRUCTURE_CLASSES } from "./ids";
 import { solveStormHydraulics, type HglPipeRow, type PipeCapacityRow, type StormHydraulicsResult } from "./hec22";
 import { solveStormNetwork, type StormNetworkResult, type StormPipeResult } from "./network";
@@ -356,11 +357,8 @@ export const CIVIL_FIELD_PROVIDER: FieldProvider = {
       if (!d.ok) return null;
       const pts = resolveFeatureLinePoints(d.featureLine, els);
       let len = 0;
-      for (let i = 1; i < pts.length; i++) {
-        len += Math.hypot(pts[i]!.xMm - pts[i - 1]!.xMm, pts[i]!.yMm - pts[i - 1]!.yMm);
-      }
-      if (d.featureLine.closed && pts.length >= 3) {
-        len += Math.hypot(pts[0]!.xMm - pts[pts.length - 1]!.xMm, pts[0]!.yMm - pts[pts.length - 1]!.yMm);
+      for (const [a, b] of polylineEdges(pts, d.featureLine.closed && pts.length >= 3)) {
+        len += Math.hypot(b.xMm - a.xMm, b.yMm - a.yMm);
       }
       return len;
     }),

@@ -44,6 +44,8 @@ interface Tri {
   readonly a: MeshPoint;
   readonly b: MeshPoint;
   readonly c: MeshPoint;
+  /** The triangle of the other surface that last met this one. It can sit in several grid cells. */
+  visitedBy: Tri | undefined;
   readonly minX: number;
   readonly minY: number;
   readonly maxX: number;
@@ -107,6 +109,7 @@ function makeTri(a: MeshPoint, b: MeshPoint, c: MeshPoint): Tri {
     a,
     b: p,
     c: q,
+    visitedBy: undefined,
     minX: Math.min(a.x, p.x, q.x),
     minY: Math.min(a.y, p.y, q.y),
     maxX: Math.max(a.x, p.x, q.x),
@@ -140,38 +143,41 @@ function segmentIntersect(s: PlanPoint, e: PlanPoint, a: PlanPoint, b: PlanPoint
   return { x: s.x + u * dx1, y: s.y + u * dy1 };
 }
 
+/** The part of `poly` on the left of the edge from `a` to `b`. */
+function clipToEdge(poly: readonly PlanPoint[], a: PlanPoint, b: PlanPoint, sideEps: number): PlanPoint[] {
+  const next: PlanPoint[] = [];
+  const first = poly[0];
+  if (!first) return next;
+  let s = first;
+  for (let i = 1; i <= poly.length; i++) {
+    const e = poly[i] ?? first;
+    const sIn = leftOf(s, a, b) >= -sideEps;
+    const eIn = leftOf(e, a, b) >= -sideEps;
+    if (eIn) {
+      if (!sIn) next.push(segmentIntersect(s, e, a, b));
+      next.push(e);
+    } else if (sIn) next.push(segmentIntersect(s, e, a, b));
+    s = e;
+  }
+  return next;
+}
+
 /** Sutherland–Hodgman: `subject` clipped to the CCW triangle `clip`. */
 function clipTriangle(subject: Tri, clip: Tri, sideEps: number, lenEps: number): PlanPoint[] {
-  let poly: PlanPoint[] = [subject.a, subject.b, subject.c];
-  const edges: readonly PlanPoint[] = [clip.a, clip.b, clip.c];
-  for (let i = 0; i < 3; i++) {
-    const a = edges[i]!;
-    const b = edges[(i + 1) % 3]!;
-    const next: PlanPoint[] = [];
-    for (let j = 0; j < poly.length; j++) {
-      const s = poly[j]!;
-      const e = poly[(j + 1) % poly.length]!;
-      const sIn = leftOf(s, a, b) >= -sideEps;
-      const eIn = leftOf(e, a, b) >= -sideEps;
-      if (eIn) {
-        if (!sIn) next.push(segmentIntersect(s, e, a, b));
-        next.push(e);
-      } else if (sIn) next.push(segmentIntersect(s, e, a, b));
-    }
-    poly = next;
-    if (poly.length === 0) return [];
-  }
+  let poly = clipToEdge([subject.a, subject.b, subject.c], clip.a, clip.b, sideEps);
+  if (poly.length === 0) return poly;
+  poly = clipToEdge(poly, clip.b, clip.c, sideEps);
+  if (poly.length === 0) return poly;
+  poly = clipToEdge(poly, clip.c, clip.a, sideEps);
   const cleaned: PlanPoint[] = [];
   for (const p of poly) {
     const prev = cleaned[cleaned.length - 1];
     if (prev && Math.hypot(prev.x - p.x, prev.y - p.y) <= lenEps) continue;
     cleaned.push(p);
   }
-  if (cleaned.length > 1) {
-    const first = cleaned[0]!;
-    const last = cleaned[cleaned.length - 1]!;
-    if (Math.hypot(first.x - last.x, first.y - last.y) <= lenEps) cleaned.pop();
-  }
+  const first = cleaned[0];
+  const last = cleaned.at(-1);
+  if (first && last && Math.hypot(first.x - last.x, first.y - last.y) <= lenEps) cleaned.pop();
   return cleaned;
 }
 
@@ -190,31 +196,28 @@ function lerpZero(p: PlanPoint, hp: number, q: PlanPoint, hq: number): PlanPoint
   return { x: p.x + t * (q.x - p.x), y: p.y + t * (q.y - p.y) };
 }
 
-function splitSigned(verts: readonly PlanPoint[], h: readonly [number, number, number], totals: Totals): void {
+/** Total a triangle with corners both above and below zero, cut along the zero contour. */
+function splitSigned(a: PlanPoint, b: PlanPoint, c: PlanPoint, ha: number, hb: number, hc: number, totals: Totals): void {
   const sign = (v: number): number => (v > 0 ? 1 : v < 0 ? -1 : 0);
-  const signs = h.map(sign);
-  const zeroAt = signs.findIndex((s) => s === 0);
-  if (zeroAt >= 0) {
-    const i = zeroAt;
-    const j = (i + 1) % 3;
-    const k = (i + 2) % 3;
-    if (signs[j] === 0 || signs[k] === 0 || signs[j] === signs[k]) {
-      prism(verts[0]!, verts[1]!, verts[2]!, h[0], h[1], h[2], totals);
-      return;
-    }
-    const c = lerpZero(verts[j]!, h[j]!, verts[k]!, h[k]!);
-    prism(verts[i]!, verts[j]!, c, 0, h[j]!, 0, totals);
-    prism(verts[i]!, c, verts[k]!, 0, 0, h[k]!, totals);
+  const sa = sign(ha);
+  const sb = sign(hb);
+  const sc = sign(hc);
+  // Turn it until the corner at zero comes first or, with none at zero, the one alone on its side.
+  if (sa !== 0 && (sb === 0 || sc === 0 || sb !== sc)) {
+    splitSigned(b, c, a, hb, hc, ha, totals);
     return;
   }
-  const unique = signs[0] !== signs[1] && signs[0] !== signs[2] ? 0 : signs[1] !== signs[0] && signs[1] !== signs[2] ? 1 : 2;
-  const n = (unique + 1) % 3;
-  const p = (unique + 2) % 3;
-  const cN = lerpZero(verts[unique]!, h[unique]!, verts[n]!, h[n]!);
-  const cP = lerpZero(verts[unique]!, h[unique]!, verts[p]!, h[p]!);
-  prism(verts[unique]!, cN, cP, h[unique]!, 0, 0, totals);
-  prism(cN, verts[n]!, verts[p]!, 0, h[n]!, h[p]!, totals);
-  prism(cN, verts[p]!, cP, 0, h[p]!, 0, totals);
+  if (sa === 0) {
+    const cut = lerpZero(b, hb, c, hc);
+    prism(a, b, cut, 0, hb, 0, totals);
+    prism(a, cut, c, 0, 0, hc, totals);
+    return;
+  }
+  const cutB = lerpZero(a, ha, b, hb);
+  const cutC = lerpZero(a, ha, c, hc);
+  prism(a, cutB, cutC, ha, 0, 0, totals);
+  prism(cutB, b, c, 0, hb, hc, totals);
+  prism(cutB, c, cutC, 0, hc, 0, totals);
 }
 
 function addVolume(a: PlanPoint, b: PlanPoint, c: PlanPoint, ha: number, hb: number, hc: number, totals: Totals): void {
@@ -232,7 +235,7 @@ function addVolume(a: PlanPoint, b: PlanPoint, c: PlanPoint, ha: number, hb: num
     prism(a, b, c, h[0], h[1], h[2], totals);
     return;
   }
-  splitSigned([a, b, c], h, totals);
+  splitSigned(a, b, c, h[0], h[1], h[2], totals);
 }
 
 function trianglesOf(points: readonly MeshPoint[], faces: readonly TinFace[], name: string, issues: string[]): { tris: Tri[]; area: number } {
@@ -277,7 +280,8 @@ function buildTriGrid(tris: readonly Tri[], minX: number, minY: number, maxX: nu
   readonly invH: number;
   readonly originX: number;
   readonly originY: number;
-  readonly buckets: readonly (readonly number[])[];
+  /** Row by row. A cell no triangle reaches has no list. */
+  readonly buckets: readonly (readonly Tri[] | undefined)[];
 } {
   const width = Math.max(maxX - minX, 1e-6);
   const height = Math.max(maxY - minY, 1e-6);
@@ -287,11 +291,10 @@ function buildTriGrid(tris: readonly Tri[], minX: number, minY: number, maxX: nu
   const rows = Math.min(64, Math.max(1, Math.round(target / aspect)));
   const invW = cols / width;
   const invH = rows / height;
-  const buckets: number[][] = Array.from({ length: cols * rows }, () => []);
+  const buckets = new Array<Tri[] | undefined>(cols * rows);
   const clampCol = (x: number) => Math.max(0, Math.min(cols - 1, Math.floor((x - minX) * invW)));
   const clampRow = (y: number) => Math.max(0, Math.min(rows - 1, Math.floor((y - minY) * invH)));
-  for (let idx = 0; idx < tris.length; idx++) {
-    const t = tris[idx]!;
+  for (const t of tris) {
     if (t.maxX < minX - lenEps || t.minX > maxX + lenEps || t.maxY < minY - lenEps || t.minY > maxY + lenEps) continue;
     const c0 = clampCol(t.minX - lenEps);
     const c1 = clampCol(t.maxX + lenEps);
@@ -299,7 +302,7 @@ function buildTriGrid(tris: readonly Tri[], minX: number, minY: number, maxX: nu
     const r1 = clampRow(t.maxY + lenEps);
     for (let r = r0; r <= r1; r++) {
       const rowOff = r * cols;
-      for (let c = c0; c <= c1; c++) buckets[rowOff + c]!.push(idx);
+      for (let c = c0; c <= c1; c++) (buckets[rowOff + c] ??= []).push(t);
     }
   }
   return { cols, rows, invW, invH, originX: minX, originY: minY, buckets };
@@ -345,17 +348,10 @@ export function cutFillBetween(existing: GradingSurface, proposed: GradingSurfac
     const ovMaxY = Math.min(exBox.maxY, prBox.maxY);
     if (ovMaxX >= ovMinX - lenEps && ovMaxY >= ovMinY - lenEps) {
       const grid = buildTriGrid(pr.tris, ovMinX, ovMinY, ovMaxX, ovMaxY, lenEps);
-      const seen = new Uint32Array(pr.tris.length);
-      let stamp = 0;
       const clampCol = (x: number) => Math.max(0, Math.min(grid.cols - 1, Math.floor((x - grid.originX) * grid.invW)));
       const clampRow = (y: number) => Math.max(0, Math.min(grid.rows - 1, Math.floor((y - grid.originY) * grid.invH)));
       for (const a of ex.tris) {
         if (a.maxX < ovMinX - lenEps || a.minX > ovMaxX + lenEps || a.maxY < ovMinY - lenEps || a.minY > ovMaxY + lenEps) continue;
-        stamp += 1;
-        if (stamp === 0) {
-          seen.fill(0);
-          stamp = 1;
-        }
         const c0 = clampCol(a.minX - lenEps);
         const c1 = clampCol(a.maxX + lenEps);
         const r0 = clampRow(a.minY - lenEps);
@@ -363,20 +359,18 @@ export function cutFillBetween(existing: GradingSurface, proposed: GradingSurfac
         for (let r = r0; r <= r1; r++) {
           const rowOff = r * grid.cols;
           for (let c = c0; c <= c1; c++) {
-            const bucket = grid.buckets[rowOff + c]!;
-            for (let k = 0; k < bucket.length; k++) {
-              const bIdx = bucket[k]!;
-              if (seen[bIdx] === stamp) continue;
-              seen[bIdx] = stamp;
-              const b = pr.tris[bIdx]!;
+            const bucket = grid.buckets[rowOff + c];
+            if (!bucket) continue;
+            for (const b of bucket) {
+              if (b.visitedBy === a) continue;
+              b.visitedBy = a;
               if (a.maxX < b.minX - lenEps || b.maxX < a.minX - lenEps || a.maxY < b.minY - lenEps || b.maxY < a.minY - lenEps) continue;
               const poly = clipTriangle(a, b, sideEps, lenEps);
-              if (poly.length < 3) continue;
-              for (let i = 1; i < poly.length - 1; i++) {
-                const p = poly[0]!;
-                const q = poly[i]!;
-                const rPt = poly[i + 1]!;
-                const dz = (at: PlanPoint): number => elevationAt(at, b) - elevationAt(at, a);
+              const p = poly[0];
+              let q = poly[1];
+              if (!p || !q) continue;
+              const dz = (at: PlanPoint): number => elevationAt(at, b) - elevationAt(at, a);
+              for (let i = 2, rPt = poly[i]; rPt; q = rPt, rPt = poly[++i]) {
                 addVolume(p, q, rPt, dz(p), dz(q), dz(rPt), totals);
               }
             }

@@ -2245,16 +2245,6 @@
       "count": 17
     }
   },
-  "packages/bim-pack-civil/src/detention.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
-    }
-  },
-  "packages/bim-pack-civil/src/earthwork.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 27
-    }
-  },
   "packages/bim-pack-civil/src/esc.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 8
@@ -2263,24 +2253,6 @@
   "packages/bim-pack-civil/src/feature-lines.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 26
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-civil/src/fields.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 8
-    }
-  },
-  "packages/bim-pack-civil/src/grading-annotations.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 4
-    }
-  },
-  "packages/bim-pack-civil/src/grading-checks.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 12
     },
     "no-restricted-syntax": {
       "count": 1
@@ -2299,19 +2271,6 @@
   "packages/bim-pack-civil/src/landxml.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 6
-    }
-  },
-  "packages/bim-pack-civil/src/site-constraints.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
-  "packages/bim-pack-civil/src/site-plan-overlay.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 14
-    },
-    "no-restricted-syntax": {
-      "count": 1
     }
   },
   "packages/bim-pack-civil/src/site-zoning.ts": {
@@ -2337,14 +2296,6 @@
       "count": 5
     }
   },
-  "packages/bim-pack-civil/src/swept-path.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 43
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
   "packages/bim-pack-civil/src/terrain-wall-intent.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 9
@@ -2358,29 +2309,9 @@
       "count": 140
     }
   },
-  "packages/bim-pack-civil/src/tin-volume.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 43
-    }
-  },
   "packages/bim-pack-civil/src/utility-calcs.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 2
-    }
-  },
-  "packages/bim-pack-civil/src/utility-checks.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-civil/src/wall-terrain-checks.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-pack-civil/src/wall-terrain-measure.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 14
     }
   },
   "packages/bim-pack-development/src/pro-forma.ts": {

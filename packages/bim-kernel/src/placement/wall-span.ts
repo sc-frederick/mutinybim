@@ -1,13 +1,15 @@
-import type { BimElement, Vec2, Wall, WallBodyPoint } from "../types";
+import type { BimElement, Vec2, Wall, WallBodyPoint, WallBodyProfile } from "../types";
+
+const isBodyProfile = (points: readonly WallBodyPoint[]): points is WallBodyProfile => points.length >= 2;
 
 /**
  * A wall's body profile for drawing: the derived one, else a flat body
  * raised by its base offset (start to end), else null (it stands on its
  * level, `height` tall: drawn as it always was).
  */
-export function wallBodyProfile(el: BimElement): readonly WallBodyPoint[] | null {
+export function wallBodyProfile(el: BimElement): WallBodyProfile | null {
   if (el.kind !== "wall") return null;
-  if (el.bodyProfile && el.bodyProfile.length >= 2) return el.bodyProfile;
+  if (el.bodyProfile && isBodyProfile(el.bodyProfile)) return el.bodyProfile;
   const p = el.placement?.kind === "line" ? el.placement : null;
   const a = p?.startOffsetMm ?? 0;
   const b = p?.endOffsetMm ?? a;

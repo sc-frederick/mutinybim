@@ -16,6 +16,7 @@ import {
   type PlanPen,
   type Vec2,
 } from "@permitzip/bim-kernel";
+import type { NonEmpty } from "@permitzip/bim-kernel/sequences";
 import { querySurfaceElevation, type PackCommandDef } from "@permitzip/bim-pack/runtime";
 import { sweptPathTerrainSchema, type SweptPathTerrainOptions } from "./swept-path-terrain";
 import { gradingSurfaceQuery } from "./surfaces";
@@ -120,12 +121,17 @@ export interface ResolvedFeatureLinePoint {
   readonly source: "explicit" | "grade" | "surface" | "interpolated" | "fallback";
 }
 
+/** A line read from the model. The decoder rejects one without vertices. */
+export interface StoredFeatureLine extends FeatureLine {
+  readonly vertices: NonEmpty<FeatureLineVertex>;
+}
+
 export type DecodedFeatureLine =
-  | { readonly ok: true; readonly featureLine: FeatureLine }
+  | { readonly ok: true; readonly featureLine: StoredFeatureLine }
   | { readonly ok: false; readonly reason: string };
 
 export interface FeatureLineModel {
-  readonly featureLines: readonly FeatureLine[];
+  readonly featureLines: readonly StoredFeatureLine[];
   readonly problems: readonly string[];
 }
 
@@ -287,8 +293,10 @@ export function decodeFeatureLineRecord(record: object): DecodedFeatureLine {
   if (closed && raw.vertices.length < 3) {
     return { ok: false, reason: `${raw.name} is closed and needs at least three vertices` };
   }
-  const vertices: FeatureLineVertex[] = [];
-  for (let i = 0; i < raw.vertices.length; i++) {
+  const first = decodeVertex(raw.vertices[0], 0);
+  if (typeof first === "string") return { ok: false, reason: `${raw.name}: ${first}` };
+  const vertices: [FeatureLineVertex, ...FeatureLineVertex[]] = [first];
+  for (let i = 1; i < raw.vertices.length; i++) {
     const decoded = decodeVertex(raw.vertices[i], i);
     if (typeof decoded === "string") return { ok: false, reason: `${raw.name}: ${decoded}` };
     vertices.push(decoded);
@@ -356,7 +364,7 @@ export function featureLineRecord(
 
 /** Read all `civil.feature_line` records in a model, reporting malformed records instead of silently skipping them. */
 export function readFeatureLines(elements: Readonly<Record<string, BimElement>>): FeatureLineModel {
-  const featureLines: FeatureLine[] = [];
+  const featureLines: StoredFeatureLine[] = [];
   const problems: string[] = [];
   for (const el of Object.values(elements)) {
     if (String(el.kind) !== FEATURE_LINE_KIND) continue;

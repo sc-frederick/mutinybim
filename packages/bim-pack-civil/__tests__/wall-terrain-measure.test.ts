@@ -128,4 +128,14 @@ describe("straight exterior wall against a selected TIN", () => {
       { kind: "grade-high", fromMm: 0, toMm: 6000, stationMm: 1800, distanceMm: 150 },
     ]);
   });
+
+  it("keeps to the later stations of a stored profile whose stations double back", () => {
+    const knot = (stationMm: number, topMm: number) => ({ stationMm, baseMm: 0, topMm });
+    const ground = terrain({ x: [0, 6000], edge: [0, 0] });
+    // Stations 0, 4800, 1200, 6000: the middle of the wall reads the 1200 to 6000 piece, whose top is below the ground.
+    const profile = [knot(0, 3000), knot(4800, 3000), knot(1200, 500), knot(6000, 500)];
+    expect(measureWallTerrain(ground, { ...face, profile }, 5)).toEqual([
+      expect.objectContaining({ kind: "above-wall", fromMm: 1200, toMm: 6000, distanceMm: 500 }),
+    ]);
+  });
 });
