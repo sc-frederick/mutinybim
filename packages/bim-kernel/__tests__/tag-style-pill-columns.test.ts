@@ -143,6 +143,15 @@ describe("parametric pill tag box and side-by-side columns with vertical divider
     );
     expect(dividers.length).toBe(1);
 
+    // A style from an old file may hold text or a number here; the tag still draws.
+    const stored = (columns: unknown): ModelState => {
+      const state = JSON.parse(JSON.stringify(m));
+      state.elements["ts-pill"].entry.columns = columns;
+      return state;
+    };
+    expect(tagColumns(stored("AB"), item.tag!)).toEqual(["A", "B"]);
+    expect(tagColumns(stored(42), item.tag!)).toBeNull();
+
     // Clearing columns via update_tag_style restores vertical lines mode.
     m = commit(m, { type: "update_tag_style", styleId: "ts-pill", columns: [] });
     expect(tagColumns(m, item.tag!)).toBeNull();

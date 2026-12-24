@@ -962,41 +962,6 @@
       "count": 1
     }
   },
-  "packages/bim-kernel/src/annotation/annotations.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
-    }
-  },
-  "packages/bim-kernel/src/annotation/auto-tag.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 14
-    }
-  },
-  "packages/bim-kernel/src/annotation/callouts.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 9
-    }
-  },
-  "packages/bim-kernel/src/annotation/detail-snaps.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/annotation/markups.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 62
-    }
-  },
-  "packages/bim-kernel/src/annotation/text-layout.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
-  "packages/bim-kernel/src/annotation/text-patch.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 4
-    }
-  },
   "packages/bim-kernel/src/authorship/canonical.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 7
@@ -1652,36 +1617,6 @@
   "packages/bim-kernel/src/performance/table-adapter.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 13
-    }
-  },
-  "packages/bim-kernel/src/placement/area-holes.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 10
-    }
-  },
-  "packages/bim-kernel/src/placement/geometric-math.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-kernel/src/placement/plan-coverage.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 8
-    }
-  },
-  "packages/bim-kernel/src/placement/plan-rings.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/placement/simplify-area.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 15
-    }
-  },
-  "packages/bim-kernel/src/placement/slab-edge-thickening.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 49
     }
   },
   "packages/bim-kernel/src/policy/routing-zones.ts": {

@@ -1,12 +1,13 @@
 import type { Vec2 } from "../types";
 import { signedPolygonArea } from "./area-pieces";
+import { ringNeighbours } from "../sequences";
 
 /** Geometry tolerance in model millimetres, well below the writer's 0.001 mm rounding. */
 const EPS = 1e-7;
 interface Box { readonly minX: number; readonly minY: number; readonly maxX: number; readonly maxY: number }
 interface Edge extends Box { readonly a: Vec2; readonly b: Vec2; readonly index: number }
 interface Tree extends Box { readonly edges?: readonly Edge[]; readonly left?: Tree; readonly right?: Tree }
-interface Ring { readonly signedAreaMm2: number; readonly points: readonly Vec2[]; readonly edges: readonly Edge[]; readonly tree: Tree }
+interface Ring { readonly signedAreaMm2: number; readonly corner: Vec2; readonly edges: readonly Edge[]; readonly tree: Tree }
 
 const same = (a: Vec2, b: Vec2): boolean => a.x === b.x && a.y === b.y;
 const overlaps = (a: Box, b: Box): boolean => a.minX <= b.maxX + EPS && b.minX <= a.maxX + EPS && a.minY <= b.maxY + EPS && b.minY <= a.maxY + EPS;
@@ -47,24 +48,23 @@ function touches(a: Edge, b: Edge): boolean {
 
 function checkedRing(raw: readonly Vec2[], name: string): Ring | string {
   // A repeated closing point is harmless; every other edge must have length.
-  const points = raw.length > 1 && same(raw[0]!, raw[raw.length - 1]!) ? raw.slice(0, -1) : raw;
-  if (points.length < 3 || points.some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y))) return `${name} needs at least three finite corners; redraw it`;
+  const corner = raw[0];
+  const end = raw.at(-1);
+  const points = raw.length > 1 && corner && end && same(corner, end) ? raw.slice(0, -1) : raw;
+  if (points.length < 3 || points.some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y)) || !corner) return `${name} needs at least three finite corners; redraw it`;
   const signedAreaMm2 = signedPolygonArea(points);
   if (!Number.isFinite(signedAreaMm2) || Math.abs(signedAreaMm2) < 1e-9) return `${name} has no area; redraw it with at least three different corners`;
   const edges: Edge[] = [];
-  for (let i = 0; i < points.length; i++) {
-    const a = points[i]!;
-    const b = points[(i + 1) % points.length]!;
+  for (const [prev, a, b] of ringNeighbours(points)) {
     if (same(a, b)) return `${name} repeats a corner; remove the repeated corner`;
-    const prev = points[(i + points.length - 1) % points.length]!;
     if (side(prev, a, b) === 0 && (prev.x - a.x) * (b.x - a.x) + (prev.y - a.y) * (b.y - a.y) > 0) return `${name} crosses or touches itself; put its corners in order around one area`;
-    edges.push({ a, b, index: i, minX: Math.min(a.x, b.x), minY: Math.min(a.y, b.y), maxX: Math.max(a.x, b.x), maxY: Math.max(a.y, b.y) });
+    edges.push({ a, b, index: edges.length, minX: Math.min(a.x, b.x), minY: Math.min(a.y, b.y), maxX: Math.max(a.x, b.x), maxY: Math.max(a.y, b.y) });
   }
   const tree = treeOf(edges);
   for (const edge of edges) {
     if (anyEdge(tree, edge, (other) => other.index > edge.index + 1 && !(edge.index === 0 && other.index === edges.length - 1) && touches(edge, other))) return `${name} crosses or touches itself; put its corners in order around one area`;
   }
-  return { points, edges, tree, signedAreaMm2 };
+  return { corner, edges, tree, signedAreaMm2 };
 }
 
 /** A valid single ring's signed area in mm². Preserves concavity and winding,
@@ -103,13 +103,12 @@ export function areaRingsProblem(outline: readonly Vec2[], holes: readonly (read
   const outer = checkedRing(outline, "outline");
   if (typeof outer === "string") return outer;
   const checked: Ring[] = [];
-  for (let i = 0; i < holes.length; i++) {
-    const hole = checkedRing(holes[i]!, `hole ${i + 1}`);
+  for (const [i, points] of holes.entries()) {
+    const hole = checkedRing(points, `hole ${i + 1}`);
     if (typeof hole === "string") return hole;
-    if (ringsTouch(hole, outer) || !inside(hole.points[0]!, outer)) return `hole ${i + 1} must sit strictly inside the outline; move it away from the edge, or draw an edge cut in the outline`;
-    for (let j = 0; j < checked.length; j++) {
-      const other = checked[j]!;
-      if (overlaps(hole.tree, other.tree) && (ringsTouch(hole, other) || inside(hole.points[0]!, other) || inside(other.points[0]!, hole))) return `holes ${j + 1} and ${i + 1} overlap, touch or sit inside one another; draw separate holes or merge them into one`;
+    if (ringsTouch(hole, outer) || !inside(hole.corner, outer)) return `hole ${i + 1} must sit strictly inside the outline; move it away from the edge, or draw an edge cut in the outline`;
+    for (const [j, other] of checked.entries()) {
+      if (overlaps(hole.tree, other.tree) && (ringsTouch(hole, other) || inside(hole.corner, other) || inside(other.corner, hole))) return `holes ${j + 1} and ${i + 1} overlap, touch or sit inside one another; draw separate holes or merge them into one`;
     }
     checked.push(hole);
   }

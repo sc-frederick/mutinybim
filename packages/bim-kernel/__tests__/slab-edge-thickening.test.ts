@@ -278,6 +278,15 @@ describe("slab edge thickenings: edits, undo and the outline", () => {
     expect(read.resolved).toHaveLength(1);
     expect(read.resolved[0]!.rebound).toBe("ordinal");
   });
+
+  it("reads an edge number an old file stored as text the way it always has", () => {
+    const m = slabLog();
+    m.ok(thicken(0));
+    const slab = JSON.parse(JSON.stringify(slabOf(m)));
+    Object.assign(slab.edgeThickenings[0].run, { from: { x: 20, y: 20 }, to: { x: 30, y: 30 }, ordinal: "1" });
+    // ("1" + 0) % 4 is edge 2, the 6 m north edge, not the 4 m east one.
+    expect(readSlabEdgeThickenings(slab).volumeM3).toBeCloseTo((6000 * 300 * 400) / M3, 9);
+  });
 });
 
 describe("slab edge thickenings: storage", () => {

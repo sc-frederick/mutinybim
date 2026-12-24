@@ -1,6 +1,7 @@
 import { roundVec } from "../geometry";
 import type { Vec2 } from "../types";
 import type { AreaPlacement, GeometricPlacement, LinePlacement, PathPlacement, PathSegment } from "./geometric";
+import { consecutivePairs } from "../sequences";
 
 /**
  * Measuring the geometric placements (`geometric.ts`): path length, the point
@@ -295,9 +296,7 @@ export function lineCentreline(placement: LinePlacement, widthMm: number, depthM
  */
 export function profileAreaMm2<T extends { readonly atMm: number }>(stations: readonly T[], height: (s: T) => number): number | null {
   let area = 0;
-  for (let i = 1; i < stations.length; i++) {
-    const a = stations[i - 1]!;
-    const b = stations[i]!;
+  for (const [a, b] of consecutivePairs(stations)) {
     const run = b.atMm - a.atMm;
     const left = height(a);
     const right = height(b);
