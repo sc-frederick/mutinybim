@@ -219,6 +219,14 @@ describe("feature lines, stepped offsets, and daylight projection", () => {
     expect(resolved[1]!.gradePctFromPrev).toBeCloseTo(-2.0, 4);
   });
 
+  it("holds the nearest known elevation past either end of the known ones", () => {
+    const vertices = [{}, { elevationMm: 100 }, {}, {}, { elevationMm: 400 }, {}].map((v, i) => ({ xMm: i * 1000, yMm: 0, ...v }));
+    const line: FeatureLine = { id: "fl-swale", name: "Swale", role: "swale", closed: false, vertices };
+    const resolved = resolveFeatureLinePoints(line);
+    expect(resolved.map((p) => p.elevationMm)).toEqual([100, 100, 200, 300, 400, 400]);
+    expect(resolved.map((p) => p.source)).toEqual(["fallback", "explicit", "interpolated", "interpolated", "explicit", "fallback"]);
+  });
+
   it("generates stepped offsets for curb (BC -> TC), sidewalk (+2.0%), and retaining wall (TW -> BW)", () => {
     const bc: FeatureLine = {
       id: "fl-bc",
@@ -518,6 +526,27 @@ describe("Constrained Delaunay TIN builder, compositing, and dirty-region rebuil
       expect(along(step, { x: 0, y: 0 }, { x: 4_000, y: 0 }).every((p) => p.conflicting)).toBe(true);
       expect(along(step, { x: 2_000, y: -1_000 }, { x: 2_000, y: 1_000 }).some((p) => p.conflicting)).toBe(false);
     }
+  });
+
+  it("keeps a breakline's own grade at later crossings when an earlier one raises its end", () => {
+    const line = (priority: number, ...points: [number, number, number][]) => ({ priority, points: points.map(([xMm, yMm, elevationMm]) => ({ xMm, yMm, elevationMm })) });
+    const tin = buildConstrainedTin({
+      name: "Raised end", role: "proposed", linearUnit: "mm",
+      breaklines: [
+        line(10, [0, 0, 0], [10_000, 0, 0]),
+        line(20, [0.5, -3_000, 4_000], [0.5, 3_000, 4_000]), // Crosses within the merge distance of the first line's start.
+        line(5, [5_000, -3_000, 900], [5_000, 3_000, 900]),
+      ],
+    });
+    const heightAt = (xMm: number) => tin.points.filter((p) => Math.abs(to(p.easting, "mm") - xMm) < 1 && Math.abs(to(p.northing, "mm")) < 1).map((p) => to(p.elevation, "mm"));
+    expect(heightAt(0)).toEqual([expect.closeTo(4_000, 6)]);
+    expect(heightAt(5_000)).toEqual([expect.closeTo(0, 6)]);
+  });
+
+  it("refuses to composite an overlay whose outline names a point it doesn't have", () => {
+    const existing = makeRectTin("gs-eg", "Existing", "existing", "ft", 0, 0, 100, 100, 100);
+    const pad = makeRectTin("gs-pad", "Pad", "proposed", "ft", 30, 30, 70, 70, 104);
+    expect(() => compositeSurfaces(existing, { ...pad, faces: [...pad.faces, { a: 0, b: 1, c: 99 }] })).toThrow(TypeError);
   });
 
   it("composites a proposed pad surface onto existing ground and incrementally rebuilds a dirty region", () => {

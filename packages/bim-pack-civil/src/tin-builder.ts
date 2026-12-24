@@ -15,6 +15,7 @@ import {
   type SurfaceBoundsMm,
   type Vec2,
 } from "@permitzip/bim-kernel";
+import { polylineEdges } from "@permitzip/bim-kernel/sequences";
 import type { PackCommandDef } from "@permitzip/bim-pack/runtime";
 import { readSpotElevation, SPOT_ELEVATION_KIND, type SpotElevation } from "./spot-elevations";
 import { decodeFeatureLineRecord, NON_GRADING_FEATURE_LINE_ROLES, readFeatureLines, resolveFeatureLinePoints, type FeatureLine } from "./feature-lines";
@@ -89,34 +90,48 @@ export interface DirtyRegionRebuildResult {
   readonly totalFaceCount: number;
 }
 
-interface Pt3 {
-  readonly id: string;
+/** A triangle corner: a vertex of the surface, or one of the three far corners that enclose it during the build. */
+interface Corner {
+  readonly index: number;
   readonly x: number; // local metres
   readonly y: number; // local metres
-  readonly z: number; // metres
-  readonly priority: number;
+}
+
+/** A merged vertex. A higher-priority point that lands on it replaces its id and height, never its position. */
+interface Vertex extends Corner {
+  id: string;
+  z: number; // metres
+  priority: number;
+}
+
+interface VertexTriangle {
+  readonly a: Vertex;
+  readonly b: Vertex;
+  readonly c: Vertex;
 }
 
 interface SegConstraint {
-  readonly a: number;
-  readonly b: number;
+  readonly a: Vertex;
+  readonly b: Vertex;
   readonly priority: number;
 }
 
 interface TriRec {
-  a: number;
-  b: number;
-  c: number;
-  /** Neighbor opposite a (across edge b-c), or -1. */
-  na: number;
-  /** Neighbor opposite b (across edge c-a), or -1. */
-  nb: number;
-  /** Neighbor opposite c (across edge a-b), or -1. */
-  nc: number;
+  a: Corner;
+  b: Corner;
+  c: Corner;
+  /** Neighbor opposite a (across edge b-c). */
+  na: TriRec | undefined;
+  /** Neighbor opposite b (across edge c-a). */
+  nb: TriRec | undefined;
+  /** Neighbor opposite c (across edge a-b). */
+  nc: TriRec | undefined;
   cx: number;
   cy: number;
   r2: number;
   alive: boolean;
+  /** The inserted vertex whose cavity swallowed this triangle. */
+  cavityOf: Vertex | undefined;
 }
 
 const MM_PER_M = 1000;
@@ -127,24 +142,20 @@ function orient2d(ax: number, ay: number, bx: number, by: number, cx: number, cy
   return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
 }
 
+/** Which side of the line a -> b the point p is on: positive on the left. */
+function sideOf(a: Vec2, b: Vec2, p: Vec2): number {
+  return orient2d(a.x, a.y, b.x, b.y, p.x, p.y);
+}
+
 function edgeKey(u: number, v: number): string {
   return u < v ? `${u}:${v}` : `${v}:${u}`;
 }
 
-function segmentsProperlyIntersect(
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-  cx: number,
-  cy: number,
-  dx: number,
-  dy: number,
-): boolean {
-  const o1 = orient2d(ax, ay, bx, by, cx, cy);
-  const o2 = orient2d(ax, ay, bx, by, dx, dy);
-  const o3 = orient2d(cx, cy, dx, dy, ax, ay);
-  const o4 = orient2d(cx, cy, dx, dy, bx, by);
+function segmentsProperlyIntersect(a: Vec2, b: Vec2, c: Vec2, d: Vec2): boolean {
+  const o1 = sideOf(a, b, c);
+  const o2 = sideOf(a, b, d);
+  const o3 = sideOf(c, d, a);
+  const o4 = sideOf(c, d, b);
   return ((o1 > ORIENT_EPS && o2 < -ORIENT_EPS) || (o1 < -ORIENT_EPS && o2 > ORIENT_EPS)) &&
     ((o3 > ORIENT_EPS && o4 < -ORIENT_EPS) || (o3 < -ORIENT_EPS && o4 > ORIENT_EPS));
 }
@@ -175,37 +186,36 @@ function segmentIntersectionT(
 
 /** Ray-casting point-in-polygon test in 2D. */
 export function pointInPolygon2d(x: number, y: number, polygon: readonly Vec2[]): boolean {
-  const n = polygon.length;
-  if (n < 3) return false;
+  let pj = polygon.at(-1);
+  if (!pj || polygon.length < 3) return false;
   let inside = false;
-  for (let i = 0, j = n - 1; i < n; j = i++) {
-    const pi = polygon[i]!;
-    const pj = polygon[j]!;
+  for (const pi of polygon) {
     if ((pi.y > y) !== (pj.y > y)) {
       const xHit = ((pj.x - pi.x) * (y - pi.y)) / (pj.y - pi.y) + pi.x;
       if (x < xHit) inside = !inside;
     }
+    pj = pi;
   }
   return inside;
 }
 
+function pointOnSegment2d(x: number, y: number, a: Vec2, b: Vec2, tol: number): boolean {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  if (len2 < 1e-12) return Math.hypot(x - a.x, y - a.y) <= tol;
+  const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / len2));
+  const px = a.x + t * dx;
+  const py = a.y + t * dy;
+  return Math.hypot(x - px, y - py) <= tol;
+}
+
 function pointOnPolygonEdge2d(x: number, y: number, polygon: readonly Vec2[], tol: number): boolean {
-  const n = polygon.length;
-  if (n < 2) return false;
-  for (let i = 0; i < n; i++) {
-    const a = polygon[i]!;
-    const b = polygon[(i + 1) % n]!;
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const len2 = dx * dx + dy * dy;
-    if (len2 < 1e-12) {
-      if (Math.hypot(x - a.x, y - a.y) <= tol) return true;
-      continue;
-    }
-    const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / len2));
-    const px = a.x + t * dx;
-    const py = a.y + t * dy;
-    if (Math.hypot(x - px, y - py) <= tol) return true;
+  let a = polygon.at(-1);
+  if (!a || polygon.length < 2) return false;
+  for (const b of polygon) {
+    if (pointOnSegment2d(x, y, a, b, tol)) return true;
+    a = b;
   }
   return false;
 }
@@ -214,19 +224,10 @@ function pointInOrOnPolygon2d(x: number, y: number, polygon: readonly Vec2[], to
   return pointInPolygon2d(x, y, polygon) || pointOnPolygonEdge2d(x, y, polygon, tol);
 }
 
-function computeCircumcircle(
-  xs: readonly number[],
-  ys: readonly number[],
-  a: number,
-  b: number,
-  c: number,
-): { readonly cx: number; readonly cy: number; readonly r2: number } {
-  const ax = xs[a]!;
-  const ay = ys[a]!;
-  const bx = xs[b]!;
-  const by = ys[b]!;
-  const cx = xs[c]!;
-  const cy = ys[c]!;
+function computeCircumcircle(a: Vec2, b: Vec2, c: Vec2): { readonly cx: number; readonly cy: number; readonly r2: number } {
+  const { x: ax, y: ay } = a;
+  const { x: bx, y: by } = b;
+  const { x: cx, y: cy } = c;
   const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
   if (Math.abs(d) < 1e-18) {
     return { cx: (ax + bx + cx) / 3, cy: (ay + by + cy) / 3, r2: Infinity };
@@ -241,57 +242,57 @@ function computeCircumcircle(
   return { cx: ux, cy: uy, r2: dx * dx + dy * dy };
 }
 
-function makeTriRec(
-  xs: readonly number[],
-  ys: readonly number[],
-  a: number,
-  b: number,
-  c: number,
-): TriRec {
+function makeTriRec(a: Corner, b: Corner, c: Corner): TriRec {
   // Enforce CCW winding.
-  const o = orient2d(xs[a]!, ys[a]!, xs[b]!, ys[b]!, xs[c]!, ys[c]!);
+  const o = sideOf(a, b, c);
   const v1 = o < 0 ? c : b;
   const v2 = o < 0 ? b : c;
-  const cc = computeCircumcircle(xs, ys, a, v1, v2);
-  return { a, b: v1, c: v2, na: -1, nb: -1, nc: -1, cx: cc.cx, cy: cc.cy, r2: cc.r2, alive: true };
+  const cc = computeCircumcircle(a, v1, v2);
+  return { a, b: v1, c: v2, na: undefined, nb: undefined, nc: undefined, cx: cc.cx, cy: cc.cy, r2: cc.r2, alive: true, cavityOf: undefined };
 }
 
-function replaceNeighbor(tri: TriRec | undefined, oldNb: number, newNb: number): void {
+function replaceNeighbor(tri: TriRec | undefined, oldNb: TriRec, newNb: TriRec): void {
   if (!tri) return;
   if (tri.na === oldNb) tri.na = newNb;
   else if (tri.nb === oldNb) tri.nb = newNb;
   else if (tri.nc === oldNb) tri.nc = newNb;
 }
 
-function setNeighborAcross(tris: readonly TriRec[], triIdx: number, u: number, v: number, nbIdx: number): void {
-  const t = tris[triIdx];
-  if (!t) return;
-  if ((t.b === u && t.c === v) || (t.c === u && t.b === v)) t.na = nbIdx;
-  else if ((t.c === u && t.a === v) || (t.a === u && t.c === v)) t.nb = nbIdx;
-  else if ((t.a === u && t.b === v) || (t.b === u && t.a === v)) t.nc = nbIdx;
+function setNeighborAcross(t: TriRec, u: Corner, v: Corner, nb: TriRec | undefined): void {
+  if ((t.b === u && t.c === v) || (t.c === u && t.b === v)) t.na = nb;
+  else if ((t.c === u && t.a === v) || (t.a === u && t.c === v)) t.nb = nb;
+  else if ((t.a === u && t.b === v) || (t.b === u && t.a === v)) t.nc = nb;
 }
 
-function neighborAcross(t: TriRec, u: number, v: number): number {
+function neighborAcross(t: TriRec, u: Corner, v: Corner): TriRec | undefined {
   if ((t.b === u && t.c === v) || (t.c === u && t.b === v)) return t.na;
   if ((t.c === u && t.a === v) || (t.a === u && t.c === v)) return t.nb;
   if ((t.a === u && t.b === v) || (t.b === u && t.a === v)) return t.nc;
-  return -1;
+  return undefined;
 }
 
-function thirdVertex(t: TriRec, u: number, v: number): number {
+function thirdVertex(t: TriRec, u: Corner, v: Corner): Corner {
   if (t.a !== u && t.a !== v) return t.a;
   if (t.b !== u && t.b !== v) return t.b;
   return t.c;
 }
 
-function triHasVertex(t: TriRec, v: number): boolean {
+function triHasVertex(t: TriRec, v: Corner): boolean {
   return t.a === v || t.b === v || t.c === v;
 }
 
-function inCircumcircle(t: TriRec, px: number, py: number, epsR2: number): boolean {
-  const dx = px - t.cx;
-  const dy = py - t.cy;
+function inCircumcircle(t: TriRec, p: Vec2, epsR2: number): boolean {
+  const dx = p.x - t.cx;
+  const dy = p.y - t.cy;
   return dx * dx + dy * dy <= t.r2 + epsR2;
+}
+
+/** Adds a neighbor to the cavity around p, unless it is there already or p is outside its circumcircle. */
+function spreadCavity(cavity: TriRec[], nb: TriRec | undefined, p: Vertex, epsR2: number): void {
+  if (nb?.alive && nb.cavityOf !== p && inCircumcircle(nb, p, epsR2)) {
+    nb.cavityOf = p;
+    cavity.push(nb);
+  }
 }
 
 /**
@@ -301,17 +302,17 @@ function inCircumcircle(t: TriRec, px: number, py: number, epsR2: number): boole
  * 3. Local Delaunay restoration on newly flipped non-constrained edges.
  */
 function triangulateConstrained(
-  pts: readonly Pt3[],
+  vertices: readonly Vertex[],
   constraints: readonly SegConstraint[],
-): TinFace[] {
-  const n = pts.length;
+): VertexTriangle[] {
+  const n = vertices.length;
   if (n < 3) return [];
 
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-  for (const p of pts) {
+  for (const p of vertices) {
     if (p.x < minX) minX = p.x;
     if (p.y < minY) minY = p.y;
     if (p.x > maxX) maxX = p.x;
@@ -323,75 +324,48 @@ function triangulateConstrained(
   const midX = (minX + maxX) * 0.5;
   const midY = (minY + maxY) * 0.5;
 
-  const xs = new Array<number>(n + 3);
-  const ys = new Array<number>(n + 3);
-  for (let i = 0; i < n; i++) {
-    xs[i] = pts[i]!.x;
-    ys[i] = pts[i]!.y;
-  }
-  // Super-triangle vertices at indices n, n+1, n+2 (CCW).
+  // Super-triangle corners, numbered after the vertices (CCW).
   const margin = span * 25;
-  xs[n] = midX - margin;
-  ys[n] = midY - margin;
-  xs[n + 1] = midX + margin;
-  ys[n + 1] = midY - margin;
-  xs[n + 2] = midX;
-  ys[n + 2] = midY + margin * 1.5;
-
-  const tris: TriRec[] = [makeTriRec(xs, ys, n, n + 1, n + 2)];
+  const superTri = makeTriRec(
+    { index: n, x: midX - margin, y: midY - margin },
+    { index: n + 1, x: midX + margin, y: midY - margin },
+    { index: n + 2, x: midX, y: midY + margin * 1.5 },
+  );
+  const isVertex = (corner: Corner): corner is Vertex => corner.index < n;
+  const tris: TriRec[] = [superTri];
   const epsR2 = span * span * 1e-12;
 
   // Spatial snake sort so consecutive insertions are neighbors in the mesh.
   const bands = Math.max(1, Math.round(Math.sqrt(n)));
   const bandH = Math.max(dy / bands, 1e-9);
-  const order = Array.from({ length: n }, (_, i) => i);
-  order.sort((i, j) => {
-    const bi = Math.floor((ys[i]! - minY) / bandH);
-    const bj = Math.floor((ys[j]! - minY) / bandH);
-    if (bi !== bj) return bi - bj;
-    return bi % 2 === 0 ? xs[i]! - xs[j]! : xs[j]! - xs[i]!;
+  const order = [...vertices].sort((p, q) => {
+    const bp = Math.floor((p.y - minY) / bandH);
+    const bq = Math.floor((q.y - minY) / bandH);
+    if (bp !== bq) return bp - bq;
+    return bp % 2 === 0 ? p.x - q.x : q.x - p.x;
   });
 
-  let walkHint = 0;
-  const badStamp = new Int32Array(Math.max(64, n * 4));
-  let curStamp = 0;
-  let badArray = badStamp;
+  let walkHint = superTri;
 
-  const ensureStampCapacity = (needed: number): void => {
-    if (needed <= badArray.length) return;
-    const next = new Int32Array(Math.max(needed * 2, badArray.length * 2));
-    next.set(badArray);
-    badArray = next;
-  };
-
-  const locateTriangle = (px: number, py: number): number => {
-    let cur = walkHint;
-    if (cur < 0 || cur >= tris.length || !tris[cur]?.alive) {
-      cur = -1;
-      for (let i = tris.length - 1; i >= 0; i--) {
-        if (tris[i]?.alive) {
-          cur = i;
-          break;
-        }
-      }
-    }
-    if (cur < 0) return -1;
+  const locateTriangle = (p: Vertex): TriRec | undefined => {
+    let cur = walkHint.alive ? walkHint : tris.findLast((t) => t.alive);
+    if (!cur) return undefined;
 
     const maxWalk = Math.min(tris.length, 4000);
     for (let step = 0; step < maxWalk; step++) {
-      const t = tris[cur]!;
-      const oAB = orient2d(xs[t.a]!, ys[t.a]!, xs[t.b]!, ys[t.b]!, px, py);
-      if (oAB < -ORIENT_EPS && t.nc >= 0 && tris[t.nc]?.alive) {
+      const t: TriRec = cur;
+      const oAB = sideOf(t.a, t.b, p);
+      if (oAB < -ORIENT_EPS && t.nc?.alive) {
         cur = t.nc;
         continue;
       }
-      const oBC = orient2d(xs[t.b]!, ys[t.b]!, xs[t.c]!, ys[t.c]!, px, py);
-      if (oBC < -ORIENT_EPS && t.na >= 0 && tris[t.na]?.alive) {
+      const oBC = sideOf(t.b, t.c, p);
+      if (oBC < -ORIENT_EPS && t.na?.alive) {
         cur = t.na;
         continue;
       }
-      const oCA = orient2d(xs[t.c]!, ys[t.c]!, xs[t.a]!, ys[t.a]!, px, py);
-      if (oCA < -ORIENT_EPS && t.nb >= 0 && tris[t.nb]?.alive) {
+      const oCA = sideOf(t.c, t.a, p);
+      if (oCA < -ORIENT_EPS && t.nb?.alive) {
         cur = t.nb;
         continue;
       }
@@ -406,156 +380,123 @@ function triangulateConstrained(
       const t = tris[i];
       if (!t || !t.alive) continue;
       if (
-        orient2d(xs[t.a]!, ys[t.a]!, xs[t.b]!, ys[t.b]!, px, py) >= -ORIENT_EPS &&
-        orient2d(xs[t.b]!, ys[t.b]!, xs[t.c]!, ys[t.c]!, px, py) >= -ORIENT_EPS &&
-        orient2d(xs[t.c]!, ys[t.c]!, xs[t.a]!, ys[t.a]!, px, py) >= -ORIENT_EPS
+        sideOf(t.a, t.b, p) >= -ORIENT_EPS &&
+        sideOf(t.b, t.c, p) >= -ORIENT_EPS &&
+        sideOf(t.c, t.a, p) >= -ORIENT_EPS
       ) {
-        return i;
+        return t;
       }
     }
     return cur;
   };
 
-  for (const pIdx of order) {
-    const px = xs[pIdx]!;
-    const py = ys[pIdx]!;
-    const startTri = locateTriangle(px, py);
-    if (startTri < 0) continue;
+  for (const p of order) {
+    const startTri = locateTriangle(p);
+    if (!startTri) continue;
 
-    curStamp += 1;
-    ensureStampCapacity(tris.length + 16);
-    const queue: number[] = [startTri];
-    badArray[startTri] = curStamp;
-    const badList: number[] = [startTri];
+    startTri.cavityOf = p;
+    const badList: TriRec[] = [startTri];
 
-    for (let qi = 0; qi < queue.length; qi++) {
-      const tIdx = queue[qi]!;
-      const t = tris[tIdx]!;
-      const nbs = [t.na, t.nb, t.nc];
-      for (let k = 0; k < 3; k++) {
-        const nb = nbs[k]!;
-        if (nb < 0 || badArray[nb] === curStamp) continue;
-        const nbTri = tris[nb];
-        if (!nbTri || !nbTri.alive) continue;
-        if (inCircumcircle(nbTri, px, py, epsR2)) {
-          badArray[nb] = curStamp;
-          queue.push(nb);
-          badList.push(nb);
-        }
-      }
+    // The list grows while it is walked, so the search spreads out from the start.
+    for (const t of badList) {
+      spreadCavity(badList, t.na, p, epsR2);
+      spreadCavity(badList, t.nb, p, epsR2);
+      spreadCavity(badList, t.nc, p, epsR2);
     }
 
     // Collect directed CCW boundary edges of the cavity.
-    const boundary: { readonly u: number; readonly v: number; readonly extNb: number; readonly oldBad: number }[] = [];
-    for (const tIdx of badList) {
-      const t = tris[tIdx]!;
-      if (t.na < 0 || badArray[t.na] !== curStamp) boundary.push({ u: t.b, v: t.c, extNb: t.na, oldBad: tIdx });
-      if (t.nb < 0 || badArray[t.nb] !== curStamp) boundary.push({ u: t.c, v: t.a, extNb: t.nb, oldBad: tIdx });
-      if (t.nc < 0 || badArray[t.nc] !== curStamp) boundary.push({ u: t.a, v: t.b, extNb: t.nc, oldBad: tIdx });
+    const boundary: { readonly u: Corner; readonly v: Corner; readonly extNb: TriRec | undefined; readonly oldBad: TriRec }[] = [];
+    for (const t of badList) {
+      if (t.na?.cavityOf !== p) boundary.push({ u: t.b, v: t.c, extNb: t.na, oldBad: t });
+      if (t.nb?.cavityOf !== p) boundary.push({ u: t.c, v: t.a, extNb: t.nb, oldBad: t });
+      if (t.nc?.cavityOf !== p) boundary.push({ u: t.a, v: t.b, extNb: t.nc, oldBad: t });
       t.alive = false;
     }
 
-    const byStart = new Map<number, number>();
-    const byEnd = new Map<number, number>();
-    const created: { readonly triIdx: number; readonly u: number; readonly v: number }[] = [];
+    const byStart = new Map<Corner, TriRec>();
+    const byEnd = new Map<Corner, TriRec>();
+    const created: { readonly tri: TriRec; readonly u: Corner; readonly v: Corner }[] = [];
 
     for (const edge of boundary) {
-      const nt = makeTriRec(xs, ys, pIdx, edge.u, edge.v);
-      const ntIdx = tris.length;
+      const nt = makeTriRec(p, edge.u, edge.v);
       nt.na = edge.extNb;
       tris.push(nt);
-      if (edge.extNb >= 0) {
-        replaceNeighbor(tris[edge.extNb], edge.oldBad, ntIdx);
-      }
-      byStart.set(edge.u, ntIdx);
-      byEnd.set(edge.v, ntIdx);
-      created.push({ triIdx: ntIdx, u: edge.u, v: edge.v });
+      replaceNeighbor(edge.extNb, edge.oldBad, nt);
+      byStart.set(edge.u, nt);
+      byEnd.set(edge.v, nt);
+      created.push({ tri: nt, u: edge.u, v: edge.v });
     }
 
     // Wire internal radial neighbors between newly created cavity triangles.
-    for (const c of created) {
-      const nt = tris[c.triIdx]!;
-      // nt has vertices (pIdx, u, v):
-      // edge 0 (u, v) opposite a=pIdx -> na (already wired to extNb)
-      // edge 1 (v, pIdx) opposite b=u -> nb (matches triangle with boundary edge starting at v)
-      // edge 2 (pIdx, u) opposite c=v -> nc (matches triangle with boundary edge ending at u)
-      const nb1 = byStart.get(c.v);
-      const nb2 = byEnd.get(c.u);
-      if (nb1 !== undefined) nt.nb = nb1;
-      if (nb2 !== undefined) nt.nc = nb2;
+    for (const { tri: nt, u, v } of created) {
+      // nt has vertices (p, u, v):
+      // edge 0 (u, v) opposite a=p -> na (already wired to extNb)
+      // edge 1 (v, p) opposite b=u -> nb (matches triangle with boundary edge starting at v)
+      // edge 2 (p, u) opposite c=v -> nc (matches triangle with boundary edge ending at u)
+      const nb1 = byStart.get(v);
+      const nb2 = byEnd.get(u);
+      if (nb1) nt.nb = nb1;
+      if (nb2) nt.nc = nb2;
     }
 
-    if (created.length > 0) {
-      walkHint = created[0]!.triIdx;
-    }
+    const [firstCreated] = created;
+    if (firstCreated) walkHint = firstCreated.tri;
   }
 
   // Enforce constrained breakline edges via Sloan edge-flipping.
   if (constraints.length > 0) {
     const constrained = new Set<string>();
-    const edgeToTris = new Map<string, [number, number]>();
+    const edgeToTris = new Map<string, [TriRec | undefined, TriRec | undefined]>();
 
-    const registerTriEdges = (tIdx: number): void => {
-      const t = tris[tIdx];
-      if (!t || !t.alive) return;
-      const pairs: readonly (readonly [number, number])[] = [
+    const registerTriEdges = (t: TriRec): void => {
+      const pairs: readonly (readonly [Corner, Corner])[] = [
         [t.a, t.b],
         [t.b, t.c],
         [t.c, t.a],
       ];
       for (const [u, v] of pairs) {
-        const k = edgeKey(u, v);
+        const k = edgeKey(u.index, v.index);
         const pair = edgeToTris.get(k);
-        if (!pair) edgeToTris.set(k, [tIdx, -1]);
-        else if (pair[0] === -1) pair[0] = tIdx;
-        else if (pair[1] === -1 && pair[0] !== tIdx) pair[1] = tIdx;
+        if (!pair) edgeToTris.set(k, [t, undefined]);
+        else if (!pair[0]) pair[0] = t;
+        else if (!pair[1] && pair[0] !== t) pair[1] = t;
       }
     };
 
-    const unregisterTriEdges = (tIdx: number): void => {
-      const t = tris[tIdx];
-      if (!t) return;
-      const pairs: readonly (readonly [number, number])[] = [
+    const unregisterTriEdges = (t: TriRec): void => {
+      const pairs: readonly (readonly [Corner, Corner])[] = [
         [t.a, t.b],
         [t.b, t.c],
         [t.c, t.a],
       ];
       for (const [u, v] of pairs) {
-        const k = edgeKey(u, v);
+        const k = edgeKey(u.index, v.index);
         const pair = edgeToTris.get(k);
         if (!pair) continue;
-        if (pair[0] === tIdx) pair[0] = pair[1];
-        if (pair[1] === tIdx || pair[0] === pair[1]) pair[1] = -1;
-        if (pair[0] === -1 && pair[1] === -1) edgeToTris.delete(k);
+        if (pair[0] === t) pair[0] = pair[1];
+        if (pair[1] === t || pair[0] === pair[1]) pair[1] = undefined;
+        if (!pair[0] && !pair[1]) edgeToTris.delete(k);
       }
     };
 
-    const vertexTri = new Int32Array(n + 3).fill(-1);
-    for (let i = 0; i < tris.length; i++) {
-      const t = tris[i];
-      if (!t || !t.alive) continue;
-      registerTriEdges(i);
-      vertexTri[t.a] = i;
-      vertexTri[t.b] = i;
-      vertexTri[t.c] = i;
+    const vertexTri = new Map<Corner, TriRec>();
+    for (const t of tris) {
+      if (!t.alive) continue;
+      registerTriEdges(t);
+      vertexTri.set(t.a, t).set(t.b, t).set(t.c, t);
     }
 
-    const flipEdge = (p: number, q: number): readonly [number, number] | null => {
-      const k = edgeKey(p, q);
-      const pair = edgeToTris.get(k);
-      if (!pair || pair[0] < 0 || pair[1] < 0) return null;
-      const t1Idx = pair[0];
-      const t2Idx = pair[1];
-      const t1 = tris[t1Idx];
-      const t2 = tris[t2Idx];
-      if (!t1 || !t2 || !t1.alive || !t2.alive) return null;
+    const flipEdge = (p: Corner, q: Corner): readonly [Corner, Corner] | null => {
+      const k = edgeKey(p.index, q.index);
+      const [t1, t2] = edgeToTris.get(k) ?? [];
+      if (!t1 || !t2) return null;
 
       const r = thirdVertex(t1, p, q);
       const s = thirdVertex(t2, p, q);
       if (r === s) return null;
 
       // Verify strict convexity: diagonals (p, q) and (r, s) must strictly intersect.
-      if (!segmentsProperlyIntersect(xs[p]!, ys[p]!, xs[q]!, ys[q]!, xs[r]!, ys[r]!, xs[s]!, ys[s]!)) {
+      if (!segmentsProperlyIntersect(p, q, r, s)) {
         return null;
       }
 
@@ -565,129 +506,104 @@ function triangulateConstrained(
       const nbQS = neighborAcross(t2, q, s);
       const nbSP = neighborAcross(t2, s, p);
 
-      unregisterTriEdges(t1Idx);
-      unregisterTriEdges(t2Idx);
+      unregisterTriEdges(t1);
+      unregisterTriEdges(t2);
 
-      const newT1 = makeTriRec(xs, ys, r, s, p);
-      const newT2 = makeTriRec(xs, ys, s, r, q);
-      tris[t1Idx] = newT1;
-      tris[t2Idx] = newT2;
+      // Changed in place: neighbours and the edge table point at these two, and their places in the list set the face order.
+      Object.assign(t1, makeTriRec(r, s, p));
+      Object.assign(t2, makeTriRec(s, r, q));
 
-      // Wire neighbors for newT1 (r, s, p) and newT2 (s, r, q).
-      setNeighborAcross(tris, t1Idx, r, s, t2Idx);
-      setNeighborAcross(tris, t2Idx, r, s, t1Idx);
+      // Wire neighbors for t1 (r, s, p) and t2 (s, r, q).
+      setNeighborAcross(t1, r, s, t2);
+      setNeighborAcross(t2, r, s, t1);
 
-      setNeighborAcross(tris, t1Idx, p, r, nbPR);
-      if (nbPR >= 0) replaceNeighbor(tris[nbPR], t1Idx, t1Idx);
+      setNeighborAcross(t1, p, r, nbPR);
+      setNeighborAcross(t1, s, p, nbSP);
+      replaceNeighbor(nbSP, t2, t1);
 
-      setNeighborAcross(tris, t1Idx, s, p, nbSP);
-      if (nbSP >= 0) replaceNeighbor(tris[nbSP], t2Idx, t1Idx);
+      setNeighborAcross(t2, r, q, nbRQ);
+      replaceNeighbor(nbRQ, t1, t2);
 
-      setNeighborAcross(tris, t2Idx, r, q, nbRQ);
-      if (nbRQ >= 0) replaceNeighbor(tris[nbRQ], t1Idx, t2Idx);
+      setNeighborAcross(t2, q, s, nbQS);
 
-      setNeighborAcross(tris, t2Idx, q, s, nbQS);
-      if (nbQS >= 0) replaceNeighbor(tris[nbQS], t2Idx, t2Idx);
-
-      registerTriEdges(t1Idx);
-      registerTriEdges(t2Idx);
-      vertexTri[p] = t1Idx;
-      vertexTri[r] = t1Idx;
-      vertexTri[s] = t1Idx;
-      vertexTri[q] = t2Idx;
+      registerTriEdges(t1);
+      registerTriEdges(t2);
+      vertexTri.set(p, t1);
+      vertexTri.set(r, t1);
+      vertexTri.set(s, t1);
+      vertexTri.set(q, t2);
       return [r, s];
     };
 
-    const findCrossingEdges = (u: number, v: number): [number, number][] => {
-      const ux = xs[u]!;
-      const uy = ys[u]!;
-      const vx = xs[v]!;
-      const vy = ys[v]!;
+    const findCrossingEdges = (u: Vertex, v: Vertex): [Corner, Corner][] => {
       // Find a triangle incident to u whose opposite edge crosses u -> v.
-      let startTri = -1;
-      let crossP = -1;
-      let crossQ = -1;
-
-      const checkTri = (tIdx: number): boolean => {
-        const t = tris[tIdx];
-        if (!t || !t.alive || !triHasVertex(t, u)) return false;
+      const crossingAt = (t: TriRec): { tri: TriRec; p: Corner; q: Corner } | null => {
+        if (!t.alive || !triHasVertex(t, u)) return null;
         const [p, q] = t.a === u ? [t.b, t.c] : t.b === u ? [t.c, t.a] : [t.a, t.b];
-        if (segmentsProperlyIntersect(ux, uy, vx, vy, xs[p]!, ys[p]!, xs[q]!, ys[q]!)) {
-          startTri = tIdx;
-          crossP = p;
-          crossQ = q;
-          return true;
-        }
-        return false;
+        return segmentsProperlyIntersect(u, v, p, q) ? { tri: t, p, q } : null;
       };
+      let start: ReturnType<typeof crossingAt> = null;
 
       // Fan around u using BFS over incident triangles.
-      const seed = vertexTri[u] ?? -1;
-      const visited = new Set<number>();
-      if (seed >= 0 && tris[seed]?.alive && triHasVertex(tris[seed]!, u)) {
-        const fan: number[] = [seed];
-        visited.add(seed);
-        for (let fi = 0; fi < fan.length; fi++) {
-          const ti = fan[fi]!;
-          if (checkTri(ti)) break;
-          const t = tris[ti]!;
+      const seed = vertexTri.get(u);
+      if (seed && triHasVertex(seed, u)) {
+        // A set visits triangles added during the walk, each of them once.
+        const fan = new Set([seed]);
+        for (const t of fan) {
+          start = crossingAt(t);
+          if (start) break;
           for (const nb of [t.na, t.nb, t.nc]) {
-            if (nb >= 0 && !visited.has(nb) && tris[nb]?.alive && triHasVertex(tris[nb]!, u)) {
-              visited.add(nb);
-              fan.push(nb);
-            }
+            if (nb?.alive && triHasVertex(nb, u)) fan.add(nb);
           }
         }
       }
-      if (startTri < 0) {
-        for (let i = 0; i < tris.length; i++) {
-          if (checkTri(i)) break;
+      if (!start) {
+        for (const t of tris) {
+          start = crossingAt(t);
+          if (start) break;
         }
       }
-      if (startTri < 0) return [];
+      if (!start) return [];
 
-      const crossed: [number, number][] = [[crossP, crossQ]];
-      let curTri = startTri;
-      let p = crossP;
-      let q = crossQ;
+      let { tri, p, q } = start;
+      const crossed: [Corner, Corner][] = [[p, q]];
       const guardLimit = tris.length + 10;
       for (let steps = 0; steps < guardLimit; steps++) {
-        const nextTri = neighborAcross(tris[curTri]!, p, q);
-        if (nextTri < 0 || !tris[nextTri]?.alive) break;
-        const w = thirdVertex(tris[nextTri]!, p, q);
+        const nextTri = neighborAcross(tri, p, q);
+        if (!nextTri?.alive) break;
+        const w = thirdVertex(nextTri, p, q);
         if (w === v) break;
-        if (segmentsProperlyIntersect(ux, uy, vx, vy, xs[p]!, ys[p]!, xs[w]!, ys[w]!)) {
+        if (segmentsProperlyIntersect(u, v, p, w)) {
           q = w;
           crossed.push([p, q]);
-        } else if (segmentsProperlyIntersect(ux, uy, vx, vy, xs[w]!, ys[w]!, xs[q]!, ys[q]!)) {
+        } else if (segmentsProperlyIntersect(u, v, w, q)) {
           p = w;
           crossed.push([p, q]);
         } else {
           break;
         }
-        curTri = nextTri;
+        tri = nextTri;
       }
       return crossed;
     };
 
-    for (const seg of constraints) {
-      const u = seg.a;
-      const v = seg.b;
+    for (const { a: u, b: v } of constraints) {
       if (u === v) continue;
-      const targetKey = edgeKey(u, v);
+      const targetKey = edgeKey(u.index, v.index);
       if (edgeToTris.has(targetKey)) {
         constrained.add(targetKey);
         continue;
       }
 
       const crossing = findCrossingEdges(u, v);
-      const newEdges: [number, number][] = [];
+      const newEdges: [Corner, Corner][] = [];
       let safety = crossing.length * crossing.length + 32;
 
-      while (crossing.length > 0 && safety > 0) {
+      while (safety > 0) {
         safety -= 1;
-        const edge = crossing.shift()!;
-        const k = edgeKey(edge[0], edge[1]);
+        const edge = crossing.shift();
+        if (!edge) break;
+        const k = edgeKey(edge[0].index, edge[1].index);
         if (constrained.has(k) || !edgeToTris.has(k)) continue;
         const flipped = flipEdge(edge[0], edge[1]);
         if (!flipped) {
@@ -695,14 +611,14 @@ function triangulateConstrained(
           continue;
         }
         const [r, s] = flipped;
-        if (edgeKey(r, s) === targetKey) {
+        if (edgeKey(r.index, s.index) === targetKey) {
           newEdges.push([r, s]);
         } else if (
           r !== u &&
           r !== v &&
           s !== u &&
           s !== v &&
-          segmentsProperlyIntersect(xs[u]!, ys[u]!, xs[v]!, ys[v]!, xs[r]!, ys[r]!, xs[s]!, ys[s]!)
+          segmentsProperlyIntersect(u, v, r, s)
         ) {
           crossing.push([r, s]);
         } else {
@@ -715,17 +631,13 @@ function triangulateConstrained(
       // Restore Delaunay criterion on newly created non-constrained edges.
       for (let pass = 0; pass < 8; pass++) {
         let changed = false;
-        for (let i = 0; i < newEdges.length; i++) {
-          const [ep, eq] = newEdges[i]!;
-          const ek = edgeKey(ep, eq);
+        for (const [i, [ep, eq]] of newEdges.entries()) {
+          const ek = edgeKey(ep.index, eq.index);
           if (constrained.has(ek)) continue;
-          const pair = edgeToTris.get(ek);
-          if (!pair || pair[0] < 0 || pair[1] < 0) continue;
-          const t1 = tris[pair[0]];
-          const t2 = tris[pair[1]];
-          if (!t1 || !t2 || !t1.alive || !t2.alive) continue;
+          const [t1, t2] = edgeToTris.get(ek) ?? [];
+          if (!t1 || !t2) continue;
           const s = thirdVertex(t2, ep, eq);
-          if (inCircumcircle(t1, xs[s]!, ys[s]!, -epsR2)) {
+          if (inCircumcircle(t1, s, -epsR2)) {
             const flipped = flipEdge(ep, eq);
             if (flipped) {
               newEdges[i] = [flipped[0], flipped[1]];
@@ -739,13 +651,12 @@ function triangulateConstrained(
   }
 
   // Emit all alive triangles not touching super-triangle vertices.
-  const faces: TinFace[] = [];
-  for (const t of tris) {
-    if (!t.alive) continue;
-    if (t.a >= n || t.b >= n || t.c >= n) continue;
-    const area2 = orient2d(xs[t.a]!, ys[t.a]!, xs[t.b]!, ys[t.b]!, xs[t.c]!, ys[t.c]!);
-    if (area2 <= 1e-10) continue;
-    faces.push({ a: t.a, b: t.b, c: t.c });
+  const faces: VertexTriangle[] = [];
+  for (const { a, b, c, alive } of tris) {
+    if (!alive) continue;
+    if (!isVertex(a) || !isVertex(b) || !isVertex(c)) continue;
+    if (sideOf(a, b, c) <= 1e-10) continue;
+    faces.push({ a, b, c });
   }
   return faces;
 }
@@ -867,10 +778,10 @@ export function buildConstrainedTin(options: BuildConstrainedTinOptions): Gradin
   const originY = sumY / totalCount;
 
   // Deduplicate vertices with priority precedence.
-  const pts: Pt3[] = [];
+  const vertices: Vertex[] = [];
   const cellSize = DEDUP_TOL_M * 4;
-  const grid = new Map<string, number[]>();
-  const addPoint = (xM: number, yM: number, zM: number, priority: number, preferredId?: string): number => {
+  const grid = new Map<string, Vertex[]>();
+  const addPoint = (xM: number, yM: number, zM: number, priority: number, preferredId?: string): Vertex => {
     const lx = xM - originX;
     const ly = yM - originY;
     const cx = Math.floor(lx / cellSize);
@@ -879,24 +790,26 @@ export function buildConstrainedTin(options: BuildConstrainedTinOptions): Gradin
       for (let dy = -1; dy <= 1; dy++) {
         const bucket = grid.get(`${cx + dx}:${cy + dy}`);
         if (!bucket) continue;
-        for (const idx of bucket) {
-          const existing = pts[idx]!;
-          if (Math.hypot(existing.x - lx, existing.y - ly) <= DEDUP_TOL_M) {
-            if (priority > existing.priority) {
-              pts[idx] = { id: preferredId ?? existing.id, x: existing.x, y: existing.y, z: zM, priority };
+        for (const vertex of bucket) {
+          if (Math.hypot(vertex.x - lx, vertex.y - ly) <= DEDUP_TOL_M) {
+            if (priority > vertex.priority) {
+              vertex.id = preferredId ?? vertex.id;
+              vertex.z = zM;
+              vertex.priority = priority;
             }
-            return idx;
+            return vertex;
           }
         }
       }
     }
-    const idx = pts.length;
-    pts.push({ id: preferredId ?? `p${idx + 1}`, x: lx, y: ly, z: zM, priority });
+    const index = vertices.length;
+    const vertex: Vertex = { index, x: lx, y: ly, id: preferredId ?? `p${index + 1}`, z: zM, priority };
+    vertices.push(vertex);
     const key = `${cx}:${cy}`;
     const bucket = grid.get(key);
-    if (bucket) bucket.push(idx);
-    else grid.set(key, [idx]);
-    return idx;
+    if (bucket) bucket.push(vertex);
+    else grid.set(key, [vertex]);
+    return vertex;
   };
 
   for (const p of rawPts) {
@@ -905,65 +818,57 @@ export function buildConstrainedTin(options: BuildConstrainedTinOptions): Gradin
 
   const rawSegs: SegConstraint[] = [];
   for (const pl of rawPolylines) {
-    const indices: number[] = [];
-    for (const p of pl.pts) {
-      indices.push(addPoint(p.xMm / MM_PER_M, p.yMm / MM_PER_M, p.zMm / MM_PER_M, pl.priority));
-    }
-    const segCount = pl.closed ? indices.length : indices.length - 1;
-    for (let i = 0; i < segCount; i++) {
-      const a = indices[i]!;
-      const b = indices[(i + 1) % indices.length]!;
+    const line = pl.pts.map((p) => addPoint(p.xMm / MM_PER_M, p.yMm / MM_PER_M, p.zMm / MM_PER_M, pl.priority));
+    for (const [a, b] of polylineEdges(line, pl.closed)) {
       if (a !== b) rawSegs.push({ a, b, priority: pl.priority });
     }
   }
 
   // Split crossing breaklines at their intersection (higher priority sets z) and split at collinear interior vertices.
   const splitSegs: SegConstraint[] = [];
-  const segSplits: Map<number, { readonly t: number; readonly idx: number }[]> = new Map();
-  for (let i = 0; i < rawSegs.length; i++) {
-    const s1 = rawSegs[i]!;
-    const a = pts[s1.a]!;
-    const b = pts[s1.b]!;
-    for (let j = i + 1; j < rawSegs.length; j++) {
-      const s2 = rawSegs[j]!;
-      if (s1.a === s2.a || s1.a === s2.b || s1.b === s2.a || s1.b === s2.b) continue;
-      const c = pts[s2.a]!;
-      const d = pts[s2.b]!;
+  const segSplits: Map<SegConstraint, { readonly t: number; readonly vertex: Vertex }[]> = new Map();
+  const laterSegs = new Set(rawSegs);
+  for (const s1 of rawSegs) {
+    laterSegs.delete(s1);
+    const { a, b } = s1;
+    // A crossing found below can raise an end of s1. Its other crossings still use the heights it came with.
+    const az = a.z;
+    const bz = b.z;
+    for (const s2 of laterSegs) {
+      const { a: c, b: d } = s2;
+      if (a === c || a === d || b === c || b === d) continue;
       const hit = segmentIntersectionT(a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y);
       if (!hit) continue;
       const ix = a.x + hit.t * (b.x - a.x);
       const iy = a.y + hit.t * (b.y - a.y);
-      const iz = s1.priority >= s2.priority ? a.z + hit.t * (b.z - a.z) : c.z + hit.u * (d.z - c.z);
+      const iz = s1.priority >= s2.priority ? az + hit.t * (bz - az) : c.z + hit.u * (d.z - c.z);
       const prio = Math.max(s1.priority, s2.priority);
-      const idx = addPoint(ix + originX, iy + originY, iz, prio);
-      const l1 = segSplits.get(i) ?? [];
-      l1.push({ t: hit.t, idx });
-      segSplits.set(i, l1);
-      const l2 = segSplits.get(j) ?? [];
-      l2.push({ t: hit.u, idx });
-      segSplits.set(j, l2);
+      const vertex = addPoint(ix + originX, iy + originY, iz, prio);
+      const l1 = segSplits.get(s1) ?? [];
+      l1.push({ t: hit.t, vertex });
+      segSplits.set(s1, l1);
+      const l2 = segSplits.get(s2) ?? [];
+      l2.push({ t: hit.u, vertex });
+      segSplits.set(s2, l2);
     }
   }
 
-  for (let i = 0; i < rawSegs.length; i++) {
-    const s = rawSegs[i]!;
-    const a = pts[s.a]!;
-    const b = pts[s.b]!;
-    const splits = [...(segSplits.get(i) ?? [])];
+  for (const s of rawSegs) {
+    const { a, b } = s;
+    const splits = [...(segSplits.get(s) ?? [])];
     // Also check if any existing vertex sits strictly collinearly along segment (a, b).
     const abx = b.x - a.x;
     const aby = b.y - a.y;
     const abLen2 = abx * abx + aby * aby;
     if (abLen2 > 1e-12) {
       const abLen = Math.sqrt(abLen2);
-      for (let k = 0; k < pts.length; k++) {
-        if (k === s.a || k === s.b) continue;
-        const p = pts[k]!;
-        const t = ((p.x - a.x) * abx + (p.y - a.y) * aby) / abLen2;
+      for (const vertex of vertices) {
+        if (vertex === a || vertex === b) continue;
+        const t = ((vertex.x - a.x) * abx + (vertex.y - a.y) * aby) / abLen2;
         if (t <= 1e-5 || t >= 1 - 1e-5) continue;
-        const perp = Math.abs(orient2d(a.x, a.y, b.x, b.y, p.x, p.y)) / abLen;
+        const perp = Math.abs(sideOf(a, b, vertex)) / abLen;
         if (perp <= DEDUP_TOL_M) {
-          splits.push({ t, idx: k });
+          splits.push({ t, vertex });
         }
       }
     }
@@ -973,9 +878,9 @@ export function buildConstrainedTin(options: BuildConstrainedTinOptions): Gradin
       splits.sort((x, y) => x.t - y.t);
       let prev = s.a;
       for (const sp of splits) {
-        if (sp.idx !== prev) {
-          splitSegs.push({ a: prev, b: sp.idx, priority: s.priority });
-          prev = sp.idx;
+        if (sp.vertex !== prev) {
+          splitSegs.push({ a: prev, b: sp.vertex, priority: s.priority });
+          prev = sp.vertex;
         }
       }
       if (prev !== s.b) splitSegs.push({ a: prev, b: s.b, priority: s.priority });
@@ -987,21 +892,18 @@ export function buildConstrainedTin(options: BuildConstrainedTinOptions): Gradin
   const uniqueConstraints: SegConstraint[] = [];
   for (const s of splitSegs) {
     if (s.a === s.b) continue;
-    const k = edgeKey(s.a, s.b);
+    const k = edgeKey(s.a.index, s.b.index);
     if (seenSeg.has(k)) continue;
     seenSeg.add(k);
     uniqueConstraints.push(s);
   }
 
-  let faces = triangulateConstrained(pts, uniqueConstraints);
+  let faces = triangulateConstrained(vertices, uniqueConstraints);
 
   // Filter faces by outerBoundary and hide/hole boundaries using triangle centroid in model mm.
   const outerPoly = options.outerBoundary && options.outerBoundary.length >= 3 ? options.outerBoundary : null;
   if (outerPoly || holePolygonsMm.length > 0) {
-    faces = faces.filter((f) => {
-      const a = pts[f.a]!;
-      const b = pts[f.b]!;
-      const c = pts[f.c]!;
+    faces = faces.filter(({ a, b, c }) => {
       const cxMm = ((a.x + b.x + c.x) / 3 + originX) * MM_PER_M;
       const cyMm = ((a.y + b.y + c.y) / 3 + originY) * MM_PER_M;
       if (outerPoly && !pointInOrOnPolygon2d(cxMm, cyMm, outerPoly, 1)) return false;
@@ -1013,15 +915,14 @@ export function buildConstrainedTin(options: BuildConstrainedTinOptions): Gradin
   }
 
   // Compact unused vertices and convert coordinates into `linearUnit`.
-  const remap = new Int32Array(pts.length).fill(-1);
+  const outIndex = new Map<Vertex, number>();
   const outPoints: TinVertex[] = [];
   const outFaces: TinFace[] = [];
-  const mapVert = (oldIdx: number): number => {
-    const hit = remap[oldIdx]!;
-    if (hit >= 0) return hit;
-    const p = pts[oldIdx]!;
+  const mapVert = (p: Vertex): number => {
+    const hit = outIndex.get(p);
+    if (hit !== undefined) return hit;
     const newIdx = outPoints.length;
-    remap[oldIdx] = newIdx;
+    outIndex.set(p, newIdx);
     outPoints.push({
       id: p.id,
       easting: qty("length", to(qty("length", p.x + originX, "m"), linearUnit), linearUnit),
@@ -1045,13 +946,66 @@ export function buildConstrainedTin(options: BuildConstrainedTinOptions): Gradin
   };
 }
 
-function surfaceToPointsMm(surface: GradingSurface): { readonly id: string; readonly xMm: number; readonly yMm: number; readonly elevationMm: number }[] {
-  return surface.points.map((p) => ({
+interface PointMm {
+  /** Its place in the surface's point list, which is how faces name it. */
+  readonly index: number;
+  readonly id: string;
+  readonly xMm: number;
+  readonly yMm: number;
+  readonly elevationMm: number;
+}
+
+function surfaceToPointsMm(surface: GradingSurface): PointMm[] {
+  return surface.points.map((p, index) => ({
+    index,
     id: p.id,
     xMm: to(p.easting, "mm"),
     yMm: to(p.northing, "mm"),
     elevationMm: to(p.elevation, "mm"),
   }));
+}
+
+interface PointTriangle {
+  readonly a: PointMm;
+  readonly b: PointMm;
+  readonly c: PointMm;
+}
+
+/** The vertices of a merged surface, where points within 2 mm in plan share the first one added. */
+function mergedVertices(linearUnit: UnitFor<"length">): { readonly points: readonly TinVertex[]; readonly add: (p: PointMm, id?: string) => number } {
+  const points: TinVertex[] = [];
+  const grid = new Map<string, { readonly index: number; readonly vertex: TinVertex }[]>();
+  const cellMm = 20;
+
+  const add = ({ id, xMm, yMm, elevationMm }: PointMm, vid = id): number => {
+    const cx = Math.floor(xMm / cellMm);
+    const cy = Math.floor(yMm / cellMm);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const bucket = grid.get(`${cx + dx}:${cy + dy}`);
+        if (!bucket) continue;
+        for (const { index, vertex } of bucket) {
+          const ex = to(vertex.easting, "mm");
+          const ey = to(vertex.northing, "mm");
+          if (Math.hypot(ex - xMm, ey - yMm) <= 2) return index;
+        }
+      }
+    }
+    const index = points.length;
+    const vertex: TinVertex = {
+      id: vid,
+      easting: qty("length", to(qty("length", xMm, "mm"), linearUnit), linearUnit),
+      northing: qty("length", to(qty("length", yMm, "mm"), linearUnit), linearUnit),
+      elevation: qty("length", to(qty("length", elevationMm, "mm"), linearUnit), linearUnit),
+    };
+    points.push(vertex);
+    const key = `${cx}:${cy}`;
+    const bucket = grid.get(key);
+    if (bucket) bucket.push({ index, vertex });
+    else grid.set(key, [{ index, vertex }]);
+    return index;
+  };
+  return { points, add };
 }
 
 /** Chain single-sided boundary edges of a TIN into closed boundary loops (in vertex index space). */
@@ -1139,13 +1093,8 @@ export function compositeSurfaces(
     return { ...overlaySurface, id, name, role };
   }
 
-  const ovLoops = extractBoundaryLoops(overlaySurface.faces);
-  const ovPolys: Vec2[][] = ovLoops.map((loop) =>
-    loop.map((idx) => {
-      const p = ovPts[idx]!;
-      return { x: p.xMm, y: p.yMm };
-    }),
-  );
+  const ovLoops = extractBoundaryLoops(overlaySurface.faces).map((loop) => loop.map((idx) => ovPts[idx]!));
+  const ovPolys: Vec2[][] = ovLoops.map((loop) => loop.map((p) => ({ x: p.xMm, y: p.yMm })));
 
   // Exterior base points strictly outside the overlay boundary polygons.
   const exteriorBasePts: TinInputPoint[] = [];
@@ -1158,10 +1107,7 @@ export function compositeSurfaces(
 
   // Overlay boundary polylines serve as constrained stitching breaklines and hide boundaries for the exterior mesh.
   const overlayBoundaryBreaklines: TinBreaklinePolyline[] = ovLoops.map((loop) => ({
-    points: loop.map((idx) => {
-      const p = ovPts[idx]!;
-      return { id: `ov-${p.id}`, xMm: p.xMm, yMm: p.yMm, elevationMm: p.elevationMm, priority: 20 };
-    }),
+    points: loop.map((p) => ({ id: `ov-${p.id}`, xMm: p.xMm, yMm: p.yMm, elevationMm: p.elevationMm, priority: 20 })),
     closed: true,
     priority: 20,
   }));
@@ -1177,42 +1123,11 @@ export function compositeSurfaces(
   });
 
   // Merge exterior triangles + exact original overlay triangles, deduplicating shared boundary vertices.
-  const combinedPts: TinVertex[] = [];
+  const combined = mergedVertices(linearUnit);
   const combinedFaces: TinFace[] = [];
-  const ptGrid = new Map<string, number[]>();
-  const cellMm = 20;
-
-  const addVertexMm = (vid: string, xMm: number, yMm: number, zMm: number): number => {
-    const cx = Math.floor(xMm / cellMm);
-    const cy = Math.floor(yMm / cellMm);
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        const bucket = ptGrid.get(`${cx + dx}:${cy + dy}`);
-        if (!bucket) continue;
-        for (const idx of bucket) {
-          const existing = combinedPts[idx]!;
-          const ex = to(existing.easting, "mm");
-          const ey = to(existing.northing, "mm");
-          if (Math.hypot(ex - xMm, ey - yMm) <= 2) return idx;
-        }
-      }
-    }
-    const idx = combinedPts.length;
-    combinedPts.push({
-      id: vid,
-      easting: qty("length", to(qty("length", xMm, "mm"), linearUnit), linearUnit),
-      northing: qty("length", to(qty("length", yMm, "mm"), linearUnit), linearUnit),
-      elevation: qty("length", to(qty("length", zMm, "mm"), linearUnit), linearUnit),
-    });
-    const key = `${cx}:${cy}`;
-    const bucket = ptGrid.get(key);
-    if (bucket) bucket.push(idx);
-    else ptGrid.set(key, [idx]);
-    return idx;
-  };
 
   // Insert overlay faces first so overlay vertices win at every seam edge.
-  const ovMap = ovPts.map((p) => addVertexMm(`ov-${p.id}`, p.xMm, p.yMm, p.elevationMm));
+  const ovMap = ovPts.map((p) => combined.add(p, `ov-${p.id}`));
   for (const f of overlaySurface.faces) {
     const a = ovMap[f.a];
     const b = ovMap[f.b];
@@ -1223,7 +1138,7 @@ export function compositeSurfaces(
   }
 
   const extPts = surfaceToPointsMm(exteriorSurface);
-  const extMap = extPts.map((p) => addVertexMm(p.id, p.xMm, p.yMm, p.elevationMm));
+  const extMap = extPts.map((p) => combined.add(p));
   for (const f of exteriorSurface.faces) {
     const a = extMap[f.a];
     const b = extMap[f.b];
@@ -1241,7 +1156,7 @@ export function compositeSurfaces(
     linearUnit,
     sourceLinearUnit: linearUnit,
     ...(sourceNotice ? { sourceNotice } : {}),
-    points: combinedPts,
+    points: combined.points,
     faces: combinedFaces,
   };
 }
@@ -1302,8 +1217,12 @@ export function rebuildDirtyRegion(
     };
   }
 
-  const untouchedFaces: TinFace[] = [];
-  const dirtyFaces: TinFace[] = [];
+  const untouchedFaces: PointTriangle[] = [];
+  const dirtyFaces: PointTriangle[] = [];
+  const dirtyVerts = new Set<PointMm>();
+  const linearUnit = existingTin.linearUnit;
+  const out = mergedVertices(linearUnit);
+  const outFaces: TinFace[] = [];
 
   for (const f of existingTin.faces) {
     const a = ptsMm[f.a];
@@ -1319,32 +1238,31 @@ export function rebuildDirtyRegion(
       fMinX <= dirtyBoundsMm.maxX &&
       fMaxY >= dirtyBoundsMm.minY &&
       fMinY <= dirtyBoundsMm.maxY;
-    if (overlaps) dirtyFaces.push(f);
-    else untouchedFaces.push(f);
+    if (overlaps) {
+      dirtyFaces.push({ a, b, c });
+      dirtyVerts.add(a).add(b).add(c);
+    } else {
+      untouchedFaces.push({ a, b, c });
+      outFaces.push({ a: out.add(a), b: out.add(b), c: out.add(c) });
+    }
   }
 
   // Extract seam edges shared between untouchedFaces and dirtyFaces.
   const untouchedEdgeSet = new Set<string>();
-  for (const f of untouchedFaces) {
-    untouchedEdgeSet.add(edgeKey(f.a, f.b));
-    untouchedEdgeSet.add(edgeKey(f.b, f.c));
-    untouchedEdgeSet.add(edgeKey(f.c, f.a));
+  for (const { a, b, c } of untouchedFaces) {
+    untouchedEdgeSet.add(edgeKey(a.index, b.index));
+    untouchedEdgeSet.add(edgeKey(b.index, c.index));
+    untouchedEdgeSet.add(edgeKey(c.index, a.index));
   }
 
   const seamBreaklines: TinBreaklinePolyline[] = [];
-  const dirtyVertIds = new Set<number>();
   for (const f of dirtyFaces) {
-    dirtyVertIds.add(f.a);
-    dirtyVertIds.add(f.b);
-    dirtyVertIds.add(f.c);
-    for (const [u, v] of [
+    for (const [pu, pv] of [
       [f.a, f.b],
       [f.b, f.c],
       [f.c, f.a],
     ] as const) {
-      if (untouchedEdgeSet.has(edgeKey(u, v))) {
-        const pu = ptsMm[u]!;
-        const pv = ptsMm[v]!;
+      if (untouchedEdgeSet.has(edgeKey(pu.index, pv.index))) {
         seamBreaklines.push({
           points: [
             { id: pu.id, xMm: pu.xMm, yMm: pu.yMm, elevationMm: pu.elevationMm, priority: 15 },
@@ -1358,8 +1276,7 @@ export function rebuildDirtyRegion(
   }
 
   const dirtyPoints: TinInputPoint[] = [];
-  for (const idx of dirtyVertIds) {
-    const p = ptsMm[idx]!;
+  for (const p of dirtyVerts) {
     dirtyPoints.push({ id: p.id, xMm: p.xMm, yMm: p.yMm, elevationMm: p.elevationMm, priority: 1 });
   }
 
@@ -1373,77 +1290,25 @@ export function rebuildDirtyRegion(
     elements,
   });
 
-  // Merge untouched faces + non-overlapping rebuilt dirty faces.
-  const dirtyOutPts = surfaceToPointsMm(rebuiltDirty);
-  const candidateDirtyFaces = rebuiltDirty.faces.filter((f) => {
-    const a = dirtyOutPts[f.a];
-    const b = dirtyOutPts[f.b];
-    const c = dirtyOutPts[f.c];
-    if (!a || !b || !c) return false;
-    const cx = (a.xMm + b.xMm + c.xMm) / 3;
-    const cy = (a.yMm + b.yMm + c.yMm) / 3;
-    for (const uf of untouchedFaces) {
-      const ua = ptsMm[uf.a]!;
-      const ub = ptsMm[uf.b]!;
-      const uc = ptsMm[uf.c]!;
-      if (pointInTri2d(cx, cy, ua.xMm, ua.yMm, ub.xMm, ub.yMm, uc.xMm, uc.yMm)) return false;
+  const insideUntouchedFace = (x: number, y: number): boolean => {
+    for (const { a, b, c } of untouchedFaces) {
+      if (pointInTri2d(x, y, a.xMm, a.yMm, b.xMm, b.yMm, c.xMm, c.yMm)) return true;
     }
-    return true;
-  });
-
-  const outPts: TinVertex[] = [];
-  const outFaces: TinFace[] = [];
-  const linearUnit = existingTin.linearUnit;
-  const ptGrid = new Map<string, number[]>();
-  const cellMm = 20;
-
-  const addOutVert = (vid: string, xMm: number, yMm: number, zMm: number): number => {
-    const cx = Math.floor(xMm / cellMm);
-    const cy = Math.floor(yMm / cellMm);
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        const bucket = ptGrid.get(`${cx + dx}:${cy + dy}`);
-        if (!bucket) continue;
-        for (const idx of bucket) {
-          const ex = to(outPts[idx]!.easting, "mm");
-          const ey = to(outPts[idx]!.northing, "mm");
-          if (Math.hypot(ex - xMm, ey - yMm) <= 2) return idx;
-        }
-      }
-    }
-    const idx = outPts.length;
-    outPts.push({
-      id: vid,
-      easting: qty("length", to(qty("length", xMm, "mm"), linearUnit), linearUnit),
-      northing: qty("length", to(qty("length", yMm, "mm"), linearUnit), linearUnit),
-      elevation: qty("length", to(qty("length", zMm, "mm"), linearUnit), linearUnit),
-    });
-    const key = `${cx}:${cy}`;
-    const bucket = ptGrid.get(key);
-    if (bucket) bucket.push(idx);
-    else ptGrid.set(key, [idx]);
-    return idx;
+    return false;
   };
 
-  for (const uf of untouchedFaces) {
-    const ua = ptsMm[uf.a]!;
-    const ub = ptsMm[uf.b]!;
-    const uc = ptsMm[uf.c]!;
-    outFaces.push({
-      a: addOutVert(ua.id, ua.xMm, ua.yMm, ua.elevationMm),
-      b: addOutVert(ub.id, ub.xMm, ub.yMm, ub.elevationMm),
-      c: addOutVert(uc.id, uc.xMm, uc.yMm, uc.elevationMm),
-    });
-  }
-
+  // Add the rebuilt dirty faces that don't overlap the untouched ones.
+  const dirtyOutPts = surfaceToPointsMm(rebuiltDirty);
   let rebuiltFaceCount = 0;
-  for (const df of candidateDirtyFaces) {
-    const da = dirtyOutPts[df.a]!;
-    const db = dirtyOutPts[df.b]!;
-    const dc = dirtyOutPts[df.c]!;
-    const a = addOutVert(da.id, da.xMm, da.yMm, da.elevationMm);
-    const b = addOutVert(db.id, db.xMm, db.yMm, db.elevationMm);
-    const c = addOutVert(dc.id, dc.xMm, dc.yMm, dc.elevationMm);
+  for (const f of rebuiltDirty.faces) {
+    const da = dirtyOutPts[f.a];
+    const db = dirtyOutPts[f.b];
+    const dc = dirtyOutPts[f.c];
+    if (!da || !db || !dc) continue;
+    if (insideUntouchedFace((da.xMm + db.xMm + dc.xMm) / 3, (da.yMm + db.yMm + dc.yMm) / 3)) continue;
+    const a = out.add(da);
+    const b = out.add(db);
+    const c = out.add(dc);
     if (a !== b && b !== c && c !== a) {
       outFaces.push({ a, b, c });
       rebuiltFaceCount += 1;
@@ -1454,7 +1319,7 @@ export function rebuildDirtyRegion(
     surface: {
       ...existingTin,
       linearUnit,
-      points: outPts,
+      points: out.points,
       faces: outFaces,
     },
     dirtyBoundsMm,

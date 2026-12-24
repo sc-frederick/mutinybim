@@ -5,6 +5,7 @@ import {
   type BimElement, type ElementKindItem, type PlanGraphic, type UnitSystem,
 } from "@permitzip/bim-kernel";
 import { convert } from "@permitzip/bim-units";
+import type { StoredRecord } from "./stored-record";
 import { siteElevationText } from "./units-text";
 import { civilElevationFrame, civilViewElevationFrame } from "./vertical-datum";
 import type { PackCommandDef } from "@permitzip/bim-pack/runtime";
@@ -55,6 +56,12 @@ const commandSchema = z
   .strict();
 
 export type SpotElevation = Omit<z.output<typeof recordSchema>, "kind">;
+
+declare module "@permitzip/bim-kernel/types" {
+  interface AddOnElementTypes {
+    [SPOT_ELEVATION_KIND]: StoredRecord<typeof SPOT_ELEVATION_KIND, Exclude<keyof SpotElevation, "levelId">>;
+  }
+}
 
 /** One stored spot elevation, or null when the record is not a whole one. */
 export function readSpotElevation(record: object): SpotElevation | null {
@@ -183,7 +190,7 @@ export const CREATE_SPOT_ELEVATION_COMMAND: PackCommandDef = {
         version: 0,
         authoredRev: {},
         ...(partition ? { partition } : {}),
-      } as unknown as BimElement;
+      };
       return finish(reader, working, [spotId], [], () => [], {
         summary: [`Placed spot elevation ${spotId} (${given.role}, ${given.basis}).`],
       });

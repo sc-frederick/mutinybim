@@ -16,8 +16,10 @@ import {
   type PlanPen,
   type Vec2,
 } from "@permitzip/bim-kernel";
+import { consecutivePairs } from "@permitzip/bim-kernel/sequences";
 import { querySurfaceElevation, type PackCommandDef } from "@permitzip/bim-pack/runtime";
 import { sweptPathTerrainSchema, type SweptPathTerrainOptions } from "./swept-path-terrain";
+import type { StoredRecord } from "./stored-record";
 import { gradingSurfaceQuery } from "./surfaces";
 
 /**
@@ -106,6 +108,14 @@ export interface FeatureLine {
   readonly targetSurfaceId?: string;
   /** Optional kernel construction stage id (e.g. phased E&SC linear BMPs). */
   readonly stageId?: string;
+}
+
+type StoredLine = StoredRecord<typeof FEATURE_LINE_KIND, keyof FeatureLine>;
+
+declare module "@permitzip/bim-kernel/types" {
+  interface AddOnElementTypes {
+    [FEATURE_LINE_KIND]: StoredLine;
+  }
 }
 
 export interface ResolvedFeatureLinePoint {
@@ -324,7 +334,7 @@ export function featureLineRecord(
   line: FeatureLine,
   level?: { readonly levelId: string; readonly levelName: string },
 ): BimElement {
-  const record = {
+  const record: StoredLine & { readonly classId: string } = {
     id,
     kind: FEATURE_LINE_KIND,
     version: 0,
@@ -351,7 +361,7 @@ export function featureLineRecord(
     ...(line.targetSurfaceId !== undefined ? { targetSurfaceId: line.targetSurfaceId } : {}),
     ...(line.stageId !== undefined ? { stageId: line.stageId } : {}),
   };
-  return record as unknown as BimElement;
+  return record;
 }
 
 /** Read all `civil.feature_line` records in a model, reporting malformed records instead of silently skipping them. */
@@ -396,103 +406,95 @@ export function resolveFeatureLinePoints(
   line: FeatureLine,
   elements?: Readonly<Record<string, BimElement>>,
 ): readonly ResolvedFeatureLinePoint[] {
-  const count = line.vertices.length;
-  if (count === 0) return [];
-
-  const stations: number[] = [0];
-  for (let i = 1; i < count; i++) {
-    const prev = line.vertices[i - 1]!;
-    const curr = line.vertices[i]!;
-    stations.push(stations[i - 1]! + Math.hypot(curr.xMm - prev.xMm, curr.yMm - prev.yMm));
+  const rows: {
+    readonly vertex: FeatureLineVertex;
+    readonly stationMm: number;
+    elevationMm: number | null;
+    source: ResolvedFeatureLinePoint["source"];
+  }[] = [];
+  let stationMm = 0;
+  let prevVertex: FeatureLineVertex | undefined;
+  for (const vertex of line.vertices) {
+    if (prevVertex) stationMm += Math.hypot(vertex.xMm - prevVertex.xMm, vertex.yMm - prevVertex.yMm);
+    rows.push({ vertex, stationMm, elevationMm: null, source: "fallback" });
+    prevVertex = vertex;
   }
 
-  const elevs: (number | null)[] = new Array<number | null>(count).fill(null);
-  const sources: ResolvedFeatureLinePoint["source"][] = new Array<ResolvedFeatureLinePoint["source"]>(count).fill("fallback");
-
   // Pass 1: explicit and surface-relative elevations.
-  for (let i = 0; i < count; i++) {
-    const v = line.vertices[i]!;
+  for (const row of rows) {
+    const v = row.vertex;
     if (v.relativeToSurfaceId !== undefined) {
       const sampled = sampleElevationFromModel(elements, v.relativeToSurfaceId, v.xMm, v.yMm);
       if (sampled !== null && Number.isFinite(sampled)) {
-        elevs[i] = sampled + (v.offsetMm ?? 0);
-        sources[i] = "surface";
+        row.elevationMm = sampled + (v.offsetMm ?? 0);
+        row.source = "surface";
         continue;
       }
     }
     if (v.elevationMm !== undefined && Number.isFinite(v.elevationMm)) {
-      elevs[i] = v.elevationMm;
-      sources[i] = "explicit";
+      row.elevationMm = v.elevationMm;
+      row.source = "explicit";
     }
   }
 
   // Pass 2: grade-from-previous propagation.
-  for (let i = 1; i < count; i++) {
-    if (elevs[i] !== null) continue;
-    const v = line.vertices[i]!;
-    const prevElev = elevs[i - 1];
-    if (v.gradePctFromPrev !== undefined && Number.isFinite(v.gradePctFromPrev) && prevElev !== null && prevElev !== undefined) {
-      const segLen = stations[i]! - stations[i - 1]!;
-      elevs[i] = prevElev + (v.gradePctFromPrev / 100) * segLen;
-      sources[i] = "grade";
+  for (const [prev, row] of consecutivePairs(rows)) {
+    if (row.elevationMm !== null) continue;
+    const grade = row.vertex.gradePctFromPrev;
+    if (grade !== undefined && Number.isFinite(grade) && prev.elevationMm !== null) {
+      const segLen = row.stationMm - prev.stationMm;
+      row.elevationMm = prev.elevationMm + (grade / 100) * segLen;
+      row.source = "grade";
     }
   }
 
   // Pass 3: linear station interpolation for intermediate vertices left unanchored.
-  for (let i = 0; i < count; i++) {
-    if (elevs[i] !== null) continue;
-    let prevIdx = i - 1;
-    while (prevIdx >= 0 && elevs[prevIdx] === null) prevIdx--;
-    let nextIdx = i + 1;
-    while (nextIdx < count && elevs[nextIdx] === null) nextIdx++;
-    if (prevIdx >= 0 && nextIdx < count) {
-      const z0 = elevs[prevIdx]!;
-      const z1 = elevs[nextIdx]!;
-      const s0 = stations[prevIdx]!;
-      const s1 = stations[nextIdx]!;
-      const span = s1 - s0;
-      const t = span > 1e-9 ? (stations[i]! - s0) / span : 0;
-      elevs[i] = z0 + t * (z1 - z0);
-      sources[i] = "interpolated";
-    } else if (prevIdx >= 0) {
-      elevs[i] = elevs[prevIdx]!;
-      sources[i] = "fallback";
-    } else if (nextIdx < count) {
-      elevs[i] = elevs[nextIdx]!;
-      sources[i] = "fallback";
-    } else {
-      elevs[i] = 0;
-      sources[i] = "fallback";
-    }
+  const anchors: { readonly stationMm: number; readonly elevationMm: number }[] = [];
+  for (const { stationMm, elevationMm } of rows) {
+    if (elevationMm !== null) anchors.push({ stationMm, elevationMm });
   }
-
+  let anchorsPassed = 0;
+  let prev: ResolvedFeatureLinePoint | undefined;
   const out: ResolvedFeatureLinePoint[] = [];
-  for (let i = 0; i < count; i++) {
-    const v = line.vertices[i]!;
-    const z = elevs[i] ?? 0;
+  for (const [index, { vertex: v, stationMm, elevationMm, source }] of rows.entries()) {
+    const next = anchors[anchorsPassed];
+    let z: number;
+    let interpolated = false;
+    if (elevationMm !== null) {
+      z = elevationMm;
+      anchorsPassed += 1;
+    } else if (prev && next) {
+      const span = next.stationMm - prev.stationMm;
+      const t = span > 1e-9 ? (stationMm - prev.stationMm) / span : 0;
+      z = prev.elevationMm + t * (next.elevationMm - prev.elevationMm);
+      interpolated = true;
+    } else {
+      z = (prev ?? next)?.elevationMm ?? 0;
+    }
     let gradePctFromPrev: number | null = null;
-    if (i > 0) {
-      const dist = stations[i]! - stations[i - 1]!;
-      const dz = z - (elevs[i - 1] ?? 0);
+    if (prev) {
+      const dist = stationMm - prev.stationMm;
+      const dz = z - prev.elevationMm;
       gradePctFromPrev = dist > 1e-6 ? (dz / dist) * 100 : 0;
     }
-    out.push({
-      index: i,
+    prev = {
+      index,
       xMm: v.xMm,
       yMm: v.yMm,
       elevationMm: z,
-      stationMm: stations[i]!,
+      stationMm,
       gradePctFromPrev,
       ...(v.label !== undefined ? { label: v.label } : {}),
-      source: sources[i]!,
-    });
+      source: interpolated ? "interpolated" : source,
+    };
+    out.push(prev);
   }
   return out;
 }
 
-function segmentNormal(a: Vec2, b: Vec2, side: "left" | "right"): Vec2 | null {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
+function segmentNormal(a: ResolvedFeatureLinePoint, b: ResolvedFeatureLinePoint, side: "left" | "right"): Vec2 | null {
+  const dx = b.xMm - a.xMm;
+  const dy = b.yMm - a.yMm;
   const len = Math.hypot(dx, dy);
   if (len < 1e-9) return null;
   const ux = dx / len;
@@ -501,16 +503,14 @@ function segmentNormal(a: Vec2, b: Vec2, side: "left" | "right"): Vec2 | null {
 }
 
 function vertexOffsetVector(
-  pts: readonly Vec2[],
-  index: number,
+  pts: readonly ResolvedFeatureLinePoint[],
+  curr: ResolvedFeatureLinePoint,
   closed: boolean,
   side: "left" | "right",
   miterLimit: number,
 ): Vec2 {
-  const n = pts.length;
-  const curr = pts[index]!;
-  const prevPt = index > 0 ? pts[index - 1] : closed ? pts[n - 1] : undefined;
-  const nextPt = index + 1 < n ? pts[index + 1] : closed ? pts[0] : undefined;
+  const prevPt = pts[curr.index - 1] ?? (closed ? pts.at(-1) : undefined);
+  const nextPt = pts[curr.index + 1] ?? (closed ? pts[0] : undefined);
 
   const nPrev = prevPt ? segmentNormal(prevPt, curr, side) : null;
   const nNext = nextPt ? segmentNormal(curr, nextPt, side) : null;
@@ -541,15 +541,14 @@ export function steppedOffsetFeatureLine(
   elements?: Readonly<Record<string, BimElement>>,
 ): FeatureLine {
   const resolved = resolveFeatureLinePoints(line, elements);
-  const pts2d: Vec2[] = resolved.map((p) => ({ x: p.xMm, y: p.yMm }));
   const horiz = Math.max(0, options.horizontalOffsetMm);
   const miterLimit = options.miterLimit ?? 3.0;
   const dz =
     (options.verticalOffsetMm ?? 0) +
     (options.crossSlopePct !== undefined ? horiz * (options.crossSlopePct / 100) : 0);
 
-  const vertices: FeatureLineVertex[] = resolved.map((p, idx) => {
-    const dir = vertexOffsetVector(pts2d, idx, line.closed, options.side, miterLimit);
+  const vertices: FeatureLineVertex[] = resolved.map((p) => {
+    const dir = vertexOffsetVector(resolved, p, line.closed, options.side, miterLimit);
     const label = options.label ?? p.label;
     return {
       xMm: p.xMm + dir.x * horiz,
@@ -589,14 +588,10 @@ function sampleSourceLineForDaylight(
   side: "left" | "right",
   stationSpacingMm: number | undefined,
 ): SampledSourcePoint[] {
-  const pts2d: Vec2[] = resolved.map((p) => ({ x: p.xMm, y: p.yMm }));
   const out: SampledSourcePoint[] = [];
-  const segCount = closed ? resolved.length : resolved.length - 1;
 
-  for (let i = 0; i < segCount; i++) {
-    const a = resolved[i]!;
-    const b = resolved[(i + 1) % resolved.length]!;
-    const vNorm = vertexOffsetVector(pts2d, i, closed, side, 2.5);
+  for (const a of resolved) {
+    const vNorm = vertexOffsetVector(resolved, a, closed, side, 2.5);
     const vNormLen = Math.hypot(vNorm.x, vNorm.y);
     const unitVNorm: Vec2 = vNormLen > 1e-9 ? { x: vNorm.x / vNormLen, y: vNorm.y / vNormLen } : { x: 1, y: 0 };
     out.push({
@@ -607,9 +602,10 @@ function sampleSourceLineForDaylight(
       normal: unitVNorm,
     });
 
-    if (stationSpacingMm !== undefined && stationSpacingMm > 1) {
+    const b = resolved[a.index + 1] ?? (closed ? resolved[0] : undefined);
+    if (b && stationSpacingMm !== undefined && stationSpacingMm > 1) {
       const segLen = Math.hypot(b.xMm - a.xMm, b.yMm - a.yMm);
-      const sNorm = segmentNormal({ x: a.xMm, y: a.yMm }, { x: b.xMm, y: b.yMm }, side);
+      const sNorm = segmentNormal(a, b, side);
       if (sNorm && segLen > stationSpacingMm * 1.25) {
         const steps = Math.floor(segLen / stationSpacingMm);
         for (let k = 1; k < steps; k++) {
@@ -624,21 +620,6 @@ function sampleSourceLineForDaylight(
         }
       }
     }
-  }
-
-  if (!closed && resolved.length > 0) {
-    const lastIdx = resolved.length - 1;
-    const last = resolved[lastIdx]!;
-    const vNorm = vertexOffsetVector(pts2d, lastIdx, false, side, 2.5);
-    const vNormLen = Math.hypot(vNorm.x, vNorm.y);
-    const unitVNorm: Vec2 = vNormLen > 1e-9 ? { x: vNorm.x / vNormLen, y: vNorm.y / vNormLen } : { x: 1, y: 0 };
-    out.push({
-      stationMm: last.stationMm,
-      xMm: last.xMm,
-      yMm: last.yMm,
-      elevationMm: last.elevationMm,
-      normal: unitVNorm,
-    });
   }
   return out;
 }
@@ -941,11 +922,12 @@ export const FEATURE_LINE_KIND_ROW: ElementKindItem = {
       if (!decoded.ok) return null;
       const line = decoded.featureLine;
       const resolved = resolveFeatureLinePoints(line, elements);
-      // A fallback height keeps a plan drawable, but is not a surveyed elevation.
-      if (resolved.length < 2 || resolved.some((p, i) => p.source === "fallback" ||
-        (line.vertices[i]?.relativeToSurfaceId !== undefined && p.source !== "surface"))) return null;
       const path = resolved.map(p => ({ x: p.xMm, y: p.yMm, z: p.elevationMm }));
-      if (line.closed) path.push(path[0]!);
+      const [start, second] = path;
+      // A fallback height keeps a plan drawable, but is not a surveyed elevation.
+      if (!start || !second || resolved.some((p, i) => p.source === "fallback" ||
+        (line.vertices[i]?.relativeToSurfaceId !== undefined && p.source !== "surface"))) return null;
+      if (line.closed) path.push(start);
       return path;
     },
     points: (el) => {
@@ -964,12 +946,15 @@ export const FEATURE_LINE_KIND_ROW: ElementKindItem = {
   },
   pickShape: (el) => {
     const decoded = decodeFeatureLineRecord(el);
-    if (!decoded.ok || decoded.featureLine.vertices.length < 2) return null;
+    if (!decoded.ok) return null;
     const pts: Vec2[] = decoded.featureLine.vertices.map((v) => ({ x: v.xMm, y: v.yMm }));
+    const [a, ...others] = pts;
+    const b = others.at(-1);
+    if (!a || !b) return null;
     if (decoded.featureLine.closed && pts.length >= 3) {
       return { form: "outline", points: pts };
     }
-    return { form: "segment", a: pts[0]!, b: pts[pts.length - 1]!, halfWidthMm: 250 };
+    return { form: "segment", a, b, halfWidthMm: 250 };
   },
   planGraphics: (el, ctx) => featureLinePlanGraphics(el, ctx.elements, ctx.discipline, ctx.lookingUp),
 };

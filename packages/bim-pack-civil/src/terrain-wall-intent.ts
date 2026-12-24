@@ -2,10 +2,12 @@
 import { z } from "zod";
 import {
   asElementId, cross, draftElements, finish, guard, lengthText, refuse, sub, TrackedReader, unitSystemOf, wallFaceFrame,
-  type BimElement, type ElementKindItem, type Wall,
+  type ElementKindItem, type Wall,
 } from "@permitzip/bim-kernel";
+import { consecutivePairs } from "@permitzip/bim-kernel/sequences";
 import type { PackCommandDef } from "@permitzip/bim-pack/runtime";
 import { decodeFeatureLineRecord, type FeatureLine } from "./feature-lines";
+import type { StoredRecord } from "./stored-record";
 import { GRADING_SURFACE_KIND } from "./surfaces";
 
 export const TERRAIN_WALL_CONTACT_KIND = "civil.terrain_wall_contact";
@@ -33,6 +35,12 @@ const commandSchema = z.object({ type: z.literal(CREATE_TERRAIN_WALL_CONTACT), .
 
 export type TerrainWallContact = Omit<z.output<typeof recordSchema>, "kind">;
 type PlanPoint = TerrainWallContact["from"];
+
+declare module "@permitzip/bim-kernel/types" {
+  interface AddOnElementTypes {
+    [TERRAIN_WALL_CONTACT_KIND]: StoredRecord<typeof TERRAIN_WALL_CONTACT_KIND, keyof TerrainWallContact>;
+  }
+}
 
 export function readTerrainWallContact(record: object): TerrainWallContact | null {
   const result = recordSchema.safeParse(record);
@@ -82,19 +90,31 @@ export function terrainWallStretch(
 export function terrainWallGradeProfile(line: FeatureLine, wall: Wall, stretch: TerrainWallStretch):
     readonly { stationMm: number; elevationMm: number }[] | null {
   // Offsets and daylight lines can store sampled terrain elevations as plain numbers.
-  if (line.closed || line.vertices.length < 2 || line.parentFeatureLineId || line.targetSurfaceId) return null;
+  const [start, ...rest] = line.vertices;
+  if (line.closed || !start || rest.length === 0 || line.parentFeatureLineId || line.targetSurfaceId) return null;
   const { position, normal, tangent } = wallFaceFrame(wall, 0, stretch.side === "left" ? 1 : -1);
-  const profile: { stationMm: number; elevationMm: number }[] = [];
-  for (const vertex of line.vertices) {
+  const project = (vertex: FeatureLine["vertices"][number]) => {
     if (vertex.elevationMm === undefined || vertex.relativeToSurfaceId !== undefined) return null;
     const dx = vertex.xMm - position.x;
     const dy = vertex.yMm - position.y;
     if (Math.abs(dx * normal.x + dy * normal.y) > GRADE_LINE_FACE_TOLERANCE_MM) return null;
-    profile.push({ stationMm: dx * tangent.x + dy * tangent.y, elevationMm: vertex.elevationMm });
+    return { stationMm: dx * tangent.x + dy * tangent.y, elevationMm: vertex.elevationMm };
+  };
+  let first = project(start);
+  if (!first) return null;
+  let last = first;
+  const profile = [first];
+  for (const vertex of rest) {
+    const point = project(vertex);
+    if (!point) return null;
+    profile.push(point);
+    last = point;
   }
-  if (profile[0]!.stationMm > profile[profile.length - 1]!.stationMm) profile.reverse();
-  if (profile.some((p, i) => i > 0 && p.stationMm <= profile[i - 1]!.stationMm)) return null;
-  const first = profile[0]!, last = profile[profile.length - 1]!;
+  if (first.stationMm > last.stationMm) {
+    profile.reverse();
+    [first, last] = [last, first];
+  }
+  if (consecutivePairs(profile).some(([a, b]) => b.stationMm <= a.stationMm)) return null;
   if (first.stationMm > stretch.fromMm + GRADE_LINE_FACE_TOLERANCE_MM || last.stationMm < stretch.toMm - GRADE_LINE_FACE_TOLERANCE_MM) return null;
   first.stationMm = Math.min(first.stationMm, stretch.fromMm);
   last.stationMm = Math.max(last.stationMm, stretch.toMm);
@@ -130,9 +150,10 @@ export const CREATE_TERRAIN_WALL_CONTACT_COMMAND: PackCommandDef = {
 
       // Save where the points fall on the wall line, first the one nearer the wall start.
       const { length, station } = alongWall(wall);
-      const stations = [station(given.from), station(given.to)].sort((a, b) => a - b);
-      const fromMm = Math.max(0, stations[0]!), toMm = Math.min(length, stations[1]!);
-      if (!(length > 0 && wall.thickness > 0 && stations[0]! >= -SNAP_MM && stations[1]! <= length + SNAP_MM && toMm - fromMm >= SNAP_MM)) {
+      const from = station(given.from), to = station(given.to);
+      const first = Math.min(from, to), last = Math.max(from, to);
+      const fromMm = Math.max(0, first), toMm = Math.min(length, last);
+      if (!(length > 0 && wall.thickness > 0 && first >= -SNAP_MM && last <= length + SNAP_MM && toMm - fromMm >= SNAP_MM)) {
         const minimum = lengthText(SNAP_MM, unitSystemOf(model), { round: "up" });
         refuse("invalid_value", `Choose two points along the wall, at least ${minimum} apart.`, [wall.id]);
       }
@@ -151,11 +172,10 @@ export const CREATE_TERRAIN_WALL_CONTACT_COMMAND: PackCommandDef = {
       }
 
       const working = draftElements(model.elements);
-      const record = {
+      working[contactId] = {
         ...contact, kind: TERRAIN_WALL_CONTACT_KIND, id: contactId, version: 0, authoredRev: {},
         ...(wall.partition && { partition: wall.partition }),
       };
-      working[contactId] = record as unknown as BimElement;
       return finish(reader, working, [contactId], [], () => [], {
         summary: [`Marked a stretch of the ${contact.wallSide} face of wall ${wall.id} for contact with terrain ${terrain.id}.`],
       });

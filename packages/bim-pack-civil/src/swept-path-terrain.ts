@@ -111,15 +111,15 @@ function checkBody(
   for (const y of [-edge, edge]) positions.push({ x: -rearEnd, y }, { x: length + frontEnd, y });
   const path = positions.map(({ x, y }) => point(x, y));
   const z = sample(path);
-  // The kernel omits uncovered samples. Never close up a gap by reindexing.
-  if (z.length !== path.length) return "off_surface";
   const axle = (x: number, support?: Support) => {
     const i = offsets.indexOf(x) * 3;
-    const right = support ? support(path[i]!) : z[i]!;
-    const left = support ? support(path[i + 2]!) : z[i + 2]!;
+    const right = support ? support(point(x, -track / 2)) : z[i];
+    const left = support ? support(point(x, track / 2)) : z[i + 2];
+    if (right === undefined || left === undefined) return null;
     return { mid: (left + right) / 2, slope: (left - right) / track };
   };
   const r = axle(0), f = axle(length, hitch);
+  if (!r || !f) return "off_surface";
   const support = (p: Vec2) => {
     const dx = p.x - rear.x, dy = p.y - rear.y;
     const t = (dx * c + dy * s) / length;
@@ -131,7 +131,9 @@ function checkBody(
   for (const [i, { x, y }] of positions.entries()) {
     const start = r.mid + y * r.slope, end = f.mid + y * f.slope;
     const pitch = (end - start) / length;
-    const ground = z[i]!;
+    const ground = z[i];
+    // The kernel omits uncovered samples, so a gap leaves the list short. Never close it up by reindexing.
+    if (ground === undefined) return "off_surface";
     if (x === 0 && Math.abs(y) <= track / 2) grade = worst(grade, pitch);
     if (x >= 0 && x <= length) {
       rise = Math.max(rise, ground - (start + pitch * x));

@@ -29,6 +29,7 @@ import {
   type RunSegment,
   type Vec2,
 } from "@permitzip/bim-kernel";
+import { consecutivePairs } from "@permitzip/bim-kernel/sequences";
 import {
   END_INVERT_KEY,
   START_INVERT_KEY,
@@ -843,10 +844,8 @@ export function computePipeNetworkQuantities(networks: readonly LandXmlPipeNetwo
 
 function parsePlanPoint(node: XmlNode | undefined, factorMm: number): Vec2 | null {
   if (!node) return null;
-  const nums = numbersOf(node.text);
-  if (!nums || nums.length < 2) return null;
-  const northing = nums[0]!;
-  const easting = nums[1]!;
+  const [northing, easting] = numbersOf(node.text) ?? [];
+  if (northing === undefined || easting === undefined) return null;
   return { x: easting * factorMm, y: northing * factorMm };
 }
 
@@ -1342,27 +1341,27 @@ function parseAlignmentNode(
       const elements: LandXmlProfileElement[] = [];
       for (const child of profAlignNode.children) {
         if (child.name === "PVI") {
-          const nums = numbersOf(child.text);
-          if (!nums || nums.length < 2) {
+          const [station, elevation] = numbersOf(child.text) ?? [];
+          if (station === undefined || elevation === undefined) {
             problems.push(`Alignment "${name}", profile "${paName}": <PVI> expects "station elevation".`);
             continue;
           }
           elements.push({
             kind: "pvi",
-            stationMm: nums[0]! * units.linearFactorMm,
-            elevationMm: nums[1]! * units.linearFactorMm,
+            stationMm: station * units.linearFactorMm,
+            elevationMm: elevation * units.linearFactorMm,
           });
         } else if (child.name === "ParaCurve") {
-          const nums = numbersOf(child.text);
+          const [station, elevation] = numbersOf(child.text) ?? [];
           const len = optionalAttrNumber(child, "length");
-          if (!nums || nums.length < 2 || len === undefined || !(len > 0)) {
+          if (station === undefined || elevation === undefined || len === undefined || !(len > 0)) {
             problems.push(`Alignment "${name}", profile "${paName}": <ParaCurve> requires positive length and "station elevation".`);
             continue;
           }
           elements.push({
             kind: "para_curve",
-            stationMm: nums[0]! * units.linearFactorMm,
-            elevationMm: nums[1]! * units.linearFactorMm,
+            stationMm: station * units.linearFactorMm,
+            elevationMm: elevation * units.linearFactorMm,
             lengthMm: len * units.linearFactorMm,
           });
         }
@@ -1456,8 +1455,7 @@ function profilePointsOf(profile: LandXmlProfile): ProfilePoint[] {
   if (els.length === 0) return [];
   const out: ProfilePoint[] = [];
 
-  for (let i = 0; i < els.length; i++) {
-    const cur = els[i]!;
+  for (const [i, cur] of els.entries()) {
     if (cur.kind === "pvi") {
       out.push({ stationMm: cur.stationMm, elevationMm: cur.elevationMm });
       continue;
@@ -1612,6 +1610,7 @@ function collectSystemPipeChains(
     const startEl = elements[startLink.elementId];
     if (!startEl || startEl.kind !== "part") return null;
 
+    const firstEntry = { seg: startSeg, forward: startEnd === "start" };
     const ordered: { readonly seg: RunSegment; readonly forward: boolean }[] = [];
     let curSeg: RunSegment = startSeg;
     let enterPort: "start" | "end" = startEnd;
@@ -1620,7 +1619,8 @@ function collectSystemPipeChains(
       if (visited.has(curSeg.id)) return null;
       visited.add(curSeg.id);
       const exitPort: "start" | "end" = enterPort === "start" ? "end" : "start";
-      ordered.push({ seg: curSeg, forward: enterPort === "start" });
+      const lastEntry = { seg: curSeg, forward: enterPort === "start" };
+      ordered.push(lastEntry);
 
       const nextLink = curSeg.links[exitPort];
       if (!nextLink) return null;
@@ -1628,8 +1628,6 @@ function collectSystemPipeChains(
       if (!nextEl) return null;
 
       if (nextEl.kind === "part") {
-        const firstEntry = ordered[0]!;
-        const lastEntry = ordered[ordered.length - 1]!;
         const startInv = finiteVal(firstEntry.seg.values, firstEntry.forward ? START_INVERT_KEY : END_INVERT_KEY);
         const endInv = finiteVal(lastEntry.seg.values, lastEntry.forward ? END_INVERT_KEY : START_INVERT_KEY);
         const nominalDiameterMm =
@@ -2168,6 +2166,14 @@ function unitDir3(from: RunPoint, toPt: RunPoint): RunPoint {
   };
 }
 
+/** A corner of a routed pipe, with the points the pipe comes from and goes to. */
+interface PipeWaypoint {
+  readonly prev: RunPoint;
+  readonly point: RunPoint;
+  readonly next: RunPoint;
+  readonly angleDeg: 45 | 90;
+}
+
 /**
  * Compute intermediate plan corner(s) when a LandXML pipe runs at an off-45°
  * angle so every emitted `run_segment` satisfies the kernel's 45°/90° pipe
@@ -2177,7 +2183,7 @@ function routePipeWaypoints(
   start: RunPoint,
   end: RunPoint,
   minStraightMm: number,
-): readonly { readonly point: RunPoint; readonly angleDeg: 45 | 90 }[] {
+): readonly PipeWaypoint[] {
   const dx = end.x - start.x;
   const dy = end.y - start.y;
   if (isOn45Step(dx, dy)) return [];
@@ -2194,13 +2200,13 @@ function routePipeWaypoints(
   const rem = Math.abs(ax - ay);
   if (diagLen >= minLeg && rem >= minLeg) {
     const mid: RunPoint = { x: round3(start.x + sx * diag), y: round3(start.y + sy * diag), z: start.z };
-    return [{ point: mid, angleDeg: 45 }];
+    return [{ prev: start, point: mid, next: end, angleDeg: 45 }];
   }
 
   // Fallback to a single 90° elbow when both cardinal projections exceed minStraightMm.
   if (ax >= minLeg && ay >= minLeg) {
     const mid: RunPoint = { x: end.x, y: start.y, z: start.z };
-    return [{ point: mid, angleDeg: 90 }];
+    return [{ prev: start, point: mid, next: end, angleDeg: 90 }];
   }
 
   // Tiny lateral offset (< minLeg): 45° out-and-back dogleg so all legs stay >= minLeg and exact endpoints hold.
@@ -2210,8 +2216,8 @@ function routePipeWaypoints(
     const back = s - ay;
     const p2: RunPoint = { x: round3(p1.x + sx * back), y: end.y, z: start.z };
     return [
-      { point: p1, angleDeg: 90 },
-      { point: p2, angleDeg: 45 },
+      { prev: start, point: p1, next: p2, angleDeg: 90 },
+      { prev: p1, point: p2, next: end, angleDeg: 45 },
     ];
   }
   const s = Math.max(minLeg, ax + minLeg);
@@ -2219,8 +2225,8 @@ function routePipeWaypoints(
   const back = s - ax;
   const p2: RunPoint = { x: end.x, y: round3(p1.y + sy * back), z: start.z };
   return [
-    { point: p1, angleDeg: 90 },
-    { point: p2, angleDeg: 45 },
+    { prev: start, point: p1, next: p2, angleDeg: 90 },
+    { prev: p1, point: p2, next: end, angleDeg: 45 },
   ];
 }
 
@@ -2408,25 +2414,29 @@ function executeImportPipeNetworks(model: ModelState, command: PackCommand): Exe
       };
 
       const waypoints = routePipeWaypoints(pStart, pEnd, model.settings.minStraightMm);
-      const pts: RunPoint[] = [pStart, ...waypoints.map((w) => w.point), pEnd];
-      const legLengths = pts.slice(0, -1).map((a, idx) => Math.hypot(pts[idx + 1]!.x - a.x, pts[idx + 1]!.y - a.y));
-      const totalLegLen = legLengths.reduce((acc, v) => acc + v, 0);
-
-      const segIds: ElementId[] = [];
-      const elbowIds: ElementId[] = [];
-      for (let k = 0; k < pts.length - 1; k++) {
-        segIds.push(uniqueId(working, `${prefix}pipe-${slug(net.name)}-${slug(pipe.name)}${pts.length > 2 ? `-s${k + 1}` : ""}`));
-      }
-      for (let k = 0; k < waypoints.length; k++) {
-        elbowIds.push(uniqueId(working, `${prefix}elb-${slug(net.name)}-${slug(pipe.name)}-${k + 1}`));
-      }
+      // Pick every id before writing any element: a written one would change the next pick.
+      const segmentId = (n: number) =>
+        uniqueId(working, `${prefix}pipe-${slug(net.name)}-${slug(pipe.name)}${waypoints.length > 0 ? `-s${n}` : ""}`);
+      const firstSegId = segmentId(1);
+      const lastSegId = segmentId(waypoints.length + 1);
+      const elbows = waypoints.map((wp, k) => ({
+        ...wp,
+        id: uniqueId(working, `${prefix}elb-${slug(net.name)}-${slug(pipe.name)}-${k + 1}`),
+        prevSegId: segmentId(k + 1),
+        nextSegId: segmentId(k + 2),
+      }));
+      const legs = consecutivePairs([pStart, ...waypoints.map((w) => w.point), pEnd]).map(([start, end], k) => ({
+        id: segmentId(k + 1),
+        start,
+        end,
+        lengthMm: Math.hypot(end.x - start.x, end.y - start.y),
+      }));
+      const totalLegLen = legs.reduce((acc, leg) => acc + leg.lengthMm, 0);
 
       let accLen = 0;
-      for (let k = 0; k < segIds.length; k++) {
-        const segId = segIds[k]!;
-        const segStart = pts[k]!;
-        const segEnd = pts[k + 1]!;
-        const legLen = legLengths[k]!;
+      for (const [k, { id: segId, start: segStart, end: segEnd, lengthMm: legLen }] of legs.entries()) {
+        const elbowBefore = elbows[k - 1];
+        const elbowAfter = elbows[k];
         const fracStart = totalLegLen > 0 ? accLen / totalLegLen : 0;
         const fracEnd = totalLegLen > 0 ? (accLen + legLen) / totalLegLen : 1;
         accLen += legLen;
@@ -2438,16 +2448,16 @@ function executeImportPipeNetworks(model: ModelState, command: PackCommand): Exe
           segValues[START_INVERT_KEY] = round3(pipe.startInvertMm + fracStart * (pipe.endInvertMm - pipe.startInvertMm));
           segValues[END_INVERT_KEY] = round3(pipe.startInvertMm + fracEnd * (pipe.endInvertMm - pipe.startInvertMm));
         } else {
-          if (k === 0 && pipe.startInvertMm !== undefined) segValues[START_INVERT_KEY] = round3(pipe.startInvertMm);
-          if (k === segIds.length - 1 && pipe.endInvertMm !== undefined) segValues[END_INVERT_KEY] = round3(pipe.endInvertMm);
+          if (!elbowBefore && pipe.startInvertMm !== undefined) segValues[START_INVERT_KEY] = round3(pipe.startInvertMm);
+          if (!elbowAfter && pipe.endInvertMm !== undefined) segValues[END_INVERT_KEY] = round3(pipe.endInvertMm);
         }
         if (pipe.manning !== undefined) segValues[CIVIL_PARAM.manningN] = pipe.manning;
         if (pipe.hazenWilliams !== undefined) segValues[HAZEN_WILLIAMS_KEY] = pipe.hazenWilliams;
 
         const startLink: PortRef =
-          k === 0 ? { elementId: startPartId, port: startPortId } : { elementId: elbowIds[k - 1]!, port: "p1" };
+          elbowBefore ? { elementId: elbowBefore.id, port: "p1" } : { elementId: startPartId, port: startPortId };
         const endLink: PortRef =
-          k === segIds.length - 1 ? { elementId: endPartId, port: endPortId } : { elementId: elbowIds[k]!, port: "p0" };
+          elbowAfter ? { elementId: elbowAfter.id, port: "p0" } : { elementId: endPartId, port: endPortId };
 
         const seg: RunSegment = {
           id: segId,
@@ -2470,41 +2480,35 @@ function executeImportPipeNetworks(model: ModelState, command: PackCommand): Exe
         touched.push(segId);
       }
 
-      for (let k = 0; k < waypoints.length; k++) {
-        const wp = waypoints[k]!;
-        const elbowId = elbowIds[k]!;
-        const prevSegId = segIds[k]!;
-        const nextSegId = segIds[k + 1]!;
-        const prevPt = pts[k]!;
-        const nextPt = pts[k + 2]!;
-        const dirBack = unitDir3(wp.point, prevPt);
-        const dirFwd = unitDir3(wp.point, nextPt);
+      for (const elbow of elbows) {
+        const dirBack = unitDir3(elbow.point, elbow.prev);
+        const dirFwd = unitDir3(elbow.point, elbow.next);
         const fitting: RunFitting = {
-          id: elbowId,
+          id: elbow.id,
           kind: "run_fitting",
           version: 0,
           authoredRev: {},
           partition,
           fittingType: "elbow",
-          label: `${wp.angleDeg}° elbow`,
+          label: `${elbow.angleDeg}° elbow`,
           domain: "pipe",
           systemId,
           levelId,
-          position: wp.point,
-          angleDeg: wp.angleDeg,
+          position: elbow.point,
+          angleDeg: elbow.angleDeg,
           ports: [
-            { id: "p0", position: wp.point, direction: dirBack, size, link: { elementId: prevSegId, port: "end" } },
-            { id: "p1", position: wp.point, direction: dirFwd, size, link: { elementId: nextSegId, port: "start" } },
+            { id: "p0", position: elbow.point, direction: dirBack, size, link: { elementId: elbow.prevSegId, port: "end" } },
+            { id: "p1", position: elbow.point, direction: dirFwd, size, link: { elementId: elbow.nextSegId, port: "start" } },
           ],
         };
-        working[elbowId] = fitting;
-        touched.push(elbowId);
+        working[elbow.id] = fitting;
+        touched.push(elbow.id);
       }
 
       const startLinks = partLinksById.get(startPartId);
       const endLinks = partLinksById.get(endPartId);
-      if (startLinks) startLinks[startPortId] = { elementId: segIds[0]!, port: "start" };
-      if (endLinks) endLinks[endPortId] = { elementId: segIds[segIds.length - 1]!, port: "end" };
+      if (startLinks) startLinks[startPortId] = { elementId: firstSegId, port: "start" };
+      if (endLinks) endLinks[endPortId] = { elementId: lastSegId, port: "end" };
     }
   }
 

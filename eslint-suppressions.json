@@ -2240,11 +2240,6 @@
       "count": 3
     }
   },
-  "packages/bim-pack-civil/src/contours.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 17
-    }
-  },
   "packages/bim-pack-civil/src/detention.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 5
@@ -2253,19 +2248,6 @@
   "packages/bim-pack-civil/src/earthwork.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 27
-    }
-  },
-  "packages/bim-pack-civil/src/esc.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 8
-    }
-  },
-  "packages/bim-pack-civil/src/feature-lines.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 26
-    },
-    "no-restricted-syntax": {
-      "count": 1
     }
   },
   "packages/bim-pack-civil/src/fields.ts": {
@@ -2286,21 +2268,6 @@
       "count": 1
     }
   },
-  "packages/bim-pack-civil/src/landscape-library.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-pack-civil/src/landxml-networks.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 25
-    }
-  },
-  "packages/bim-pack-civil/src/landxml.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 6
-    }
-  },
   "packages/bim-pack-civil/src/site-constraints.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 3
@@ -2314,29 +2281,6 @@
       "count": 1
     }
   },
-  "packages/bim-pack-civil/src/site-zoning.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 13
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-civil/src/spot-elevations.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-civil/src/surfaces.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-civil/src/swept-path-terrain.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
-    }
-  },
   "packages/bim-pack-civil/src/swept-path.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 43
@@ -2345,27 +2289,14 @@
       "count": 1
     }
   },
-  "packages/bim-pack-civil/src/terrain-wall-intent.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 9
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
   "packages/bim-pack-civil/src/tin-builder.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 140
+      "count": 1
     }
   },
   "packages/bim-pack-civil/src/tin-volume.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 43
-    }
-  },
-  "packages/bim-pack-civil/src/utility-calcs.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
     }
   },
   "packages/bim-pack-civil/src/utility-checks.ts": {

@@ -12,6 +12,7 @@ import {
   type Vec2,
   type Zone,
 } from "@permitzip/bim-kernel";
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
 import { defineCalc, type CalcOutput, type CalcValue, type RuleContext, type RuleDef } from "@permitzip/bim-pack/runtime";
 import { CIVIL_PACK_ID } from "./ids";
 import { SITE_LAYOUT_CLASS, SITE_LAYOUT_PARAM } from "./site-layout";
@@ -77,7 +78,7 @@ export interface IteLandUseRate {
   readonly pmEnterPct: number;
 }
 
-export const ITE_LAND_USE_RATES: Readonly<Record<string, IteLandUseRate>> = {
+export const ITE_LAND_USE_RATES: Readonly<Record<string, IteLandUseRate> & Record<"710", IteLandUseRate>> = {
   "710": {
     code: "710",
     name: "General Office Building",
@@ -197,17 +198,15 @@ export function isZoneOfCivilClass(zone: Zone, classId: string): boolean {
 }
 
 export function pointInPolygon(pt: Vec2, poly: readonly Vec2[]): boolean {
-  if (poly.length < 3) return false;
+  let prev = poly.at(-1);
+  if (!prev || poly.length < 3) return false;
   let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i]!.x;
-    const yi = poly[i]!.y;
-    const xj = poly[j]!.x;
-    const yj = poly[j]!.y;
+  for (const curr of poly) {
     // Boundary points count as inside
-    if (pointOnSegment(pt, { x: xi, y: yi }, { x: xj, y: yj }, 1.0)) return true;
-    const intersect = yi > pt.y !== yj > pt.y && pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi + 1e-12) + xi;
+    if (pointOnSegment(pt, curr, prev, 1.0)) return true;
+    const intersect = curr.y > pt.y !== prev.y > pt.y && pt.x < ((prev.x - curr.x) * (pt.y - curr.y)) / (prev.y - curr.y + 1e-12) + curr.x;
     if (intersect) inside = !inside;
+    prev = curr;
   }
   return inside;
 }
@@ -256,12 +255,9 @@ export function polygonsOverlap(polyA: readonly Vec2[], polyB: readonly Vec2[]):
   if (maxAx < minBx - 1 || maxBx < minAx - 1 || maxAy < minBy - 1 || maxBy < minAy - 1) return false;
 
   // Edge crossing
-  for (let i = 0; i < polyA.length; i++) {
-    const a1 = polyA[i]!;
-    const a2 = polyA[(i + 1) % polyA.length]!;
-    for (let j = 0; j < polyB.length; j++) {
-      const b1 = polyB[j]!;
-      const b2 = polyB[(j + 1) % polyB.length]!;
+  const edgesB = closedEdges(polyB);
+  for (const [a1, a2] of closedEdges(polyA)) {
+    for (const [b1, b2] of edgesB) {
       if (segmentsIntersectStrict(a1, a2, b1, b2)) return true;
     }
   }
@@ -288,9 +284,7 @@ export function polygonCentroid(poly: readonly Vec2[]): Vec2 {
 export function polygonPerimeterFt(poly: readonly Vec2[]): number {
   if (poly.length < 2) return 0;
   let sumMm = 0;
-  for (let i = 0; i < poly.length; i++) {
-    const a = poly[i]!;
-    const b = poly[(i + 1) % poly.length]!;
+  for (const [a, b] of closedEdges(poly)) {
     sumMm += Math.hypot(b.x - a.x, b.y - a.y);
   }
   return sumMm / MM_PER_FT;
@@ -327,8 +321,7 @@ export function discoverBuildingGeometry(model: Pick<ModelState, "elements">): {
   for (const slab of slabs) {
     if (!isFloorAreaSlab(model.elements, slab)) continue;
     if (!Array.isArray(slab.outline) || slab.outline.length < 3) continue;
-    const slabRole = (slab as unknown as { readonly role?: string }).role;
-    if (slabRole === "roof") continue;
+    if ("role" in slab && slab.role === "roof") continue;
     // Skip civil site slabs (asphalt paving, concrete sidewalks, turf lawn, mulch beds)
     if (slab.partition?.discipline === "civil") continue;
     if (slab.id.startsWith("site-slab-") || (typeof slab.typeId === "string" && slab.typeId.startsWith("type-slab-civil"))) continue;
@@ -582,9 +575,7 @@ export function evaluateSiteStatistics(
 
   const metesAndBounds: MetesAndBoundsCourse[] = [];
   if (parcelOutline && parcelOutline.length >= 3) {
-    for (let i = 0; i < parcelOutline.length; i++) {
-      const from = parcelOutline[i]!;
-      const to = parcelOutline[(i + 1) % parcelOutline.length]!;
+    for (const [i, [from, to]] of closedEdges(parcelOutline).entries()) {
       const bd = formatBearingDistance(from, to);
       metesAndBounds.push({
         course: `L${i + 1}`,
@@ -744,7 +735,7 @@ export function evaluateSiteStatistics(
 
   // ITE Trip Generation (11th Ed.)
   const iteCode = options.iteLandUseCode ?? strVal(parcel?.values, SITE_LAYOUT_PARAM.iteLandUseCode) ?? "710";
-  const rate = ITE_LAND_USE_RATES[iteCode] ?? ITE_LAND_USE_RATES["710"]!;
+  const rate = ITE_LAND_USE_RATES[iteCode] ?? ITE_LAND_USE_RATES["710"];
   const basisQty =
     rate.basis === "per_du"
       ? (options.dwellingUnits ?? Math.max(1, Math.round(building.totalGfaSqFt / 1000)))

@@ -3,6 +3,7 @@ import type { BimElement, ElementId, ElementKindItem, KindSolidShape, PlanGraphi
 import { CIVIL_CLASS } from "./ids";
 import { CIVIL_MATERIAL } from "./materials";
 import { extractGradingContours } from "./contours";
+import type { StoredRecord } from "./stored-record";
 import { duplicateTinFootprint } from "./tin-face-footprints";
 import { civilViewElevationFrame } from "./vertical-datum";
 
@@ -67,6 +68,14 @@ export interface StoredTinFace {
   readonly a: number;
   readonly b: number;
   readonly c: number;
+}
+
+type StoredSurface = StoredRecord<typeof GRADING_SURFACE_KIND, keyof GradingSurface>;
+
+declare module "@permitzip/bim-kernel/types" {
+  interface AddOnElementTypes {
+    [GRADING_SURFACE_KIND]: StoredSurface;
+  }
 }
 
 export type DecodedSurface = { readonly ok: true; readonly surface: GradingSurface } | { readonly ok: false; readonly reason: string };
@@ -161,22 +170,14 @@ function storedPoint(unit: UnitFor<"length">, p: TinVertex): StoredTinPoint {
   return { id: p.id, easting: to(p.easting, unit), northing: to(p.northing, unit), elevation: to(p.elevation, unit) };
 }
 
-/**
- * The element a host stores. Lengths are in `surface.linearUnit`, not millimetres.
- *
- * The kind is not merged into `AddOnElementTypes`. Doing that puts it on
- * `ElementKind`, and the kernel's `ELEMENT_KINDS` list is exhaustive
- * (`MissingKind extends never` in `registry/element-kinds.ts`), so the merge
- * does not compile without a kernel edit. The kernel keeps a stored record of
- * a kind it doesn't name (`elementKindsInForce`); this cast is that boundary.
- */
+/** The element a host stores. Lengths are in `surface.linearUnit`, not millimetres. */
 export function gradingSurfaceRecord(
   id: ElementId,
   surface: GradingSurface,
   level?: { readonly levelId: string; readonly levelName: string },
 ): BimElement {
   const unit = surface.linearUnit;
-  const record = {
+  const record: StoredSurface & { readonly classId: string } = {
     id,
     kind: GRADING_SURFACE_KIND,
     version: 0,
@@ -191,7 +192,7 @@ export function gradingSurfaceRecord(
     points: surface.points.map((p) => storedPoint(unit, p)),
     faces: surface.faces.map((f) => ({ a: f.a, b: f.b, c: f.c })),
   };
-  return record as unknown as BimElement;
+  return record;
 }
 
 export interface GradingModel {
@@ -204,8 +205,7 @@ export function readGradingSurfaces(elements: Readonly<Record<string, BimElement
   const surfaces: GradingSurface[] = [];
   const problems: string[] = [];
   for (const el of Object.values(elements)) {
-    // Compared as text: the kind is not one of `ElementKind` (see `gradingSurfaceRecord`).
-    if (String(el.kind) !== GRADING_SURFACE_KIND) continue;
+    if (el.kind !== GRADING_SURFACE_KIND) continue;
     const decoded = decodeGradingRecord(el);
     if (decoded.ok) surfaces.push(decoded.surface);
     else problems.push(decoded.reason);

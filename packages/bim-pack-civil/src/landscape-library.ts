@@ -8,6 +8,7 @@ import {
   type PartPrimitive,
   type PartTypeDefinition,
 } from "@permitzip/bim-kernel";
+import type { NonEmpty } from "@permitzip/bim-kernel/sequences";
 import { CIVIL_MATERIAL } from "./materials";
 
 /**
@@ -73,9 +74,10 @@ const term = (coef: number, name: string) => `${coef < 0 ? "- " : "+ "}${Math.ab
 function dim(a: Affine | number): Dim {
   if (typeof a === "number") return round(a);
   const used = Object.entries(a.k).filter(([, v]) => Math.abs(v) > 1e-9);
-  if (used.length === 0) return round(a.c);
-  if (used.length === 1) {
-    const [param, scale] = used[0]!;
+  const [only, ...others] = used;
+  if (!only) return round(a.c);
+  if (others.length === 0) {
+    const [param, scale] = only;
     return { param, scale: round(scale), add: round(a.c) };
   }
   const text = [...used.map(([p, v]) => term(v, p)), `${a.c < 0 ? "- " : "+ "}${Math.abs(round(a.c))}`].join(" ").replace(/^\+ /, "");
@@ -215,7 +217,7 @@ interface PalmSpec {
   /** A swelling part-way up the trunk (royal palm). */
   readonly swelling?: boolean;
   /** Tiers of fronds: count, stalk and blade elevation, stalk fraction, widths, half-thickness. */
-  readonly tiers: readonly { readonly count: number; readonly e1: number; readonly e2: number; readonly f: number; readonly w1: number; readonly w2: number; readonly half: number; readonly turn: number }[];
+  readonly tiers: NonEmpty<{ readonly count: number; readonly e1: number; readonly e2: number; readonly f: number; readonly w1: number; readonly w2: number; readonly half: number; readonly turn: number }>;
 }
 
 function palm(s: PalmSpec): BuiltinPartTypeRow {
@@ -254,7 +256,7 @@ function palm(s: PalmSpec): BuiltinPartTypeRow {
     ],
     geometry,
     symbol: [
-      { kind: "polyline", points: star(L, n, widest, widest * 0.42, s.tiers[0]!.turn), closed: true },
+      { kind: "polyline", points: star(L, n, widest, widest * 0.42, s.tiers[0].turn), closed: true },
       { kind: "circle", center: [0, 0], radius: dim(p("trunk_diameter", 0.5)) },
       { kind: "line", from: [dim(times(L, -widest * 0.25)), 0], to: [dim(times(L, widest * 0.25)), 0], pen: "thin" },
       { kind: "line", from: [0, dim(times(L, -widest * 0.25))], to: [0, dim(times(L, widest * 0.25))], pen: "thin" },
