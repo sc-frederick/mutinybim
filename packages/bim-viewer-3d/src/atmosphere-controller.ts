@@ -5,6 +5,7 @@ import {
   type SiteFrame,
   type SolarPosition,
 } from "@permitzip/bim-kernel";
+import { consecutivePairs, last, type NonEmpty } from "@permitzip/bim-kernel/sequences";
 import type { SceneLightingPreset, ScenePresetConfig } from "./scene-lighting";
 
 /**
@@ -190,7 +191,7 @@ export function kelvinToHex(kelvin: number): number {
  * Physically calibrated solar-altitude atmosphere stops spanning deep night,
  * civil twilight, horizon sunrise/sunset, golden hour, low daylight, and zenith.
  */
-const ALTITUDE_KEYFRAMES: readonly AltitudeKeyframe[] = [
+const ALTITUDE_KEYFRAMES: NonEmpty<AltitudeKeyframe> = [
   {
     altitudeDeg: -12,
     backgroundHex: 0x0e1726,
@@ -278,14 +279,12 @@ const ALTITUDE_KEYFRAMES: readonly AltitudeKeyframe[] = [
 ];
 
 function interpolateKeyframes(altitudeDeg: number): AltitudeKeyframe {
-  const first = ALTITUDE_KEYFRAMES[0]!;
-  const last = ALTITUDE_KEYFRAMES[ALTITUDE_KEYFRAMES.length - 1]!;
-  if (altitudeDeg <= first.altitudeDeg) return first;
-  if (altitudeDeg >= last.altitudeDeg) return last;
+  const lowest = ALTITUDE_KEYFRAMES[0];
+  const highest = last(ALTITUDE_KEYFRAMES);
+  if (altitudeDeg <= lowest.altitudeDeg) return lowest;
+  if (altitudeDeg >= highest.altitudeDeg) return highest;
 
-  for (let i = 0; i < ALTITUDE_KEYFRAMES.length - 1; i++) {
-    const lo = ALTITUDE_KEYFRAMES[i]!;
-    const hi = ALTITUDE_KEYFRAMES[i + 1]!;
+  for (const [lo, hi] of consecutivePairs(ALTITUDE_KEYFRAMES)) {
     if (altitudeDeg >= lo.altitudeDeg && altitudeDeg <= hi.altitudeDeg) {
       const span = hi.altitudeDeg - lo.altitudeDeg;
       const t = span > 1e-6 ? smoothstep01((altitudeDeg - lo.altitudeDeg) / span) : 0;
@@ -306,7 +305,7 @@ function interpolateKeyframes(altitudeDeg: number): AltitudeKeyframe {
     }
   }
 
-  return last;
+  return highest;
 }
 
 /**

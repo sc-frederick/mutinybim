@@ -40,6 +40,7 @@ import {
   type RenderBackendProgress,
 } from "./render-backend";
 import type { SceneLightingPreset, ScenePresetConfig } from "./scene-lighting";
+import { isViewOffsetCamera } from "./view-offset-camera";
 
 /**
  * Physically based atmospheric sky, PMREM reflection environment caching,
@@ -838,16 +839,6 @@ const ACCUM_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
-interface ViewOffsetCamera {
-  setViewOffset(fullWidth: number, fullHeight: number, x: number, y: number, width: number, height: number): void;
-  clearViewOffset(): void;
-}
-
-function isViewOffsetCamera(camera: THREE.Camera): camera is THREE.Camera & ViewOffsetCamera {
-  const c = camera as unknown as Partial<ViewOffsetCamera>;
-  return typeof c.setViewOffset === "function" && typeof c.clearViewOffset === "function";
-}
-
 function findPrimaryShadowSun(scene: THREE.Scene): THREE.DirectionalLight | null {
   let found: THREE.DirectionalLight | null = null;
   scene.traverse((obj) => {
@@ -857,6 +848,16 @@ function findPrimaryShadowSun(scene: THREE.Scene): THREE.DirectionalLight | null
     }
   });
   return found;
+}
+
+/** The ping-pong buffers and passes that average the samples. */
+interface AccumulationTargets {
+  /** The newest accumulated result; `accumB` takes the next one, then they swap. */
+  accumA: THREE.WebGLRenderTarget;
+  accumB: THREE.WebGLRenderTarget;
+  readonly accumMaterial: THREE.ShaderMaterial;
+  readonly accumQuad: FullScreenQuad;
+  readonly outputPass: OutputPass;
 }
 
 /**
@@ -874,11 +875,9 @@ export class StudioAccumulationBackend implements RenderBackend {
   readonly progressive = true;
 
   private readonly inner: RealisticPostProcessBackend;
-  private accumA: THREE.WebGLRenderTarget | null = null;
-  private accumB: THREE.WebGLRenderTarget | null = null;
-  private accumMaterial: THREE.ShaderMaterial | null = null;
-  private accumQuad: FullScreenQuad | null = null;
-  private outputPass: OutputPass | null = null;
+  private targets: AccumulationTargets | null = null;
+  /** Everything in `targets`, listed as it is made so a failed setup is released too. */
+  private readonly owned: { dispose(): void }[] = [];
 
   private width = 1;
   private height = 1;
@@ -901,54 +900,64 @@ export class StudioAccumulationBackend implements RenderBackend {
     return quality === "high" ? 32 : 16;
   }
 
-  private ensureAccumulationTargets(renderer: THREE.WebGLRenderer, width: number, height: number, pixelRatio: number): boolean {
-    if (this.fallbackMode || this.disposed) return false;
+  private ensureAccumulationTargets(renderer: THREE.WebGLRenderer, width: number, height: number, pixelRatio: number): AccumulationTargets | null {
+    if (this.fallbackMode || this.disposed) return null;
     if (!isWebGL2Renderer(renderer)) {
       this.fallbackMode = true;
-      return false;
+      return null;
     }
 
     const pw = Math.max(1, Math.floor(width * pixelRatio));
     const ph = Math.max(1, Math.floor(height * pixelRatio));
 
-    if (!this.accumA || !this.accumB || !this.accumMaterial || !this.accumQuad || !this.outputPass) {
+    if (!this.targets) {
       try {
-        const opts: THREE.RenderTargetOptions = {
-          type: THREE.HalfFloatType,
-          minFilter: THREE.LinearFilter,
-          magFilter: THREE.LinearFilter,
-          depthBuffer: false,
-          stencilBuffer: false,
-        };
-        this.accumA = new THREE.WebGLRenderTarget(pw, ph, opts);
-        this.accumB = new THREE.WebGLRenderTarget(pw, ph, opts);
-        this.accumMaterial = new THREE.ShaderMaterial({
-          uniforms: {
-            tPrev: { value: null },
-            tCurrent: { value: null },
-            uWeight: { value: 1.0 },
-          },
-          vertexShader: ACCUM_VERTEX_SHADER,
-          fragmentShader: ACCUM_FRAGMENT_SHADER,
-          depthTest: false,
-          depthWrite: false,
-        });
-        this.accumQuad = new FullScreenQuad(this.accumMaterial);
-        this.outputPass = new OutputPass();
-        this.outputPass.renderToScreen = true;
+        this.targets = this.createTargets(pw, ph);
         this.width = width;
         this.height = height;
         this.pixelRatio = pixelRatio;
       } catch {
         this.disposeAccumulationResources();
         this.fallbackMode = true;
-        return false;
+        return null;
       }
     } else if (width !== this.width || height !== this.height || pixelRatio !== this.pixelRatio) {
       this.resize(width, height, pixelRatio);
     }
 
-    return true;
+    return this.targets;
+  }
+
+  private own<T extends { dispose(): void }>(resource: T): T {
+    this.owned.push(resource);
+    return resource;
+  }
+
+  private createTargets(pw: number, ph: number): AccumulationTargets {
+    const opts: THREE.RenderTargetOptions = {
+      type: THREE.HalfFloatType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+    };
+    const accumA = this.own(new THREE.WebGLRenderTarget(pw, ph, opts));
+    const accumB = this.own(new THREE.WebGLRenderTarget(pw, ph, opts));
+    const accumMaterial = this.own(new THREE.ShaderMaterial({
+      uniforms: {
+        tPrev: { value: null },
+        tCurrent: { value: null },
+        uWeight: { value: 1.0 },
+      },
+      vertexShader: ACCUM_VERTEX_SHADER,
+      fragmentShader: ACCUM_FRAGMENT_SHADER,
+      depthTest: false,
+      depthWrite: false,
+    }));
+    const accumQuad = this.own(new FullScreenQuad(accumMaterial));
+    const outputPass = this.own(new OutputPass());
+    outputPass.renderToScreen = true;
+    return { accumA, accumB, accumMaterial, accumQuad, outputPass };
   }
 
   resize(width: number, height: number, pixelRatio: number): void {
@@ -961,8 +970,8 @@ export class StudioAccumulationBackend implements RenderBackend {
     this.inner.resize(w, h, pr);
     const pw = Math.max(1, Math.floor(w * pr));
     const ph = Math.max(1, Math.floor(h * pr));
-    this.accumA?.setSize(pw, ph);
-    this.accumB?.setSize(pw, ph);
+    this.targets?.accumA.setSize(pw, ph);
+    this.targets?.accumB.setSize(pw, ph);
     this.resetAccumulation();
   }
 
@@ -983,21 +992,16 @@ export class StudioAccumulationBackend implements RenderBackend {
       this.resetAccumulation();
     }
 
-    if (
-      frame.quality === "draft" ||
-      this.fallbackMode ||
-      !this.ensureAccumulationTargets(frame.renderer, frame.width, frame.height, frame.pixelRatio)
-    ) {
+    const targets = frame.quality === "draft"
+      ? null
+      : this.ensureAccumulationTargets(frame.renderer, frame.width, frame.height, frame.pixelRatio);
+    if (!targets) {
       this.samples = 1;
       this.targetSamples = 1;
       return this.inner.render(frame);
     }
 
-    const accumA = this.accumA!;
-    const accumB = this.accumB!;
-    const accumMat = this.accumMaterial!;
-    const accumQuad = this.accumQuad!;
-    const outputPass = this.outputPass!;
+    const { accumA, accumB, accumMaterial: accumMat, accumQuad, outputPass } = targets;
 
     // Already converged and camera/scene stationary: blit cached accumulated frame directly.
     if (this.samples >= this.targetSamples) {
@@ -1065,13 +1069,13 @@ export class StudioAccumulationBackend implements RenderBackend {
       frame.renderer.setRenderTarget(accumB);
       accumQuad.render(frame.renderer);
 
-      // Swap ping-pong targets so `this.accumA` always holds the latest accumulated result
-      this.accumA = accumB;
-      this.accumB = accumA;
+      // Swap ping-pong targets so `targets.accumA` always holds the latest accumulated result
+      targets.accumA = accumB;
+      targets.accumB = accumA;
       this.samples = sampleIndex;
 
       outputPass.renderToScreen = true;
-      outputPass.render(frame.renderer, this.accumB, this.accumA, 0, false);
+      outputPass.render(frame.renderer, targets.accumB, targets.accumA, 0, false);
       frame.renderer.setRenderTarget(prevTarget);
       return true;
     } catch {
@@ -1092,16 +1096,9 @@ export class StudioAccumulationBackend implements RenderBackend {
   }
 
   private disposeAccumulationResources(): void {
-    this.accumA?.dispose();
-    this.accumB?.dispose();
-    this.accumMaterial?.dispose();
-    this.accumQuad?.dispose();
-    this.outputPass?.dispose();
-    this.accumA = null;
-    this.accumB = null;
-    this.accumMaterial = null;
-    this.accumQuad = null;
-    this.outputPass = null;
+    for (const resource of this.owned) resource.dispose();
+    this.owned.length = 0;
+    this.targets = null;
   }
 
   dispose(): void {
@@ -1115,7 +1112,7 @@ export class StudioAccumulationBackend implements RenderBackend {
 function shouldExcludeFromGlbExport(obj: THREE.Object3D): boolean {
   if (obj.userData && obj.userData.nonPickable === true) return true;
   if (obj.userData && obj.userData.isPhysicalSky === true) return true;
-  if ((obj as unknown as { isSky?: boolean }).isSky === true) return true;
+  if ("isSky" in obj && obj.isSky === true) return true;
   if (
     obj instanceof THREE.GridHelper ||
     obj instanceof THREE.AxesHelper ||

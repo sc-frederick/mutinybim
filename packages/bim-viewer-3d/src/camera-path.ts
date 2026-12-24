@@ -310,15 +310,9 @@ export interface RecordFlythroughOptions<F extends FlythroughTimelineFrame = Fly
   readonly onFrame?: (frame: FlythroughFrame) => void | Promise<void>;
 }
 
-interface OverlayCanvas extends StreamCapableCanvas {
-  width: number;
-  height: number;
-  getContext(kind: "2d"): CanvasRenderingContext2D | null;
-}
-
-function createOverlayCanvas(width: number, height: number): OverlayCanvas | null {
+function createOverlayCanvas(width: number, height: number): HTMLCanvasElement | null {
   if (typeof document === "undefined" || typeof document.createElement !== "function") return null;
-  const canvas = document.createElement("canvas") as unknown as OverlayCanvas;
+  const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(width));
   canvas.height = Math.max(1, Math.round(height));
   return canvas.getContext("2d") ? canvas : null;
@@ -398,7 +392,7 @@ export async function recordFlythroughTimeline<F extends FlythroughTimelineFrame
       sizeChanged = true;
     }
 
-    const sourceCanvas = host.getCanvas() as (StreamCapableCanvas & { width?: number; height?: number }) | null;
+    const sourceCanvas = host.getCanvas();
     const overlayCanvas = opts?.drawOverlay && sourceCanvas
       ? createOverlayCanvas(sourceCanvas.width ?? opts.width ?? 1280, sourceCanvas.height ?? opts.height ?? 720)
       : null;
@@ -426,7 +420,7 @@ export async function recordFlythroughTimeline<F extends FlythroughTimelineFrame
         const w = overlayCanvas.width;
         const h = overlayCanvas.height;
         overlayCtx.clearRect(0, 0, w, h);
-        overlayCtx.drawImage(sourceCanvas as unknown as CanvasImageSource, 0, 0, w, h);
+        overlayCtx.drawImage(sourceCanvas, 0, 0, w, h);
         opts.drawOverlay(overlayCtx, frame, w, h);
       }
       return frame;

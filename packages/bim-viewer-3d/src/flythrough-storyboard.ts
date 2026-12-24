@@ -139,8 +139,10 @@ export async function loadFlythroughSoundtrack(
   soundtrack: FlythroughSoundtrack,
   opts?: { readonly timeoutMs?: number; readonly baseUrl?: string },
 ): Promise<FlythroughSoundtrackHandle | FlythroughSoundtrackProblem> {
-  const AudioCtx: typeof AudioContext | undefined =
-    typeof window !== "undefined" ? (window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext) : undefined;
+  // Safari called it webkitAudioContext before version 14.1.
+  const host: (typeof window & { readonly webkitAudioContext?: typeof AudioContext }) | undefined =
+    typeof window === "undefined" ? undefined : window;
+  const AudioCtx = host?.AudioContext ?? host?.webkitAudioContext;
   if (!AudioCtx || typeof Audio === "undefined") {
     return { problem: "This browser can't mix audio into a recording, so the video was exported without its soundtrack." };
   }

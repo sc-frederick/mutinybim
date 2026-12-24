@@ -46,12 +46,14 @@ const SCENE_TO_IFC: Mat4Rows = [
   [0, 0, 0, 1],
 ];
 
+const AXES = [0, 1, 2, 3] as const;
+
 export function multiply(a: Mat4Rows, b: Mat4Rows): Mat4Rows {
-  const row = (r: number): [number, number, number, number] => {
+  const row = (r: (typeof AXES)[number]): [number, number, number, number] => {
     const out: [number, number, number, number] = [0, 0, 0, 0];
-    for (let c = 0; c < 4; c++) {
+    for (const c of AXES) {
       let sum = 0;
-      for (let k = 0; k < 4; k++) sum += a[r]![k]! * b[k]![c]!;
+      for (const k of AXES) sum += a[r][k] * b[k][c];
       out[c] = sum;
     }
     return out;
@@ -71,15 +73,13 @@ export function ifcPlacementToScene(ifcRows: Mat4Rows): Mat4Rows {
 /** Column-major flat array, the layout THREE.Matrix4.fromArray expects. */
 export function toColumnMajor(rows: Mat4Rows): number[] {
   const out: number[] = [];
-  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) out.push(rows[r]![c]!);
+  for (const c of AXES) for (const row of rows) out.push(row[c]);
   return out;
 }
 
 export function transformPoint(rows: Mat4Rows, p: Vec3Tuple): Vec3Tuple {
-  const v = [p[0], p[1], p[2], 1] as const;
-  const out = [0, 0, 0];
-  for (let r = 0; r < 3; r++) out[r] = rows[r]![0]! * v[0] + rows[r]![1]! * v[1] + rows[r]![2]! * v[2] + rows[r]![3]! * v[3];
-  return [out[0]!, out[1]!, out[2]!];
+  const along = (row: Mat4Rows[number]) => row[0] * p[0] + row[1] * p[1] + row[2] * p[2] + row[3];
+  return [along(rows[0]), along(rows[1]), along(rows[2])];
 }
 
 /** A point in a reference file's own frame (IFC axes, metres) to scene metres, through that reference's placement. */

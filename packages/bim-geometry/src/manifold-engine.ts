@@ -402,7 +402,7 @@ function build(wasm: ManifoldToplevel, scope: Scope, step: SolidStep, circularSe
 }
 
 function placed(scope: Scope, solid: Manifold, step: SolidStep): Manifold {
-  return step.transform ? scope.keep(solid.transform(step.transform as unknown as Mat4)) : solid;
+  return step.transform ? scope.keep(solid.transform([...step.transform])) : solid;
 }
 
 /** An open imported body moved to where its step places it (drawn beside the solid, never cut). */

@@ -190,6 +190,20 @@ function addEntity(doc: CadDocument, ent: Entity, layer: Layer): void {
   doc.entities?.add(ent);
 }
 
+/** Calls `visit` with the three corners of each triangle in a flat index list. */
+function eachTriangle(indices: Iterable<number>, visit: (i0: number, i1: number, i2: number) => void): void {
+  let i0: number | undefined;
+  let i1: number | undefined;
+  for (const index of indices) {
+    if (i0 === undefined) i0 = index;
+    else if (i1 === undefined) i1 = index;
+    else {
+      visit(i0, i1, index);
+      i0 = i1 = undefined;
+    }
+  }
+}
+
 function populateFrom3dScope(
   doc: CadDocument,
   model: ModelState,
@@ -214,34 +228,31 @@ function populateFrom3dScope(
     if (opts.mode === "2d") {
       // Emit unique XY boundary edges for lightweight 2D plan CAD export
       const seenEdges = new Set<string>();
-      for (let i = 0; i + 2 < idx.length; i += 3) {
-        const tri = [idx[i]!, idx[i + 1]!, idx[i + 2]!] as const;
-        for (let e = 0; e < 3; e++) {
-          const i0 = tri[e]!;
-          const i1 = tri[(e + 1) % 3]!;
-          const x0 = Math.round((pos[i0 * 3] ?? 0) * scale * 1000) / 1000;
-          const y0 = Math.round((pos[i0 * 3 + 1] ?? 0) * scale * 1000) / 1000;
-          const x1 = Math.round((pos[i1 * 3] ?? 0) * scale * 1000) / 1000;
-          const y1 = Math.round((pos[i1 * 3 + 1] ?? 0) * scale * 1000) / 1000;
-          if (Math.hypot(x1 - x0, y1 - y0) < 1e-4) continue;
-          const k = x0 < x1 || (x0 === x1 && y0 < y1) ? `${x0},${y0}|${x1},${y1}` : `${x1},${y1}|${x0},${y0}`;
-          if (seenEdges.has(k)) continue;
-          seenEdges.add(k);
-          const line = new Line();
-          line.startPoint = new XYZ(x0, y0, 0);
-          line.endPoint = new XYZ(x1, y1, 0);
-          addEntity(doc, line, layer);
-          edges += 1;
-        }
-      }
+      const addEdge = (i0: number, i1: number): void => {
+        const x0 = Math.round((pos[i0 * 3] ?? 0) * scale * 1000) / 1000;
+        const y0 = Math.round((pos[i0 * 3 + 1] ?? 0) * scale * 1000) / 1000;
+        const x1 = Math.round((pos[i1 * 3] ?? 0) * scale * 1000) / 1000;
+        const y1 = Math.round((pos[i1 * 3 + 1] ?? 0) * scale * 1000) / 1000;
+        if (Math.hypot(x1 - x0, y1 - y0) < 1e-4) return;
+        const k = x0 < x1 || (x0 === x1 && y0 < y1) ? `${x0},${y0}|${x1},${y1}` : `${x1},${y1}|${x0},${y0}`;
+        if (seenEdges.has(k)) return;
+        seenEdges.add(k);
+        const line = new Line();
+        line.startPoint = new XYZ(x0, y0, 0);
+        line.endPoint = new XYZ(x1, y1, 0);
+        addEntity(doc, line, layer);
+        edges += 1;
+      };
+      eachTriangle(idx, (i0, i1, i2) => {
+        addEdge(i0, i1);
+        addEdge(i1, i2);
+        addEdge(i2, i0);
+      });
       continue;
     }
 
     // 3D mode: emit Face3D triangles for solid fidelity in AutoCAD / Revit / BricsCAD
-    for (let i = 0; i + 2 < idx.length; i += 3) {
-      const i0 = idx[i]!;
-      const i1 = idx[i + 1]!;
-      const i2 = idx[i + 2]!;
+    eachTriangle(idx, (i0, i1, i2) => {
       const p0 = new XYZ((pos[i0 * 3] ?? 0) * scale, (pos[i0 * 3 + 1] ?? 0) * scale, (pos[i0 * 3 + 2] ?? 0) * scale);
       const p1 = new XYZ((pos[i1 * 3] ?? 0) * scale, (pos[i1 * 3 + 1] ?? 0) * scale, (pos[i1 * 3 + 2] ?? 0) * scale);
       const p2 = new XYZ((pos[i2 * 3] ?? 0) * scale, (pos[i2 * 3 + 1] ?? 0) * scale, (pos[i2 * 3 + 2] ?? 0) * scale);
@@ -252,7 +263,7 @@ function populateFrom3dScope(
       face.fourthCorner = p2;
       addEntity(doc, face, layer);
       faces += 1;
-    }
+    });
   }
 
   // Include structural/datum grids on A-GRID for model and level scopes
@@ -366,7 +377,7 @@ function writeDxfBytes(doc: CadDocument): Uint8Array {
       else chunks.push(data.slice());
     },
   };
-  DxfWriter.writeToStream(stream as unknown as Uint8Array, doc, false);
+  DxfWriter.writeToStream(stream, doc, false);
   const total = chunks.reduce((acc, c) => acc + c.byteLength, 0);
   const out = new Uint8Array(total);
   let offset = 0;

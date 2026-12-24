@@ -258,10 +258,40 @@ interface PrecomputedSpotCandidate {
   readonly boundCenter: readonly [number, number, number];
   readonly boundRadius: number;
   /** Optional floor-to-ceiling diffuse bounce candidate (interior ceiling/pendant luminaires only). */
-  readonly bouncePos?: readonly [number, number, number];
-  readonly bounceTarget?: readonly [number, number, number];
-  readonly bounceIntensity?: number;
-  readonly bounceDistanceM?: number;
+  readonly bounce?: BounceLight;
+}
+
+interface BounceLight {
+  readonly pos: readonly [number, number, number];
+  readonly target: readonly [number, number, number];
+  readonly intensity: number;
+  readonly distanceM: number;
+}
+
+type BouncingCandidate = PrecomputedSpotCandidate & { readonly bounce: BounceLight };
+
+function hasBounce(cand: PrecomputedSpotCandidate): cand is BouncingCandidate {
+  return cand.bounce !== undefined;
+}
+
+function bouncesOverlap({ pos: a }: BounceLight, { pos: b }: BounceLight): boolean {
+  return Math.abs(a[1] - b[1]) < 1.8 && Math.hypot(a[0] - b[0], a[2] - b[2]) < 1.75;
+}
+
+/** Up to `maxCount` bounce lights spaced apart, in candidate order. */
+function pickSpacedBounces(cands: readonly BouncingCandidate[], maxCount: number): BouncingCandidate[] {
+  const chosen: BouncingCandidate[] = [];
+  for (const c of cands) {
+    if (chosen.length >= maxCount) break;
+    if (!chosen.some((o) => bouncesOverlap(c.bounce, o.bounce))) chosen.push(c);
+  }
+  return chosen;
+}
+
+/** A candidate with its distance from the camera's focus, rewritten in place as the camera moves. */
+interface ScoredCandidate {
+  readonly cand: PrecomputedSpotCandidate;
+  score: number;
 }
 
 /** Dispose every mesh/geometry/material/light inside `group` and clear its children. */
@@ -365,8 +395,7 @@ function prepareActiveEmitters(
   const tmpDir = new THREE.Vector3();
   const spotCandidates: PrecomputedSpotCandidate[] = [];
 
-  for (let i = 0; i < illuminating.length; i++) {
-    const item = illuminating[i]!;
+  for (const item of illuminating) {
     const em = item.emitter;
     const [sx, sy, sz] = kernelToScene(em.positionMm[0], em.positionMm[1], em.positionMm[2]);
     tmpPos.set(sx, sy, sz);
@@ -383,9 +412,9 @@ function prepareActiveEmitters(
     let nearbySameStorey = 0;
     if (!isExterior) {
       const [ex, ey, ez] = em.positionMm;
-      for (let j = 0; j < illuminating.length; j++) {
-        if (i === j) continue;
-        const other = illuminating[j]!.emitter;
+      for (const neighbour of illuminating) {
+        if (neighbour === item) continue;
+        const other = neighbour.emitter;
         if (other.mountKind === "wall" || other.mountKind === "pole" || other.mountKind === "bollard") continue;
         const [ox, oy, oz] = other.positionMm;
         if (Math.abs(ez - oz) < 1400 && Math.hypot(ex - ox, ey - oy) < 3200) nearbySameStorey++;
@@ -443,19 +472,18 @@ function prepareActiveEmitters(
     // just above the finished floor (`floorY + 0.40 m`) aiming straight up (`74°` soft cone) to
     // replicate real Lambertian light bouncing off the floor onto walls, vertical equipment faces,
     // piping, and ceilings with zero under-slab or exterior-soffit bleed.
-    let bouncePos: readonly [number, number, number] | undefined;
-    let bounceTarget: readonly [number, number, number] | undefined;
-    let bounceIntensity: number | undefined;
-    let bounceDistanceM: number | undefined;
+    let bounce: BounceLight | undefined;
     if (!isExterior && (config.mood !== "day" || config.emitterFactor >= 0.85)) {
       const floorY = em.floorElevationMm !== undefined ? em.floorElevationMm * MM : Math.max(0, sy - 2.8);
       const mountH = Math.max(1.8, sy - floorY);
       const bounceY = floorY + 0.4;
       const moodBounce = config.mood === "night" ? 1.0 : config.mood === "evening" ? 0.72 : 0.65;
-      bouncePos = [sx, bounceY, sz];
-      bounceTarget = [sx, bounceY + 3, sz];
-      bounceIntensity = Math.min(4.2, Math.max(config.blackoutOnly ? 0 : 0.35, (item.effectiveLumens / 1150) * 1.65 * densityAtten * moodBounce));
-      bounceDistanceM = Math.min(4.8, Math.max(3.1, mountH * 1.42));
+      bounce = {
+        pos: [sx, bounceY, sz],
+        target: [sx, bounceY + 3, sz],
+        intensity: Math.min(4.2, Math.max(config.blackoutOnly ? 0 : 0.35, (item.effectiveLumens / 1150) * 1.65 * densityAtten * moodBounce)),
+        distanceM: Math.min(4.8, Math.max(3.1, mountH * 1.42)),
+      };
     }
 
     spotCandidates.push({
@@ -475,7 +503,7 @@ function prepareActiveEmitters(
       target: [tx, ty, tz],
       boundCenter: [bx, by, bz],
       boundRadius,
-      ...(bouncePos !== undefined ? { bouncePos, bounceTarget, bounceIntensity, bounceDistanceM } : {}),
+      ...(bounce ? { bounce } : {}),
     });
   }
 
@@ -599,17 +627,18 @@ function applyCandidateToSpot(
 const BOUNCE_HALF_ANGLE_RAD = (74 * Math.PI) / 180;
 
 function applyCandidateToBounce(spot: THREE.SpotLight, cand: PrecomputedSpotCandidate | null): void {
-  if (!cand || !cand.bouncePos || !cand.bounceTarget || cand.bounceIntensity === undefined || cand.bounceDistanceM === undefined) {
+  if (!cand?.bounce) {
     spot.intensity = 0;
     return;
   }
+  const { pos, target, intensity, distanceM } = cand.bounce;
   spot.color.setHex(cand.colorHex);
-  spot.intensity = cand.bounceIntensity;
-  spot.distance = cand.bounceDistanceM;
+  spot.intensity = intensity;
+  spot.distance = distanceM;
   spot.angle = BOUNCE_HALF_ANGLE_RAD;
   spot.penumbra = 1.0;
-  spot.position.set(cand.bouncePos[0], cand.bouncePos[1], cand.bouncePos[2]);
-  spot.target.position.set(cand.bounceTarget[0], cand.bounceTarget[1], cand.bounceTarget[2]);
+  spot.position.set(pos[0], pos[1], pos[2]);
+  spot.target.position.set(target[0], target[1], target[2]);
   spot.target.updateMatrixWorld();
 }
 
@@ -652,22 +681,11 @@ export function buildSceneLightEmitterGroup(
 
   const maxBounce = bouncePoolBudget(quality, config.mood);
   if (maxBounce > 0) {
-    const bounceCands = spotCandidates.filter((c) => c.bouncePos !== undefined);
-    const chosen: PrecomputedSpotCandidate[] = [];
-    for (const c of bounceCands) {
-      if (chosen.length >= maxBounce) break;
-      const bp = c.bouncePos!;
-      const tooClose = chosen.some((o) => {
-        const ob = o.bouncePos!;
-        return Math.abs(bp[1] - ob[1]) < 1.8 && Math.hypot(bp[0] - ob[0], bp[2] - ob[2]) < 1.75;
-      });
-      if (!tooClose) chosen.push(c);
-    }
-    for (const cand of chosen) {
+    for (const cand of pickSpacedBounces(spotCandidates.filter(hasBounce), maxBounce)) {
       const bounce = new THREE.SpotLight(
         cand.colorHex,
-        cand.bounceIntensity ?? 0,
-        cand.bounceDistanceM ?? 3.8,
+        cand.bounce.intensity,
+        cand.bounce.distanceM,
         BOUNCE_HALF_ANGLE_RAD,
         1.0,
         1.25,
@@ -736,7 +754,7 @@ export class SceneLightingController {
   private spotPool: THREE.SpotLight[] = [];
   /** Fixed-size pre-allocated floor-to-ceiling upward bounce SpotLight pool for evening/night/blackout interior inter-reflection (zero allocations on orbit/zoom). */
   private bouncePool: THREE.SpotLight[] = [];
-  private spotCandidates: PrecomputedSpotCandidate[] = [];
+  private candidates: ScoredCandidate[] = [];
   /**
    * Stands in for the environment picture in a 3D view drawn without one. The
    * picture is most of the light a surface turned from the sun gets. Being a
@@ -744,8 +762,9 @@ export class SceneLightingController {
    */
   private readonly standInLight = new THREE.HemisphereLight();
   private standInWanted = false;
-  private scoredIndices: Array<{ idx: number; score: number }> = [];
-  private bounceChosen: PrecomputedSpotCandidate[] = [];
+  /** The same records as `candidates`, nearest the camera's focus first. */
+  private ranked: ScoredCandidate[] = [];
+  private bounceChosen: BouncingCandidate[] = [];
   private readonly frustum = new THREE.Frustum();
   private readonly projScreenMatrix = new THREE.Matrix4();
   private readonly boundSphere = new THREE.Sphere();
@@ -966,8 +985,7 @@ export class SceneLightingController {
     this.maxSpotShadows = nextShadows;
     this.maxIesSpotMaps = nextIesMaps;
     this.iesProjection = nextIes;
-    for (let i = 0; i < this.spotPool.length; i++) {
-      const spot = this.spotPool[i]!;
+    for (const [i, spot] of this.spotPool.entries()) {
       const enableShadow = i < this.maxSpotShadows;
       spot.castShadow = enableShadow;
       if (enableShadow) {
@@ -976,7 +994,7 @@ export class SceneLightingController {
         spot.shadow.normalBias = 0.03;
         spot.shadow.camera.near = 0.25;
       }
-      const cand = this.spotCandidates[this.scoredIndices[i]?.idx ?? i];
+      const cand = this.ranked[i]?.cand;
       if (cand) applyCandidateToSpot(spot, cand, i < this.maxIesSpotMaps);
       else spot.map = null;
     }
@@ -986,8 +1004,8 @@ export class SceneLightingController {
     clearEmitterGroup(this.emitterRoot);
     this.spotPool = [];
     this.bouncePool = [];
-    this.spotCandidates = [];
-    this.scoredIndices = [];
+    this.candidates = [];
+    this.ranked = [];
     this.bounceChosen = [];
     this.lastCamPos.set(Infinity, Infinity, Infinity);
     if (!is3d) return;
@@ -999,10 +1017,11 @@ export class SceneLightingController {
 
     const cfg: ScenePresetConfig =
       effectiveFactor === baseCfg.emitterFactor ? baseCfg : { ...baseCfg, emitterFactor: effectiveFactor };
+    const colorHex = this.emitterColorHexOverride;
     const effectiveEmitters =
-      this.emitterColorHexOverride === null
+      colorHex === null
         ? this.emitters
-        : this.emitters.map((e) => (e.emitterRole === "sign" ? e : { ...e, colorHex: this.emitterColorHexOverride! }));
+        : this.emitters.map((e) => (e.emitterRole === "sign" ? e : { ...e, colorHex }));
 
     const { active, spotCandidates } = prepareActiveEmitters(effectiveEmitters, cfg);
     if (active.length === 0) return;
@@ -1013,8 +1032,8 @@ export class SceneLightingController {
 
     const poolMood: "day" | "evening" | "night" = cfg.mood === "day" && cfg.emitterFactor >= 0.85 ? "evening" : cfg.mood;
     const poolSize = Math.min(spotCandidates.length, spotPoolBudget(renderQuality, poolMood));
-    this.spotCandidates = spotCandidates;
-    this.scoredIndices = spotCandidates.map((_, idx) => ({ idx, score: 0 }));
+    this.candidates = spotCandidates.map((cand) => ({ cand, score: 0 }));
+    this.ranked = [...this.candidates];
 
     // Initial spatial selection until first camera tick focuses the pool on the live frustum
     const initial = selectDynamicSpotlights(
@@ -1022,8 +1041,8 @@ export class SceneLightingController {
       poolSize,
     );
     const byId = new Map(spotCandidates.map((c) => [c.id, c]));
-    for (let i = 0; i < poolSize; i++) {
-      const cand = byId.get(initial[i]?.emitter.id ?? "") ?? spotCandidates[i]!;
+    for (const [i, fallback] of spotCandidates.slice(0, poolSize).entries()) {
+      const cand = byId.get(initial[i]?.emitter.id ?? "") ?? fallback;
       const spot = new THREE.SpotLight(cand.colorHex, cand.intensity, cand.distanceM, cand.halfAngleRad, cand.penumbra, 1.4);
       const enableShadow = i < this.maxSpotShadows && renderQuality !== "draft";
       spot.castShadow = enableShadow;
@@ -1041,24 +1060,15 @@ export class SceneLightingController {
     }
 
     // Bounded floor-to-ceiling diffuse bounce pool (evening/night/blackout interior rooms only)
-    const bounceCands = spotCandidates.filter((c) => c.bouncePos !== undefined);
+    const bounceCands = spotCandidates.filter(hasBounce);
     const bounceSize = Math.min(bounceCands.length, bouncePoolBudget(renderQuality, poolMood));
-    const initialBounce: PrecomputedSpotCandidate[] = [];
-    for (const c of bounceCands) {
-      if (initialBounce.length >= bounceSize) break;
-      const bp = c.bouncePos!;
-      const tooClose = initialBounce.some((o) => {
-        const ob = o.bouncePos!;
-        return Math.abs(bp[1] - ob[1]) < 1.8 && Math.hypot(bp[0] - ob[0], bp[2] - ob[2]) < 1.75;
-      });
-      if (!tooClose) initialBounce.push(c);
-    }
+    const initialBounce = pickSpacedBounces(bounceCands, bounceSize);
     for (let i = 0; i < bounceSize; i++) {
       const cand = initialBounce[i] ?? null;
       const bounce = new THREE.SpotLight(
         cand?.colorHex ?? 0xfff0d9,
-        cand?.bounceIntensity ?? 0,
-        cand?.bounceDistanceM ?? 3.8,
+        cand?.bounce.intensity ?? 0,
+        cand?.bounce.distanceM ?? 3.8,
         BOUNCE_HALF_ANGLE_RAD,
         1.0,
         1.25,
@@ -1083,7 +1093,7 @@ export class SceneLightingController {
   updateCameraFocus(camera: THREE.Camera, orbitTarget: THREE.Vector3): void {
     const poolLen = this.spotPool.length;
     const bounceLen = this.bouncePool.length;
-    const candLen = this.spotCandidates.length;
+    const candLen = this.candidates.length;
     if ((poolLen === 0 && bounceLen === 0) || candLen === 0) return;
     if (candLen <= poolLen && candLen <= bounceLen) return;
 
@@ -1108,8 +1118,9 @@ export class SceneLightingController {
     const fy = this.scratchFocus.y;
     const fz = this.scratchFocus.z;
 
-    for (let i = 0; i < candLen; i++) {
-      const c = this.spotCandidates[i]!;
+    let rank = 0;
+    for (const candidate of this.candidates) {
+      const c = candidate.cand;
       this.boundSphere.center.set(c.boundCenter[0], c.boundCenter[1], c.boundCenter[2]);
       this.boundSphere.radius = c.boundRadius;
       const inFrustum = this.frustum.intersectsSphere(this.boundSphere);
@@ -1120,38 +1131,37 @@ export class SceneLightingController {
       // Off-screen lights get pushed behind all visible lights; exterior poles, bollards & sconces keep priority when zoomed out on site
       let score = dist + (inFrustum ? 0 : 1000);
       if (zoomedOut && c.isExterior && inFrustum) score *= 0.35;
-      const slot = this.scoredIndices[i]!;
-      slot.idx = i;
-      slot.score = score;
+      candidate.score = score;
+      // Back in candidate order before the sort, so equal scores keep it.
+      this.ranked[rank++] = candidate;
     }
 
-    this.scoredIndices.sort((a, b) => a.score - b.score);
+    this.ranked.sort((a, b) => a.score - b.score);
 
-    const activeSpots = Math.min(poolLen, candLen);
-    for (let i = 0; i < activeSpots; i++) {
-      const cand = this.spotCandidates[this.scoredIndices[i]!.idx]!;
-      applyCandidateToSpot(this.spotPool[i]!, cand, i < this.maxIesSpotMaps);
+    let lit = 0;
+    for (const spot of this.spotPool) {
+      const next = this.ranked[lit];
+      if (!next) break;
+      applyCandidateToSpot(spot, next.cand, lit < this.maxIesSpotMaps);
+      lit++;
     }
 
     if (bounceLen > 0) {
       this.bounceChosen.length = 0;
-      for (let i = 0; i < candLen && this.bounceChosen.length < bounceLen; i++) {
-        const cand = this.spotCandidates[this.scoredIndices[i]!.idx]!;
-        if (!cand.bouncePos) continue;
-        const bp = cand.bouncePos;
+      for (const { cand } of this.ranked) {
+        if (this.bounceChosen.length >= bounceLen) break;
+        if (!hasBounce(cand)) continue;
         let tooClose = false;
-        for (let j = 0; j < this.bounceChosen.length; j++) {
-          const ob = this.bounceChosen[j]!.bouncePos!;
-          if (Math.abs(bp[1] - ob[1]) < 1.8 && Math.hypot(bp[0] - ob[0], bp[2] - ob[2]) < 1.75) {
+        for (const chosen of this.bounceChosen) {
+          if (bouncesOverlap(cand.bounce, chosen.bounce)) {
             tooClose = true;
             break;
           }
         }
         if (!tooClose) this.bounceChosen.push(cand);
       }
-      for (let i = 0; i < bounceLen; i++) {
-        applyCandidateToBounce(this.bouncePool[i]!, this.bounceChosen[i] ?? null);
-      }
+      let next = 0;
+      for (const bounce of this.bouncePool) applyCandidateToBounce(bounce, this.bounceChosen[next++] ?? null);
     }
   }
 
@@ -1161,8 +1171,8 @@ export class SceneLightingController {
     clearEmitterGroup(this.emitterRoot);
     this.spotPool = [];
     this.bouncePool = [];
-    this.spotCandidates = [];
-    this.scoredIndices = [];
+    this.candidates = [];
+    this.ranked = [];
     this.bounceChosen = [];
     for (const [mood, tex] of this.envCache) {
       if (mood !== "day" && tex) disposeEnvironmentTexture(tex);

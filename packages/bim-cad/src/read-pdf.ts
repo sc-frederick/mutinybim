@@ -233,8 +233,7 @@ export function extractPdfVectorsFromOps(
     }
   };
 
-  for (let i = 0; i < opList.fnArray.length; i++) {
-    const fn = opList.fnArray[i]!;
+  for (const [i, fn] of opList.fnArray.entries()) {
     const args = opList.argsArray[i];
     if (fn === OPS.save) {
       stack.push({ ctm, strokeColor });
@@ -397,24 +396,9 @@ export function extractPdfVectorsFromOps(
   };
 }
 
-interface PdfJsLike {
-  readonly OPS: PdfOpsTable;
-  getDocument(params: { readonly data: Uint8Array; readonly useSystemFonts?: boolean; readonly isEvalSupported?: boolean }): {
-    readonly promise: Promise<{
-      readonly numPages: number;
-      getPage(n: number): Promise<{
-        getViewport(opts: { readonly scale: number }): { readonly width: number; readonly height: number };
-        getOperatorList(): Promise<PdfOperatorListLike>;
-        getTextContent(): Promise<{ readonly items: readonly PdfTextItemLike[] }>;
-      }>;
-    }>;
-    destroy(): Promise<void>;
-  };
-}
-
-async function loadPdfJs(): Promise<PdfJsLike> {
+async function loadPdfJs(): Promise<typeof import("pdfjs-dist")> {
   if (typeof window !== "undefined") {
-    return (await import("pdfjs-dist")) as unknown as PdfJsLike;
+    return import("pdfjs-dist");
   }
   const g = globalThis as Record<string, unknown>;
   if (!g.pdfjsWorker) {
@@ -425,7 +409,7 @@ async function loadPdfJs(): Promise<PdfJsLike> {
       // Fall through if worker import is already configured
     }
   }
-  return (await import("pdfjs-dist/legacy/build/pdf.mjs")) as unknown as PdfJsLike;
+  return import("pdfjs-dist/legacy/build/pdf.mjs");
 }
 
 /**
@@ -435,14 +419,15 @@ async function loadPdfJs(): Promise<PdfJsLike> {
 export async function parseVectorPdf(bytes: Uint8Array, opts: ReadVectorPdfOptions = {}): Promise<ReadVectorPdfResult> {
   if (bytes.byteLength === 0) throw new Error("The PDF file is empty.");
   const pdfjs = await loadPdfJs();
-  const task = pdfjs.getDocument({ data: new Uint8Array(bytes), useSystemFonts: false, isEvalSupported: false });
+  const task = pdfjs.getDocument({ data: new Uint8Array(bytes), useSystemFonts: false });
   try {
     const doc = await task.promise;
     const pageNo = Math.max(1, Math.min(doc.numPages, Math.floor(opts.page ?? 1)));
     const page = await doc.getPage(pageNo);
     const vp = page.getViewport({ scale: 1 });
     const [opList, textContent] = await Promise.all([page.getOperatorList(), page.getTextContent()]);
-    const { vectors, warnings } = extractPdfVectorsFromOps(opList, pdfjs.OPS, textContent.items, vp.width, vp.height, opts);
+    const textItems = textContent.items.filter((item) => "str" in item);
+    const { vectors, warnings } = extractPdfVectorsFromOps(opList, pdfjs.OPS, textItems, vp.width, vp.height, opts);
     return {
       page: pageNo,
       pageCount: doc.numPages,

@@ -44,6 +44,7 @@ import {
   type UnderlayVectorSegment3d,
   type UnderlayVectorText,
 } from "@permitzip/bim-kernel";
+import { consecutivePairs, polylineEdges } from "@permitzip/bim-kernel/sequences";
 
 export interface ReadCadOptions {
   /** Override format auto-detection (`"dwg"` or `"dxf"`). */
@@ -117,7 +118,7 @@ function composeTransform(parent: Transform3, child: Transform3): Transform3 {
 function detectFormat(bytes: Uint8Array, opts: ReadCadOptions): "dwg" | "dxf" {
   if (opts.format) return opts.format;
   if (bytes.byteLength >= 6) {
-    const head = String.fromCharCode(bytes[0]!, bytes[1]!, bytes[2]!, bytes[3]!, bytes[4]!, bytes[5]!);
+    const head = String.fromCharCode(...bytes.subarray(0, 6));
     if (/^(AC10|MC0\.|AC1\.|AC2\.)/.test(head)) return "dwg";
   }
   if (opts.fileName && /\.dwg$/i.test(opts.fileName)) return "dwg";
@@ -376,20 +377,13 @@ export function parseCadFile(bytes: Uint8Array, opts: ReadCadOptions = {}): Read
     if (ent instanceof LwPolyline) {
       const verts = ent.vertices ?? [];
       const z = Number(ent.elevation ?? 0);
-      const count = verts.length;
-      if (count < 2) return;
-      const closed = Boolean(ent.isClosed);
-      const limit = closed ? count : count - 1;
-      for (let i = 0; i < limit; i++) {
-        const v1 = verts[i]!;
-        const v2 = verts[(i + 1) % count]!;
+      if (verts.length < 2) return;
+      for (const [v1, v2] of polylineEdges(verts, Boolean(ent.isClosed))) {
         const p1 = { x: Number(v1.location?.x ?? 0), y: Number(v1.location?.y ?? 0) };
         const p2 = { x: Number(v2.location?.x ?? 0), y: Number(v2.location?.y ?? 0) };
         const bulge = Number(v1.bulge ?? 0);
         const pts = Math.abs(bulge) > 1e-4 ? bulgeArcPoints(p1, p2, bulge) : [p1, p2];
-        for (let k = 0; k + 1 < pts.length; k++) {
-          const a = pts[k]!;
-          const b = pts[k + 1]!;
+        for (const [a, b] of consecutivePairs(pts)) {
           addSeg({ x: a.x, y: a.y, z }, { x: b.x, y: b.y, z }, layerIdx, xform);
         }
       }
