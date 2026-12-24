@@ -340,16 +340,13 @@ export function projectSolidFaces(solid: ElementSolid, proj: Projector): Face[] 
   const lo = proj.nearMin;
   const hi = proj.nearMax;
   const cut = Number.isFinite(hi);
-  for (let pi = 0; pi < solid.pieces.length; pi++) {
-    const piece = solid.pieces[pi]!;
+  for (const [pi, piece] of solid.pieces.entries()) {
     const n = piece.r0.length;
     if (n < 2 || piece.r1.length !== n) continue;
     const center = centroid([...piece.r0, ...piece.r1]);
     const p0 = piece.r0.map((q) => proj.project(q));
     const p1 = piece.r1.map((q) => proj.project(q));
-    const world = pieceFaces(piece);
-    for (let fi = 0; fi < world.length; fi++) {
-      const wf = world[fi]!;
+    for (const [fi, wf] of pieceFaces(piece).entries()) {
       const normal = outwardNormal(wf, center);
       const toward = dot(normal, proj.toViewer);
       if (toward <= 1e-6) continue;

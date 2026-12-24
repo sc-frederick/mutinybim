@@ -213,14 +213,13 @@ export function layoutSpecSheet(spec: SpecSheetTableSpec, opts: SpecSheetLayoutO
 
   // Step 1: wrap every section heading and paragraph into deterministic vertical flow atoms.
   const atoms: FlowAtom[] = [];
-  for (let sIdx = 0; sIdx < spec.sections.length; sIdx++) {
-    const section = spec.sections[sIdx]!;
+  for (const [sIdx, section] of spec.sections.entries()) {
     const headerLabel = section.code ? `${section.code.trim()} — ${section.heading.trim().toUpperCase()}` : section.heading.trim().toUpperCase();
     const headerLines = wrapLines(headerLabel, columnWidthMm, headingSizeMm, true);
     const wrappedParagraphs = section.paragraphs.map((p) => wrapLines(p, columnWidthMm, textSizeMm, false));
     const firstParaLineH = wrappedParagraphs[0]?.length ? lineLeadMm : 0;
 
-    for (let hl = 0; hl < headerLines.length; hl++) {
+    for (const [hl, text] of headerLines.entries()) {
       const isFirst = hl === 0;
       const isLast = hl === headerLines.length - 1;
       const remainingHeadingH = (headerLines.length - 1 - hl) * headingLeadMm;
@@ -230,7 +229,7 @@ export function layoutSpecSheet(spec: SpecSheetTableSpec, opts: SpecSheetLayoutO
         lineIndex: hl,
         kind: "heading",
         ...(section.code ? { code: section.code } : {}),
-        text: headerLines[hl]!,
+        text,
         sizeMm: headingSizeMm,
         bold: true,
         heightMm: headingLeadMm,
@@ -241,16 +240,15 @@ export function layoutSpecSheet(spec: SpecSheetTableSpec, opts: SpecSheetLayoutO
       });
     }
 
-    for (let pIdx = 0; pIdx < wrappedParagraphs.length; pIdx++) {
-      const pLines = wrappedParagraphs[pIdx]!;
-      for (let lIdx = 0; lIdx < pLines.length; lIdx++) {
+    for (const [pIdx, pLines] of wrappedParagraphs.entries()) {
+      for (const [lIdx, text] of pLines.entries()) {
         const isLastLine = lIdx === pLines.length - 1;
         atoms.push({
           sectionIndex: sIdx,
           paragraphIndex: pIdx,
           lineIndex: lIdx,
           kind: "paragraph",
-          text: pLines[lIdx]!,
+          text,
           sizeMm: textSizeMm,
           bold: false,
           heightMm: lineLeadMm,
@@ -266,22 +264,20 @@ export function layoutSpecSheet(spec: SpecSheetTableSpec, opts: SpecSheetLayoutO
   // Step 2: compute per-column vertical budget (explicit maxHeightMm or balanced auto-flow).
   const bodyTopMm = titleHeightMm + padMm;
   const totalAtomHeight = atoms.reduce((sum, a) => sum + a.gapBeforeMm + a.heightMm + a.gapAfterMm, 0);
-  const hardLimit = spec.maxHeightMm !== undefined;
+  const { maxHeightMm } = spec;
+  const hardLimit = maxHeightMm !== undefined;
   const columnBudgetMm = hardLimit
-    ? Math.max(0, spec.maxHeightMm! - bodyTopMm - padMm)
+    ? Math.max(0, maxHeightMm - bodyTopMm - padMm)
     : Math.max(headingLeadMm + lineLeadMm, totalAtomHeight / columns + lineLeadMm * 0.6);
 
+  const columnX = (c: number) => padMm + c * (columnWidthMm + columnGapMm);
   const colXs: number[] = [];
-  for (let c = 0; c < columns; c++) {
-    colXs.push(padMm + c * (columnWidthMm + columnGapMm));
-  }
-  const columnRuleXs: number[] = [];
-  for (let c = 0; c < columns - 1; c++) {
-    columnRuleXs.push(colXs[c]! + columnWidthMm + columnGapMm / 2);
-  }
+  for (let c = 0; c < columns; c++) colXs.push(columnX(c));
+  const columnRuleXs = colXs.slice(0, -1).map((x) => x + columnWidthMm + columnGapMm / 2);
 
   // Step 3: flow atoms left-to-right across columns.
   const placed: SpecSheetPlacedLine[] = [];
+  // `new Array` refuses a stored count that is negative or a fraction.
   const colUsedHeight = new Array<number>(columns).fill(0);
   let colIdx = 0;
   let yInCol = 0;
@@ -289,8 +285,7 @@ export function layoutSpecSheet(spec: SpecSheetTableSpec, opts: SpecSheetLayoutO
   const hiddenSections = new Set<number>();
   let overflowed = false;
 
-  for (let i = 0; i < atoms.length; i++) {
-    const atom = atoms[i]!;
+  for (const atom of atoms) {
     if (overflowed) {
       hiddenLineCount++;
       hiddenSections.add(atom.sectionIndex);
@@ -332,7 +327,7 @@ export function layoutSpecSheet(spec: SpecSheetTableSpec, opts: SpecSheetLayoutO
       kind: atom.kind,
       ...(atom.code !== undefined ? { code: atom.code } : {}),
       text: atom.text,
-      xMm: colXs[colIdx]!,
+      xMm: columnX(colIdx),
       yMm: itemTop,
       baselineMm,
       sizeMm: atom.sizeMm,
@@ -341,12 +336,13 @@ export function layoutSpecSheet(spec: SpecSheetTableSpec, opts: SpecSheetLayoutO
     });
 
     yInCol = nextY;
-    if (yInCol > colUsedHeight[colIdx]!) colUsedHeight[colIdx] = yInCol;
+    const used = colUsedHeight[colIdx];
+    if (used !== undefined && yInCol > used) colUsedHeight[colIdx] = yInCol;
   }
-
   const maxUsedColH = Math.max(lineLeadMm, ...colUsedHeight);
+
   const rawHeight = bodyTopMm + maxUsedColH + padMm;
-  const heightMm = hardLimit ? Math.min(spec.maxHeightMm!, Math.max(titleHeightMm + padMm * 2, rawHeight)) : rawHeight;
+  const heightMm = hardLimit ? Math.min(maxHeightMm, Math.max(titleHeightMm + padMm * 2, rawHeight)) : rawHeight;
   const bodyHeightMm = Math.max(0, heightMm - bodyTopMm - padMm);
 
   const columnBoxes: SpecSheetColumnBox[] = colXs.map((xMm, c) => ({
@@ -580,19 +576,20 @@ export function renderSpecSheetBlockPrimitives(
 
   for (const di of drawingItems) {
     if (di.id.startsWith(`${item.id}:border:`)) continue;
-    if (di.shape === "line" && di.points.length >= 2) {
+    const [start, end] = di.points;
+    if (di.shape === "line" && start && end) {
       primitives.push({
         kind: "line",
-        a: di.points[0]!,
-        b: di.points[1]!,
+        a: start,
+        b: end,
         pen: di.lineStyle?.weight ?? "thin",
       });
-    } else if (di.shape === "text" && di.points[0] && di.text) {
+    } else if (di.shape === "text" && start && di.text) {
       const isTitle = di.id === `${item.id}:title`;
       const meta = lineMetaById.get(di.id);
       primitives.push({
         kind: "text",
-        at: di.points[0],
+        at: start,
         text: di.text,
         size: di.textSize ?? layout.textSizeMm,
         anchor: isTitle && titleAlign === "center" ? "middle" : "start",

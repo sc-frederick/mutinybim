@@ -697,6 +697,16 @@ describe("SheetTableGraphics: Structured calc/tabular blocks", () => {
     expect(valueAt?.kind === "text" ? valueAt.at.x : NaN).toBeLessThan(30 + 175 * 0.47);
   });
 
+  it("counts a cell past the last column towards the row's height without drawing it", () => {
+    const table = { title: null, headers: ["A", "B"], rows: [["x", "y", "one two three"]], summaryLines: [], statusLines: [], footnotes: [] };
+    const long = renderStructuredTablePrimitives(table, { x: 0, y: 0 });
+    expect(long.heightMm).toBe(15.33);
+    expect(long.primitives.flatMap((p) => (p.kind === "text" ? [p.text] : []))).toEqual(["A", "B", "x", "y"]);
+
+    const sections = [{ title: "Extra", headers: ["A", "B"], rows: table.rows }];
+    expect(renderStructuredTablePrimitives({ ...table, rows: [["x", "y"]], sections }, { x: 0, y: 0 }).heightMm).toBe(27.78);
+  });
+
   it("expandStructuredTableBlocks applies graphicsByItemId and buildSheetSceneFor forwards FieldBlockSpec.graphics", () => {
     const m = run(
       makeEmptyModel("m-calc-graphics"),

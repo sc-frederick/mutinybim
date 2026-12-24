@@ -120,7 +120,8 @@ export function meshCutLoops<T, Q extends P2>(
       const db = distance(b);
       if ((da < 0) !== (db < 0)) hits.push(crossing(a, b, da / (da - db)));
     }
-    if (hits.length === 2 && Math.hypot(hits[0]!.u - hits[1]!.u, hits[0]!.v - hits[1]!.v) > 1e-6) segments.push([hits[0]!, hits[1]!]);
+    const [p, q] = hits;
+    if (p && q && Math.hypot(p.u - q.u, p.v - q.v) > 1e-6) segments.push([p, q]);
   }
   return chainLoops(segments, 0.01);
 }

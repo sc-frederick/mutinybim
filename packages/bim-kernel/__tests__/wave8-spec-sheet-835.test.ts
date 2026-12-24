@@ -71,6 +71,20 @@ describe("multi-column spec_sheet primitive (#835.3)", () => {
     expect(specSheetTableInputSchema.safeParse({ ...raw, sections: [] }).success).toBe(false);
   });
 
+  it("refuses a stored column count that isn't whole", () => {
+    for (const columns of [2.5, -1]) {
+      expect(() => layoutSpecSheet({ ...makeSpec(), columns: columns as 2 })).toThrow(new RangeError("Invalid array length"));
+    }
+  });
+
+  it("draws every column and rule for a count stored as text", () => {
+    const stored = JSON.parse('"2"') as 2;
+    const layout = layoutSpecSheet({ kind: "spec_sheet", title: "Spec", columns: stored, sections: [{ heading: "A", paragraphs: ["B"] }, { heading: "C", paragraphs: ["B", "B"] }] });
+    expect(layout.columnBoxes).toHaveLength(2);
+    expect(layout.columnRuleXs).toHaveLength(1);
+    expect(layout.heightMm).toBeCloseTo(23.49, 2);
+  });
+
   it("wraps and balances sections cleanly across 2, 3, and 4 columns with CSI headings and column rules", () => {
     for (const columns of [2, 3, 4] as const) {
       const spec = makeSpec({ columns, widthMm: columns * 120 });

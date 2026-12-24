@@ -1,6 +1,8 @@
 import { perp, sub } from "../geometry";
 import { convexPrismMesh } from "../drawing/prism-mesh";
-import type { ConvexLoft, KindSolidContext, KindSolidShape } from "../registry/kind-row-faces";
+import type { KindSolidContext, KindSolidShape } from "../registry/kind-row-faces";
+import { mapRing3, type Ring3 } from "../placement/area-pieces";
+import type { RunPoint } from "../routing/types";
 import type { Beam } from "../types";
 import { rolledLineSection } from "../placement/geometric-math";
 import { beamDimensions } from "./read";
@@ -40,7 +42,7 @@ export function rectangularBeamPrism(beam: Beam, { elements, floorMm }: KindSoli
  * convex loft for the whole rectangle so penetration is measured across the
  * complete face, without seams between triangles.
  */
-export function rolledBeamLoft(beam: Beam, ctx: KindSolidContext): ConvexLoft | null {
+export function rolledBeamLoft(beam: Beam, ctx: KindSolidContext): { readonly r0: Ring3<RunPoint>; readonly r1: Ring3<RunPoint> } | null {
   const p = beam.placement;
   if (p?.kind !== "line" || p.rollDeg === undefined || p.rollDeg % 360 === 0) return null;
   const { widthMm, depthMm } = beamDimensions(ctx.elements, beam);
@@ -56,15 +58,15 @@ export function rolledBeamLoft(beam: Beam, ctx: KindSolidContext): ConvexLoft | 
   });
   const right = centre.x - widthMm / 2, left = centre.x + widthMm / 2;
   const bottom = centre.y - depthMm / 2, top = centre.y + depthMm / 2;
-  const r0 = [corner(right, bottom), corner(left, bottom), corner(left, top), corner(right, top)];
-  return { r0, r1: r0.map(({ x, y, z }) => ({ x: x + dx, y: y + dy, z: z + dz })) };
+  const r0: Ring3<RunPoint> = [corner(right, bottom), corner(left, bottom), corner(left, top), corner(right, top)];
+  return { r0, r1: mapRing3(r0, ({ x, y, z }) => ({ x: x + dx, y: y + dy, z: z + dz })) };
 }
 
 /** The same rings as a closed mesh for sections, 3D and scene export. */
 export function rolledBeamMesh(beam: Beam, ctx: KindSolidContext) {
   const loft = rolledBeamLoft(beam, ctx);
   if (!loft) return null;
-  const tuples = (ring: ConvexLoft["r0"]) => ring.map(({ x, y, z }) => [x, y, z] as const);
+  const tuples = (ring: Ring3<RunPoint>) => mapRing3(ring, ({ x, y, z }) => [x, y, z] as const);
   const mesh = convexPrismMesh([tuples(loft.r0), tuples(loft.r1)]);
   return { positionsMm: Array.from(mesh.positions), indices: Array.from(mesh.indices), convex: [loft] as const };
 }
