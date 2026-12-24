@@ -1,4 +1,5 @@
 import { measure, type Measure } from "@permitzip/bim-units";
+import { closedEdges, consecutivePairs, ringNeighbours } from "../sequences";
 import type { Vec2 } from "../types";
 import type { DrawingUnderlay, ReferenceMeasurement, ReferenceMeasurementKind } from "./types";
 
@@ -37,7 +38,8 @@ function intersects(a: Vec2, b: Vec2, c: Vec2, d: Vec2): boolean {
 /** Count picked points, measure a polyline, or close and measure one simple outline. */
 export function measureReferencePoints(kind: ReferenceMeasurementKind, points: readonly Vec2[], pageSize: Vec2, mmPerUnit: number): Measure | string {
   const min = kind === "count" ? 1 : kind === "length" ? 2 : 3;
-  if (points.length < min) return `Pick at least ${min} point${min === 1 ? "" : "s"} on the page.`;
+  const [origin] = points;
+  if (origin === undefined || points.length < min) return `Pick at least ${min} point${min === 1 ? "" : "s"} on the page.`;
   if (points.length > REFERENCE_MEASUREMENT_MAX_POINTS) return "There are too many points for one measurement.";
   if (![pageSize.x, pageSize.y, mmPerUnit].every((v) => Number.isFinite(v) && v > 0) ||
       points.some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y) || p.x < 0 || p.y < 0 || p.x > pageSize.x || p.y > pageSize.y)) return "Every point must be on the calibrated page.";
@@ -45,21 +47,21 @@ export function measureReferencePoints(kind: ReferenceMeasurementKind, points: r
   if (kind === "count") return measure("count", points.length, "ea");
   if (kind === "length") {
     let length = 0;
-    for (let i = 1; i < points.length; i++) length += Math.hypot(points[i]!.x - points[i - 1]!.x, points[i]!.y - points[i - 1]!.y);
+    for (const [from, to] of consecutivePairs(points)) length += Math.hypot(to.x - from.x, to.y - from.y);
     const mm = length * mmPerUnit;
     return Number.isFinite(mm) && mm > 0 ? measure("length", mm, "mm") : "The length is not measurable.";
   }
-  const size = points.length;
+  const edges = closedEdges(points);
   let twiceArea = 0;
-  // Translate to the first point to avoid cancellation for small outlines far from the origin.
-  const origin = points[0]!;
-  for (let i = 0; i < size; i++) {
-    const a = points[i]!, b = points[(i + 1) % size]!, prior = points[(i + size - 1) % size]!;
+  for (const [i, [prior, a, b]] of ringNeighbours(points).entries()) {
     if (cross(prior, a, b) === 0 && (onSegment(prior, a, b) || onSegment(a, b, prior))) return "The outline doubles back on itself.";
+    // Translate to the first point to avoid cancellation for small outlines far from the origin.
     twiceArea += cross(origin, a, b);
-    for (let j = i + 2; j < size; j++) {
-      if (i === 0 && j === size - 1) continue;
-      if (intersects(a, b, points[j]!, points[(j + 1) % size]!)) return "The outline crosses or touches itself.";
+    for (let j = i + 2; ; j++) {
+      const other = edges[j];
+      // The first and last edges share a corner.
+      if (!other || (i === 0 && j === edges.length - 1)) break;
+      if (intersects(a, b, ...other)) return "The outline crosses or touches itself.";
     }
   }
   const area = Math.abs(twiceArea) * 0.5 * mmPerUnit ** 2;

@@ -18,6 +18,7 @@ import {
   evaluatePerformanceCurve,
   evaluatePerformanceCurve1D,
   evaluatePerformanceCurve2D,
+  gridToPerformanceCurve,
   executeCommand,
   hourlyScheduleMeans,
   isLockableCategory,
@@ -171,6 +172,53 @@ describe("kernel PerformanceCurve primitives (#308)", () => {
     expect(v3).toBeLessThan(0.6);
     // Linear extrapolation past upper knot: slope (1.0 - 0.6) / 0.25 = 1.6 -> at 1.1: 1.16
     expect(evaluatePerformanceCurve1D(cubicLookup, 1.1)).toBeCloseTo(1.16, 6);
+  });
+
+  it("fits the first, middle and last stretches of an uneven cubic lookup table", () => {
+    const curve: PerformanceCurve = {
+      kind: "table_lookup",
+      independentVar: "x",
+      dependentVar: "y",
+      interpolation: "cubic",
+      points: [{ x: 4, y: 9 }, { x: 0, y: 1 }, { x: 10, y: 12 }, { x: 1, y: 2 }, { x: 6, y: 9.5 }],
+    };
+    expect([0.5, 2, 5, 8].map((x) => evaluatePerformanceCurve1D(curve, x))).toEqual([
+      1.4609375, 4.302910052910053, 9.271915584415584, 10.607954545454547,
+    ]);
+  });
+
+  it("reads around an empty cell a stored table doesn't use", () => {
+    const grid = JSON.parse(`{ "kind": "table_lookup_nd", "dependentVar": "z", "values": [null, 3, 7, 9],
+      "axes": [{ "variable": "x", "values": [0, 1] }, { "variable": "y", "values": [0, 1] }] }`);
+    const converted = gridToPerformanceCurve(grid);
+    if (!converted.ok) throw new Error(converted.issues.join(" "));
+    expect(evaluatePerformanceCurve(converted.curve, [1, 0])).toBe(7);
+
+    const oneRow = JSON.parse(`{ "kind": "table_lookup", "independentVar": "x", "dependentVar": "y",
+      "points": [{ "x": 0, "y": null }], "minY": 5 }`);
+    expect(evaluatePerformanceCurve(oneRow, 0)).toBe(5);
+  });
+
+  it("reads a table axis stored as text", () => {
+    const curve = JSON.parse(`{ "kind": "table_lookup_nd", "dependentVar": "z", "values": [1, 3, 7, 9],
+      "axes": [{ "variable": "x", "values": [0, 1] }, { "variable": "y", "values": "01" }] }`);
+    expect(evaluatePerformanceCurve(curve, [1, 0])).toBe(7);
+  });
+
+  it("gives no value for a stored table whose axes are incomplete", () => {
+    const emptyFirst = JSON.parse(`{ "kind": "table_lookup_nd", "dependentVar": "z", "values": [],
+      "axes": [{ "variable": "x", "values": [] }, {}] }`);
+    expect(evaluatePerformanceCurve(emptyFirst, [0, 0])).toBeNull();
+    const bothMissing = JSON.parse(`{ "kind": "table_lookup_nd", "dependentVar": "z", "values": [], "axes": [{}, {}] }`);
+    expect(evaluatePerformanceCurve(bothMissing, [0, NaN])).toBeNull();
+  });
+
+  it("reads hourly values stored as text", () => {
+    const zeros = JSON.parse(`{ "dayTypes": ["all_days"], "hourly": "${"0".repeat(24)}" }`);
+    expect(resolveRulePeriods(zeros)).toEqual([{ untilHour: 24, untilMinute: 0, value: "0" }]);
+    const schedule = JSON.parse(`{ "id": "s", "name": "S", "valueType": "fraction",
+      "rules": [{ "dayTypes": ["all_days"], "hourly": "000000001111111111000000" }] }`);
+    expect(operatingScheduleIssues(schedule)).toEqual([]);
   });
 
   it("evaluates 2D and 3D table_lookup_nd grids accurately", () => {

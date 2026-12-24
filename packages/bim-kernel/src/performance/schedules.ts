@@ -81,12 +81,15 @@ export function resolveRulePeriods(rule: OperatingScheduleRule): readonly Schedu
   if (rule.periods && rule.periods.length > 0) return rule.periods;
   if (rule.hourly && rule.hourly.length === 24) {
     const out: SchedulePeriod[] = [];
-    for (let h = 0; h < 24; h += 1) {
-      const val = rule.hourly[h]!;
-      if (out.length > 0 && out[out.length - 1]!.value === val) {
-        out[out.length - 1] = { untilHour: h + 1, untilMinute: 0, value: val };
+    let hour = 0;
+    // Stored hours can be a text of 24 digits, so don't call list methods on them.
+    for (const val of rule.hourly) {
+      hour += 1;
+      const previous = out.at(-1);
+      if (previous && previous.value === val) {
+        out[out.length - 1] = { untilHour: hour, untilMinute: 0, value: val };
       } else {
-        out.push({ untilHour: h + 1, untilMinute: 0, value: val });
+        out.push({ untilHour: hour, untilMinute: 0, value: val });
       }
     }
     return out;
@@ -156,14 +159,15 @@ export function evaluateOperatingSchedule(
   if (!Number.isFinite(hourOfDay) || hourOfDay < 0 || hourOfDay > 24) return null;
   const minuteOfDay = hourOfDay === 24 ? 24 * 60 : Math.floor(hourOfDay * 60);
   const periods = operatingSchedulePeriods(schedule, dayType, monthDay);
-  if (periods.length === 0) return null;
+  const last = periods.at(-1);
+  if (last === undefined) return null;
   for (const p of periods) {
     const endMin = periodMinutes(p);
     if (minuteOfDay < endMin || (minuteOfDay === 24 * 60 && endMin === 24 * 60)) {
       return p.value;
     }
   }
-  return periods[periods.length - 1]!.value;
+  return last.value;
 }
 
 /** Validates an `OperatingSchedule` for missing periods, non-monotonic times, and value bounds. */

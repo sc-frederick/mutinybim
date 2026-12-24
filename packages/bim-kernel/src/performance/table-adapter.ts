@@ -1,9 +1,13 @@
 import {
   performanceCurveIssues,
+  type BiquadraticPerformanceCurve,
+  type CubicPerformanceCurve,
   type LookupPerformanceCurve1D,
   type LookupPerformanceCurveND,
   type PerformanceCurve,
+  type QuadraticPerformanceCurve,
 } from "./curves";
+import { hasLength } from "./fixed-length";
 import {
   operatingScheduleIssues,
   type OperatingSchedule,
@@ -248,7 +252,7 @@ export function gridToPerformanceCurve(
       };
       break;
     case "quadratic":
-      if (grid.coefficients.length !== 3) {
+      if (!hasLength<QuadraticPerformanceCurve["coefficients"]>(grid.coefficients, 3)) {
         return { ok: false, issues: ["Quadratic curve requires exactly 3 coefficients [c0, c1, c2]."] };
       }
       curve = {
@@ -257,7 +261,7 @@ export function gridToPerformanceCurve(
         dependentVar: grid.dependentVar.trim(),
         ...(grid.independentUnit ? { independentUnit: grid.independentUnit } : {}),
         ...(grid.dependentUnit ? { dependentUnit: grid.dependentUnit } : {}),
-        coefficients: [grid.coefficients[0]!, grid.coefficients[1]!, grid.coefficients[2]!],
+        coefficients: [...grid.coefficients],
         ...(grid.minX !== undefined ? { minX: grid.minX } : {}),
         ...(grid.maxX !== undefined ? { maxX: grid.maxX } : {}),
         ...(grid.minY !== undefined ? { minY: grid.minY } : {}),
@@ -265,7 +269,7 @@ export function gridToPerformanceCurve(
       };
       break;
     case "cubic":
-      if (grid.coefficients.length !== 4) {
+      if (!hasLength<CubicPerformanceCurve["coefficients"]>(grid.coefficients, 4)) {
         return { ok: false, issues: ["Cubic curve requires exactly 4 coefficients [c0, c1, c2, c3]."] };
       }
       curve = {
@@ -274,7 +278,7 @@ export function gridToPerformanceCurve(
         dependentVar: grid.dependentVar.trim(),
         ...(grid.independentUnit ? { independentUnit: grid.independentUnit } : {}),
         ...(grid.dependentUnit ? { dependentUnit: grid.dependentUnit } : {}),
-        coefficients: [grid.coefficients[0]!, grid.coefficients[1]!, grid.coefficients[2]!, grid.coefficients[3]!],
+        coefficients: [...grid.coefficients],
         ...(grid.minX !== undefined ? { minX: grid.minX } : {}),
         ...(grid.maxX !== undefined ? { maxX: grid.maxX } : {}),
         ...(grid.minY !== undefined ? { minY: grid.minY } : {}),
@@ -282,7 +286,7 @@ export function gridToPerformanceCurve(
       };
       break;
     case "biquadratic":
-      if (grid.coefficients.length !== 6) {
+      if (!hasLength<BiquadraticPerformanceCurve["coefficients"]>(grid.coefficients, 6)) {
         return { ok: false, issues: ["Biquadratic curve requires exactly 6 coefficients [c1..c6]."] };
       }
       curve = {
@@ -291,14 +295,7 @@ export function gridToPerformanceCurve(
         dependentVar: grid.dependentVar.trim(),
         ...(grid.independentUnits ? { independentUnits: [grid.independentUnits[0], grid.independentUnits[1]] } : {}),
         ...(grid.dependentUnit ? { dependentUnit: grid.dependentUnit } : {}),
-        coefficients: [
-          grid.coefficients[0]!,
-          grid.coefficients[1]!,
-          grid.coefficients[2]!,
-          grid.coefficients[3]!,
-          grid.coefficients[4]!,
-          grid.coefficients[5]!,
-        ],
+        coefficients: [...grid.coefficients],
         ...(grid.minX !== undefined ? { minX: grid.minX } : {}),
         ...(grid.maxX !== undefined ? { maxX: grid.maxX } : {}),
         ...(grid.minY !== undefined ? { minY: grid.minY } : {}),

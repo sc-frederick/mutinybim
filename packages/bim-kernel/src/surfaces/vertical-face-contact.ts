@@ -8,6 +8,7 @@ import { areaRingsProblem } from "../placement/area-holes";
 import { areaConvexPieces, isConvexRing } from "../placement/area-pieces";
 import { inspectPlanRings } from "../placement/plan-rings";
 import type { RunPoint } from "../routing/types";
+import { closedEdges, consecutivePairs } from "../sequences";
 import type { BimElement, ModelState, Vec2 } from "../types";
 import { elementLevel, surfaceFaceRow } from "./faces";
 import { slabMaterialProblem } from "./floor-junction-clearance";
@@ -167,17 +168,21 @@ function underside(model: ModelState, el: BimElement): Patch[] | null {
 function interiorGap(head: Polygon, covered: readonly Polygon[]): Vec2 | undefined {
   const rings = [head, ...covered];
   const ys = [...new Set(rings.flatMap(ring => ring.map(p => p.y)))].sort((a, b) => a - b);
-  for (let i = 1; i < ys.length; i++) {
-    const y = (ys[i - 1]! + ys[i]!) / 2;
+  const edges = rings.flatMap(ring => closedEdges(ring));
+  for (const [y0, y1] of consecutivePairs(ys)) {
+    const y = (y0 + y1) / 2;
     const xs: number[] = [];
-    for (const ring of rings) for (let j = 0; j < ring.length; j++) {
-      const a = ring[j]!, b = ring[(j + 1) % ring.length]!;
+    for (const [a, b] of edges) {
       if ((a.y > y) !== (b.y > y)) xs.push(a.x + (b.x - a.x) * ((y - a.y) / (b.y - a.y)));
     }
     xs.sort((a, b) => a - b);
-    for (let j = 1; j < xs.length; j += 2) {
-      if (xs[j]! - xs[j - 1]! <= COORD_EPS) continue;
-      const p = { x: (xs[j - 1]! + xs[j]!) / 2, y };
+    let enter: number | undefined;
+    for (const x of xs) {
+      if (enter === undefined) { enter = x; continue; }
+      const x0 = enter;
+      enter = undefined;
+      if (x - x0 <= COORD_EPS) continue;
+      const p = { x: (x0 + x) / 2, y };
       if (!covered.some(ring => pointInPolygon(p, ring, COORD_EPS))) return p;
     }
   }

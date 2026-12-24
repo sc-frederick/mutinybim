@@ -1,4 +1,5 @@
 import { measure, type Measure } from "@permitzip/bim-units";
+import { closedEdges, consecutivePairs } from "../sequences";
 import type { Vec2 } from "../types";
 import { boxOf, type Box } from "./space-geometry";
 
@@ -24,8 +25,7 @@ export function axisRectangle(outline: readonly Vec2[]): Box | undefined {
   const box = boxOf(outline);
   const size = (box.maxX - box.minX) * (box.maxY - box.minY);
   if (!(size > 0) || !Number.isFinite(size)) return;
-  const corners = outline.map(({ x, y }, i) => {
-    const next = outline[(i + 1) % outline.length]!;
+  const corners = closedEdges(outline).map(([{ x, y }, next]) => {
     if ((x === next.x) === (y === next.y)) return -1;
     if ((x !== box.minX && x !== box.maxX) || (y !== box.minY && y !== box.maxY)) return -1;
     return (x === box.maxX ? 2 : 0) + (y === box.maxY ? 1 : 0);
@@ -53,23 +53,18 @@ export function measureFloorRectangles(floors: readonly SlabRectangle[], rooms: 
   const xs = [...new Set(rectangles.flatMap((r) => [r.minX, r.maxX]))].sort((a, b) => a - b);
   const unclaimed: FloorRoomCoverageRegion[] = [], overlap: FloorRoomCoverageRegion[] = [];
   let grossMm2 = 0, netMm2 = 0, slabOverlapMm2 = 0, unclaimedMm2 = 0, overlapMm2 = 0, coveredMm2 = 0, unclaimedCount = 0, overlapCount = 0;
-  for (let i = 1; i < xs.length; i++) {
-    const x0 = xs[i - 1]!, x1 = xs[i]!;
+  for (const [x0, x1] of consecutivePairs(xs)) {
     const events: StripEvent[] = rectangles.filter((r) => r.minX <= x0 && x1 <= r.maxX)
       .flatMap((rect) => [{ y: rect.minY, start: true, rect }, { y: rect.maxY, start: false, rect }]);
     events.sort((a, b) => a.y - b.y);
     const active = new Set<string>();
     const nets = new Map<string, number>();
     let outerCount = 0, solidCount = 0, at = 0;
-    while (at < events.length) {
-      const y0 = events[at]!.y;
-      while (events[at]?.y === y0) {
-        const { rect, start } = events[at++]!;
-        if (rect.role === "room") {
-          if (start) active.add(rect.id);
-          else active.delete(rect.id);
-          continue;
-        }
+    for (const { y: y0, start, rect } of events) {
+      if (rect.role === "room") {
+        if (start) active.add(rect.id);
+        else active.delete(rect.id);
+      } else {
         const sign = start ? 1 : -1;
         if (rect.role === "slab") outerCount += sign;
         const before = nets.get(rect.id) ?? 0;
@@ -77,8 +72,9 @@ export function measureFloorRectangles(floors: readonly SlabRectangle[], rooms: 
         nets.set(rect.id, after);
         solidCount += Number(after > 0) - Number(before > 0);
       }
-      const y1 = events[at]?.y;
-      if (y1 === undefined || !outerCount) continue;
+      // Nothing to measure until every event at this height is counted.
+      const y1 = events[++at]?.y;
+      if (y1 === undefined || y1 === y0 || !outerCount) continue;
       const mm2 = (x1 - x0) * (y1 - y0);
       grossMm2 += mm2;
       if (!solidCount) continue;

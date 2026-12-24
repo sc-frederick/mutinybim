@@ -585,9 +585,10 @@ export function extractLinkedSpaces(
 export function linkedWallAtCut(wall: LinkedWallSegment, segments: readonly number[]): LinkedWallSegment {
   const faces: FaceLine[] = [];
   const { start, unitDir: u, normalLeft: n } = wall;
-  for (let i = 0; i + 3 < segments.length; i += 4) {
-    const x = segments[i]!, y = segments[i + 1]!;
-    const dx = segments[i + 2]! - x, dy = segments[i + 3]! - y;
+  for (let i = 0; ; i += 4) {
+    const x = segments[i], y = segments[i + 1], endX = segments[i + 2], endY = segments[i + 3];
+    if (x === undefined || y === undefined || endX === undefined || endY === undefined) break;
+    const dx = endX - x, dy = endY - y;
     const along = dx * u.x + dy * u.y;
     if (Math.abs(along) < 0.01 || Math.abs(dx * n.x + dy * n.y) > Math.abs(along) * 0.1) continue;
     const a = (x - start.x) * u.x + (y - start.y) * u.y;

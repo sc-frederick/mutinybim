@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { lookupTable1D, type LookupPoint } from "../math/table-lookup";
+import { isNonEmpty, last, type NonEmpty } from "../sequences";
+import { hasLength } from "./fixed-length";
 
 /**
  * Shared trade-neutral equipment performance curves (`table_lookup`,
@@ -149,75 +151,96 @@ function clampBound(value: number, min?: number, max?: number): number {
   return out;
 }
 
-/** Monotone cubic Hermite interpolation (Fritsch-Carlson) for smooth 1D lookup tables. */
-function evaluateCubic1D(
-  sorted: readonly LookupPoint[],
+/** Straight-line interpolation between sorted points. */
+function evaluateLinear1D(
+  sorted: NonEmpty<LookupPoint>,
   x: number,
   extrapolation: CurveExtrapolationMethod,
 ): number {
-  const n = sorted.length;
-  if (n === 1) return sorted[0]!.y;
-  if (n === 2) {
-    const outOfRange = extrapolation === "linear" ? "extrapolate" : "clamp";
-    return lookupTable1D(sorted, x, { outOfRange })?.value ?? sorted[0]!.y;
-  }
-  const first = sorted[0]!;
-  const last = sorted[n - 1]!;
+  const outOfRange = extrapolation === "linear" ? "extrapolate" : "clamp";
+  return lookupTable1D(sorted, x, { outOfRange })?.value ?? sorted[0].y;
+}
+
+/** The width and slope between two neighbouring points of a lookup table. */
+interface CurveInterval {
+  readonly dx: number;
+  readonly slope: number;
+}
+
+function curveInterval(from: LookupPoint, to: LookupPoint): CurveInterval {
+  const dx = to.x - from.x;
+  return { dx, slope: dx === 0 ? 0 : (to.y - from.y) / dx };
+}
+
+/** Fritsch-Carlson tangent at the point where two intervals meet. */
+function monotoneTangent(before: CurveInterval, after: CurveInterval): number {
+  const d0 = before.slope;
+  const d1 = after.slope;
+  if (d0 * d1 <= 0) return 0;
+  const w1 = 2 * after.dx + before.dx;
+  const w2 = after.dx + 2 * before.dx;
+  return (w1 + w2) / (w1 / d0 + w2 / d1);
+}
+
+/** Monotone cubic Hermite interpolation (Fritsch-Carlson) for smooth 1D lookup tables. */
+function evaluateCubic1D(
+  sorted: NonEmpty<LookupPoint>,
+  x: number,
+  extrapolation: CurveExtrapolationMethod,
+): number {
+  const first = sorted[0];
+  const second = sorted[1];
+  const nextToLast = sorted.at(-2);
+  const end = last(sorted);
+  if (second === undefined || nextToLast === undefined) return first.y;
+  if (sorted.length === 2) return evaluateLinear1D(sorted, x, extrapolation);
   if (x <= first.x) {
-    if (extrapolation === "linear" && sorted[1]!.x !== first.x) {
-      const slope = (sorted[1]!.y - first.y) / (sorted[1]!.x - first.x);
+    if (extrapolation === "linear" && second.x !== first.x) {
+      const slope = (second.y - first.y) / (second.x - first.x);
       return first.y + (x - first.x) * slope;
     }
     return first.y;
   }
-  if (x >= last.x) {
-    if (extrapolation === "linear" && last.x !== sorted[n - 2]!.x) {
-      const slope = (last.y - sorted[n - 2]!.y) / (last.x - sorted[n - 2]!.x);
-      return last.y + (x - last.x) * slope;
+  if (x >= end.x) {
+    if (extrapolation === "linear" && end.x !== nextToLast.x) {
+      const slope = (end.y - nextToLast.y) / (end.x - nextToLast.x);
+      return end.y + (x - end.x) * slope;
     }
-    return last.y;
+    return end.y;
   }
 
-  // Compute interval slopes and Fritsch-Carlson tangents.
-  const h: number[] = [];
-  const delta: number[] = [];
-  for (let i = 0; i < n - 1; i += 1) {
-    const dx = sorted[i + 1]!.x - sorted[i]!.x;
-    h.push(dx);
-    delta.push(dx === 0 ? 0 : (sorted[i + 1]!.y - sorted[i]!.y) / dx);
-  }
-  const m = new Array<number>(n).fill(0);
-  m[0] = delta[0]!;
-  m[n - 1] = delta[n - 2]!;
-  for (let i = 1; i < n - 1; i += 1) {
-    const d0 = delta[i - 1]!;
-    const d1 = delta[i]!;
-    if (d0 * d1 <= 0) {
-      m[i] = 0;
-    } else {
-      const w1 = 2 * h[i]! + h[i - 1]!;
-      const w2 = h[i]! + 2 * h[i - 1]!;
-      m[i] = (w1 + w2) / (w1 / d0 + w2 / d1);
-    }
-  }
-
+  // Find the two neighbouring points either side of x.
   let lo = 0;
-  let hi = n - 1;
+  let hi = sorted.length - 1;
+  let from = first;
+  let to = end;
   while (hi - lo > 1) {
     const mid = (lo + hi) >> 1;
-    if (sorted[mid]!.x <= x) lo = mid;
-    else hi = mid;
+    const probe = sorted[mid]!;
+    if (probe.x <= x) {
+      lo = mid;
+      from = probe;
+    } else {
+      hi = mid;
+      to = probe;
+    }
   }
-  const dx = h[lo]!;
-  if (dx === 0) return sorted[lo]!.y;
-  const t = (x - sorted[lo]!.x) / dx;
+  const interval = curveInterval(from, to);
+  const { dx, slope } = interval;
+  if (dx === 0) return from.y;
+  // The curve leaves its first point and reaches its last at the slope of that end's interval.
+  const before = sorted[lo - 1];
+  const after = sorted[hi + 1];
+  const m0 = before ? monotoneTangent(curveInterval(before, from), interval) : slope;
+  const m1 = after ? monotoneTangent(interval, curveInterval(to, after)) : slope;
+  const t = (x - from.x) / dx;
   const t2 = t * t;
   const t3 = t2 * t;
   const h00 = 2 * t3 - 3 * t2 + 1;
   const h10 = t3 - 2 * t2 + t;
   const h01 = -2 * t3 + 3 * t2;
   const h11 = t3 - t2;
-  return h00 * sorted[lo]!.y + h10 * dx * m[lo]! + h01 * sorted[hi]!.y + h11 * dx * m[hi]!;
+  return h00 * from.y + h10 * dx * m0 + h01 * to.y + h11 * dx * m1;
 }
 
 /** Evaluates any 1D performance curve (`table_lookup`, `quadratic`, `cubic`, or 1-axis `table_lookup_nd`). */
@@ -234,14 +257,11 @@ export function evaluatePerformanceCurve1D(curve: PerformanceCurve, x: number): 
     return clampBound(c0 + c1 * cx + c2 * cx * cx + c3 * cx * cx * cx, curve.minY, curve.maxY);
   }
   if (curve.kind === "table_lookup") {
-    if (curve.points.length === 0) return null;
     const sorted = [...curve.points].sort((a, b) => a.x - b.x);
+    if (!isNonEmpty(sorted)) return null;
     const cx = clampBound(x, curve.minX, curve.maxX);
     const extrap = curve.extrapolation ?? "clamp";
-    const raw =
-      curve.interpolation === "cubic"
-        ? evaluateCubic1D(sorted, cx, extrap)
-        : (lookupTable1D(sorted, cx, { outOfRange: extrap === "linear" ? "extrapolate" : "clamp" })?.value ?? sorted[0]!.y);
+    const raw = curve.interpolation === "cubic" ? evaluateCubic1D(sorted, cx, extrap) : evaluateLinear1D(sorted, cx, extrap);
     return clampBound(raw, curve.minY, curve.maxY);
   }
   if (curve.kind === "table_lookup_nd" && curve.axes.length === 1) {
@@ -252,41 +272,39 @@ export function evaluatePerformanceCurve1D(curve: PerformanceCurve, x: number): 
 
 /** Recursive separable N-D interpolation over a row-major `LookupPerformanceCurveND` grid. */
 function evaluateLookupND(curve: LookupPerformanceCurveND, coords: readonly number[]): number | null {
-  const ndims = curve.axes.length;
-  if (ndims === 0 || coords.length !== ndims) return null;
+  if (curve.axes.length === 0 || coords.length !== curve.axes.length) return null;
   for (const c of coords) if (!Number.isFinite(c)) return null;
 
+  const dims: { readonly axis: PerformanceCurveAxis; readonly at: number }[] = [];
   let expectedLen = 1;
-  for (const ax of curve.axes) {
-    if (ax.values.length === 0) return null;
-    expectedLen *= ax.values.length;
+  for (const [dim, axis] of curve.axes.entries()) {
+    const at = coords[dim];
+    if (at === undefined || axis.values.length === 0) return null;
+    dims.push({ axis, at });
+    expectedLen *= axis.values.length;
   }
   if (curve.values.length !== expectedLen) return null;
 
   // Reduce one axis at a time from innermost (last axis) to outermost (axis 0).
-  let current: number[] = [...curve.values];
-  for (let dim = ndims - 1; dim >= 0; dim -= 1) {
-    const ax = curve.axes[dim]!;
-    const len = ax.values.length;
-    const q = coords[dim]!;
-    const extrap = ax.extrapolation ?? "clamp";
-    const outerCount = current.length / len;
-    const next = new Array<number>(outerCount);
-    for (let o = 0; o < outerCount; o += 1) {
-      const base = o * len;
-      const pts = new Array<LookupPoint>(len);
-      for (let i = 0; i < len; i += 1) {
-        pts[i] = { x: ax.values[i]!, y: current[base + i]! };
+  let current: readonly number[] = curve.values;
+  for (const { axis, at } of dims.reverse()) {
+    const extrap = axis.extrapolation ?? "clamp";
+    const next: number[] = [];
+    for (let base = 0; base < current.length; base += axis.values.length) {
+      const row = new Array<LookupPoint>(axis.values.length);
+      let i = 0;
+      for (const x of axis.values) {
+        const y = current[base + i];
+        if (y === undefined) return null;
+        row[i++] = { x, y };
       }
-      const sorted = pts.sort((a, b) => a.x - b.x);
-      next[o] =
-        ax.interpolation === "cubic"
-          ? evaluateCubic1D(sorted, q, extrap)
-          : (lookupTable1D(sorted, q, { outOfRange: extrap === "linear" ? "extrapolate" : "clamp" })?.value ?? sorted[0]!.y);
+      row.sort((a, b) => a.x - b.x);
+      if (!isNonEmpty(row)) return null;
+      next.push(axis.interpolation === "cubic" ? evaluateCubic1D(row, at, extrap) : evaluateLinear1D(row, at, extrap));
     }
     current = next;
   }
-  return clampBound(current[0]!, curve.minY, curve.maxY);
+  return isNonEmpty(current) ? clampBound(current[0], curve.minY, curve.maxY) : null;
 }
 
 /** Evaluates any 2D performance curve (`biquadratic` or 2-axis `table_lookup_nd`). */
@@ -316,11 +334,11 @@ export function evaluatePerformanceCurve(
   if (typeof input === "number") {
     return evaluatePerformanceCurve1D(curve, input);
   }
-  if (input.length === 1) {
-    return evaluatePerformanceCurve1D(curve, input[0]!);
+  if (hasLength<readonly [number]>(input, 1)) {
+    return evaluatePerformanceCurve1D(curve, ...input);
   }
-  if (input.length === 2 && curve.kind === "biquadratic") {
-    return evaluatePerformanceCurve2D(curve, input[0]!, input[1]!);
+  if (hasLength<readonly [number, number]>(input, 2) && curve.kind === "biquadratic") {
+    return evaluatePerformanceCurve2D(curve, ...input);
   }
   if (curve.kind === "table_lookup_nd") {
     return evaluateLookupND(curve, input);
@@ -354,8 +372,11 @@ export function performanceCurveIssues(curve: PerformanceCurve): string[] {
         continue;
       }
       expected *= ax.values.length;
-      for (let i = 1; i < ax.values.length; i += 1) {
-        if (ax.values[i]! <= ax.values[i - 1]!) {
+      // By index: a stored axis may hold a bare number instead of a list, and is reported below.
+      for (let i = 1; i < ax.values.length; i++) {
+        const previous = ax.values[i - 1];
+        const value = ax.values[i];
+        if (previous !== undefined && value !== undefined && value <= previous) {
           issues.push(`Axis ${idx} (${ax.variable}) values must be strictly ascending.`);
           break;
         }
@@ -454,7 +475,7 @@ export function parsePerformanceCurve(
         kind: "quadratic",
         independentVar: indVar,
         dependentVar: depVar,
-        coefficients: [nums[0]!, nums[1]!, nums[2]!],
+        coefficients: nums,
         ...(typeof rec.minX === "number" ? { minX: rec.minX } : {}),
         ...(typeof rec.maxX === "number" ? { maxX: rec.maxX } : {}),
         ...(typeof rec.minY === "number" ? { minY: rec.minY } : {}),
@@ -467,7 +488,7 @@ export function parsePerformanceCurve(
         kind: "cubic",
         independentVar: indVar,
         dependentVar: depVar,
-        coefficients: [nums[0]!, nums[1]!, nums[2]!, nums[3]!],
+        coefficients: nums,
         ...(typeof rec.minX === "number" ? { minX: rec.minX } : {}),
         ...(typeof rec.maxX === "number" ? { maxX: rec.maxX } : {}),
         ...(typeof rec.minY === "number" ? { minY: rec.minY } : {}),
