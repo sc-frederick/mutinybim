@@ -25,6 +25,7 @@ import {
   type Vec2,
   type ViewElement,
 } from '@permitzip/bim-kernel'
+import { closedEdges, isNonEmpty, type NonEmpty } from '@permitzip/bim-kernel/sequences'
 
 /**
  * The Annotate tools' geometry: where a click snaps to (element ends, middles,
@@ -59,12 +60,10 @@ function bodyOutline(model: ModelState, view: ViewElement, el: BimElement): read
 }
 
 /** Distance from a paper point to a closed outline, and whether the point is inside it. */
-function paperBodyHit(poly: readonly Vec2[], p: Vec2): { inside: boolean; dist: number; closest: Vec2 } {
+function paperBodyHit(poly: NonEmpty<Vec2>, p: Vec2): { inside: boolean; dist: number; closest: Vec2 } {
   let best = Infinity
-  let closest = poly[0]!
-  for (let i = 0; i < poly.length; i++) {
-    const a = poly[i]!
-    const b = poly[(i + 1) % poly.length]!
+  let closest = poly[0]
+  for (const [a, b] of closedEdges(poly)) {
     const cp = closestPointOnSegment(a, b, p)
     if (cp.dist < best) {
       best = cp.dist
@@ -266,9 +265,9 @@ export function tagTargetAt(
     // A cabinet on an elevation is tall. The insertion sits at the floor, so a point hit only
     // catches the bottom. The drawn body is the target: anywhere on it, or within reach of its edge.
     if (!hitAt && BODY_TAGGABLE.has(el.kind)) {
-      const outline = bodyOutline(model, view, el)
-      if (outline && outline.length >= 3) {
-        const on = paperBodyHit(outline.map(toPaper), at)
+      const outline = bodyOutline(model, view, el)?.map(toPaper)
+      if (outline && isNonEmpty(outline)) {
+        const on = paperBodyHit(outline, at)
         if (on.inside || on.dist <= reachMm) {
           // The leader lands on the edge. The highlight stays under the pointer, so any part of the cabinet lights up.
           hitAt = on.closest
@@ -538,18 +537,22 @@ export function buildGraphicsSnapIndex(model: ModelState, view: ViewElement, toP
   }
 
   // Exact structural grid intersections + perpendicular wall-face intersections
-  for (let i = 0; i < grids.length; i++) {
-    for (let j = i + 1; j < grids.length; j++) {
-      const hit = lineIntersection2(grids[i]!.a, grids[i]!.b, grids[j]!.a, grids[j]!.b)
+  const laterGrids = [...grids]
+  for (const grid of grids) {
+    laterGrids.shift()
+    for (const other of laterGrids) {
+      const hit = lineIntersection2(grid.a, grid.b, other.a, other.b)
       if (hit) points.push({ at: hit, label: 'grid intersection', kind: 'intersection' })
     }
   }
   // Wall-face corner intersections (e.g. L/T wall joints where two wall faces meet)
   const wallFaces = segments.filter((s) => s.label === 'wall face')
   if (wallFaces.length <= 240) {
-    for (let i = 0; i < wallFaces.length; i++) {
-      for (let j = i + 1; j < wallFaces.length; j++) {
-        const hit = lineIntersection2(wallFaces[i]!.a, wallFaces[i]!.b, wallFaces[j]!.a, wallFaces[j]!.b)
+    const laterFaces = [...wallFaces]
+    for (const face of wallFaces) {
+      laterFaces.shift()
+      for (const other of laterFaces) {
+        const hit = lineIntersection2(face.a, face.b, other.a, other.b)
         if (hit) points.push({ at: hit, label: 'wall face intersection', kind: 'intersection' })
       }
     }
@@ -607,7 +610,7 @@ export function snapToGraphics(
     }
     if (bestPt) {
       const snapped = lockAxis === 'x' ? { x: bestPt.at.x, y: query.y } : lockAxis === 'y' ? { x: query.x, y: bestPt.at.y } : bestPt.at
-      return { at: snapped, label: bestPt.label, kind: bestPt.kind, ...(orthoGuide ? { guideLine: [opts!.orthoFrom!, snapped] } : {}) }
+      return { at: snapped, label: bestPt.label, kind: bestPt.kind, ...(orthoGuide ? { guideLine: [orthoGuide[0], snapped] } : {}) }
     }
   }
 
@@ -643,20 +646,20 @@ export function snapToGraphics(
         : bestAlignY
           ? ([bestAlignY.ref, snapped] as const)
           : orthoGuide
-            ? ([opts!.orthoFrom!, snapped] as const)
+            ? ([orthoGuide[0], snapped] as const)
             : undefined
       return { at: snapped, label: bestSeg.label, kind: 'edge', ...(guide ? { guideLine: guide } : {}) }
     }
   }
 
   // 4. Pure alignment / ortho snap when no graphic is under the pointer
-  if (bestAlignX || bestAlignY) {
+  const nearer = bestAlignX && (!bestAlignY || bestAlignX.d <= bestAlignY.d) ? bestAlignX : bestAlignY
+  if (nearer) {
     const snapped = {
       x: bestAlignX ? bestAlignX.ref.x : query.x,
       y: bestAlignY ? bestAlignY.ref.y : query.y,
     }
-    const ref = bestAlignX && (!bestAlignY || bestAlignX.d <= bestAlignY.d) ? bestAlignX.ref : bestAlignY!.ref
-    return { at: snapped, label: 'square alignment', kind: 'ortho', guideLine: [ref, snapped] }
+    return { at: snapped, label: 'square alignment', kind: 'ortho', guideLine: [nearer.ref, snapped] }
   }
   if (orthoGuide) {
     return { at: query, label: 'ortho 90°', kind: 'ortho', guideLine: orthoGuide }

@@ -249,7 +249,9 @@ function HistoryBrowser({
   }, [effectiveBranches, pageBranches, rootId, trace])
 
   // The request depends on lane identities, not on every keystroke or list refresh.
-  const pageKey = JSON.stringify(pageBranches.map(b => b.branchId))
+  const pageIds = pageBranches.map(b => b.branchId)
+  const [laneIds, setLaneIds] = useState(pageIds)
+  if (laneIds.length !== pageIds.length || laneIds.some((id, i) => id !== pageIds[i])) setLaneIds(pageIds)
   const requestGeneration = useRef(0)
   useEffect(() => {
     if (!channel || !connected) return
@@ -259,7 +261,7 @@ function HistoryBrowser({
     setError(null)
     setTrace(null)
     setHistoryLimit(HISTORY_LIMIT)
-    const lanes = (JSON.parse(pageKey) as string[]).map(branchId => ({ branchId }))
+    const lanes = laneIds.map(branchId => ({ branchId }))
     ask(channel, { type: 'history_log', limit: HISTORY_LIMIT, lanes }, 'history_log_result')
       .then(res => { if (generation === generationRef.current) setLog(res) })
       .catch((err: unknown) => {
@@ -269,7 +271,7 @@ function HistoryBrowser({
       })
       .finally(() => { if (generation === generationRef.current) setLoading(false) })
     return () => { generationRef.current++ }
-  }, [pageKey, channel, connected, model?.modelId, model?.revision, currentBranch?.branchId, currentBranch?.state, currentBranch?.baseRevision, branchesKey, versions.length, nonce])
+  }, [laneIds, channel, connected, model?.modelId, model?.revision, currentBranch?.branchId, currentBranch?.state, currentBranch?.baseRevision, branchesKey, versions.length, nonce])
 
   // Fetch only the missing side. Keep the page (including older edits) so
   // returning from a merge never loses the landing that led us here.

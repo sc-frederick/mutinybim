@@ -3,6 +3,7 @@
  * ribbon's Move tool makes (one command, one undo step), driven by the pointer.
  */
 import { calloutBoundaryPolygon, drawDetailItem, expandDetailGroups, modifyCommand, type DrawingItem, type Primitive, type UnitSystem, type Vec2 } from '@permitzip/bim-kernel'
+import { closedEdges } from '@permitzip/bim-kernel/sequences'
 
 /** How far the pointer travels on screen before a press on an item becomes a drag; less is a click. */
 export const DRAG_START_PX = 4
@@ -64,8 +65,7 @@ export function dragGhost(input: {
     if (item.shape === 'callout' && item.callout) {
       const poly = calloutBoundaryPolygon(item)
       if (poly && poly.length >= 3) {
-        const pts = poly.map(shifted)
-        pts.forEach((c, i) => prims.push({ kind: 'line', a: c, b: pts[(i + 1) % pts.length]!, pen: 'thin', dash: [2, 1] }))
+        for (const [a, b] of closedEdges(poly.map(shifted))) prims.push({ kind: 'line', a, b, pen: 'thin', dash: [2, 1] })
         continue
       }
     }

@@ -1,7 +1,10 @@
+import { z } from 'zod'
 import { fittingBody, flexPoints, type ModelState, type Point3, type PortRef, type RunFitting, type RunSegment, type View3dCamera } from '@permitzip/bim-kernel'
 
 export type CameraPose = Pick<View3dCamera, 'eye' | 'target'>
 export type Waypoint = CameraPose & { readonly seconds: number }
+const point: z.ZodType<Point3> = z.looseObject({ x: z.number(), y: z.number(), z: z.number() })
+export const savedFlight: z.ZodType<Waypoint[]> = z.array(z.looseObject({ eye: point, target: point, seconds: z.number() }))
 export type RunEnd = 'start' | 'end'
 
 const distance = (a: Point3, b: Point3) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
@@ -183,7 +186,7 @@ export function defaultFlight(camera: CameraPose): Waypoint[] {
   return [{ eye, target, seconds: 0 }, shot(4, Math.PI / 3, 0.22), shot(9, Math.PI * 2 / 3, 0.06)]
 }
 
-export function validFlight(shots: readonly Waypoint[]): boolean {
+export function validFlight(shots: readonly Waypoint[]): shots is readonly [Waypoint, Waypoint, ...Waypoint[]] {
   return shots.length >= 2 && shots.every((s, i) => Number.isFinite(s.seconds) && (i ? s.seconds > shots[i - 1]!.seconds : s.seconds === 0)
     && [s.eye, s.target].every(p => [p.x, p.y, p.z].every(Number.isFinite)) && distance(s.eye, s.target) > 1)
 }

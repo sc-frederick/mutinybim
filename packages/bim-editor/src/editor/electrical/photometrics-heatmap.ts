@@ -355,21 +355,21 @@ function resolveFixtureLocalBounds(
   // - For pathway bollards, pick the top cylinder and place the optical emitter collar just below the cap (~120 mm down from maxZ).
   // - For wall sconces, pick the projecting luminaire body (largest maxY projection off the wall) so the lens hugs the sconce bottom, not the thin backplate.
   // - For ceiling/pendant fixtures, pick the lowest Z primitive (e.g., troffer's central volumetric diffuser strip, downlight bezel, or linear pendant bar).
-  let lensPrim = boxes[0]!
+  let lensPrim: (typeof boxes)[number]
   let lensZMm: number
   if (lum.mountKind === 'pole') {
-    lensPrim = boxes.reduce((best, cur) => (cur.maxZ > best.maxZ ? cur : best), boxes[0]!)
+    lensPrim = boxes.reduce((best, cur) => (cur.maxZ > best.maxZ ? cur : best))
     lensZMm = lensPrim.minZ - 4
   } else if (lum.mountKind === 'bollard') {
-    lensPrim = boxes.reduce((best, cur) => (cur.maxZ > best.maxZ ? cur : best), boxes[0]!)
+    lensPrim = boxes.reduce((best, cur) => (cur.maxZ > best.maxZ ? cur : best))
     lensZMm = Math.max(lensPrim.minZ + 120, lensPrim.maxZ - 120)
   } else if (lum.mountKind === 'wall') {
     const projecting = boxes.filter((b) => b.maxY - b.minY >= 50)
     const pool = projecting.length > 0 ? projecting : boxes
-    lensPrim = pool.reduce((best, cur) => (cur.minZ < best.minZ ? cur : best), pool[0]!)
+    lensPrim = pool.reduce((best, cur) => (cur.minZ < best.minZ ? cur : best))
     lensZMm = lensPrim.minZ - 2
   } else {
-    lensPrim = boxes.reduce((best, cur) => (cur.minZ < best.minZ ? cur : best), boxes[0]!)
+    lensPrim = boxes.reduce((best, cur) => (cur.minZ < best.minZ ? cur : best))
     lensZMm = lensPrim.minZ - 2
   }
 

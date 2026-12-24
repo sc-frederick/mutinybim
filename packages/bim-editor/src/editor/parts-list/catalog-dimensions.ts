@@ -1,16 +1,18 @@
-import { localBounds, resolveGeometry, type Dim, type PartTypeDefinition as Definition } from '@permitzip/bim-kernel'
+import { localBounds, resolveDim, resolveGeometry, type Dim, type PartTypeDefinition as Definition } from '@permitzip/bim-kernel'
 
 export type Axis = 0 | 1 | 2
 export const axes = [0, 1, 2] as const
+const sideNames = ['Length', 'Width', 'Height'] as const
 const round = (n: number) => +n.toFixed(6)
 
 export function measure(def: Definition, index: number, axis: Axis) {
-  const original = def.geometry[index]!
-  const body = resolveGeometry(def)[index]!
+  const original = def.geometry[index]
+  const body = resolveGeometry(def)[index]
+  if (!original || !body) throw new RangeError('This part has no solid ' + (index + 1) + '.')
   const { min, max } = localBounds([body])
   const mm = round(max[axis] - min[axis])
   const radial = original.kind === 'cylinder' && original.axis !== 'xyz'[axis]
-  const label = radial ? 'Diameter' : original.kind === 'cylinder' && axis !== 2 ? 'Length' : ['Length', 'Width', 'Height'][axis]!
+  const label = radial ? 'Diameter' : original.kind === 'cylinder' && axis !== 2 ? 'Length' : sideNames[axis]
   let dim: Dim | undefined
   if (original.kind === 'box') dim = original.size[axis]
   else if (original.kind === 'cylinder') dim = radial ? original.radius : original.height
@@ -32,7 +34,7 @@ export function measure(def: Definition, index: number, axis: Axis) {
   }
   const direct = dim != null && typeof dim !== 'number' && 'param' in dim && !dim.add && (dim.scale ?? 1) === (radial ? 0.5 : 1) ? dim.param : undefined
   const linked = direct ? def.typeParams.find(p => p.name === direct && p.kind === 'length' && !p.formula) : undefined
-  return { mm, label, radial, linked, min, max, body }
+  return { mm, label, radial, linked, min, max, body, original }
 }
 
 // A handle bound to a named length changes that length for all its consumers.
@@ -57,8 +59,7 @@ export function driveDimension(def: Definition, index: number, axis: Axis, growt
 // station along the measured span, including sloped edges and recesses.
 export function bindDimension(def: Definition, index: number, axis: Axis, param: string | null): Partial<Definition> {
   const geometry = def.geometry.slice()
-  const g = geometry[index]!
-  const { mm, min, body, radial } = measure(def, index, axis)
+  const { mm, min, body, radial, original: g } = measure(def, index, axis)
   const value: Dim = param ? { param } : mm
   if (g.kind === 'box') {
     const size: [Dim, Dim, Dim] = [...g.size]
@@ -69,8 +70,8 @@ export function bindDimension(def: Definition, index: number, axis: Axis, param:
   } else if (axis === 2) {
     geometry[index] = { ...g, height: value }
   } else if (body.kind === 'extrusion' && mm > 0) {
-    geometry[index] = { ...g, profile: g.profile.map((p, i) => {
-      const coordinate = body.profile[i]![axis === 0 ? 'x' : 'y']
+    geometry[index] = { ...g, profile: g.profile.map(p => {
+      const coordinate = resolveDim(def, {}, p[axis])
       const next: [Dim, Dim] = [...p]
       next[axis] = param ? { param, scale: Math.min(1, Math.max(0, round((coordinate-min[axis])/mm))), add: min[axis] } : coordinate
       return next

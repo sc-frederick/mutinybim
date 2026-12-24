@@ -30,6 +30,7 @@ import {
   type ViewOnPaper,
   type ViewPickIndex,
 } from '@permitzip/bim-kernel'
+import { consecutivePairs } from '@permitzip/bim-kernel/sequences'
 import { DRAFTING_GRID_MM, snapPoint, type Snap } from '../architecture/tools/snap'
 import { endDragHint, endDropCommand } from '../architecture/WallEndGrips'
 import { isElementLockedInModel, isSelectableUnderLocks, useSelectionLocks } from '../selection-locks'
@@ -283,9 +284,7 @@ function insertWaypointOrdered(a: Vec2, b: Vec2, existing: readonly Vec2[], pt: 
   const chain = [a, ...existing, b]
   let bestIdx = 0
   let bestDist = Infinity
-  for (let i = 0; i + 1 < chain.length; i++) {
-    const p0 = chain[i]!
-    const p1 = chain[i + 1]!
+  for (const [i, [p0, p1]] of consecutivePairs(chain).entries()) {
     const dx = p1.x - p0.x
     const dy = p1.y - p0.y
     const l2 = dx * dx + dy * dy
@@ -308,7 +307,7 @@ interface Props {
   readonly view: ViewOnPaper
   readonly bridge: ModelEditBridge
   /** Paper point under a pointer event on the overlay. */
-  readonly paperOf: (e: React.PointerEvent<SVGElement>) => Vec2 | null
+  readonly paperOf: (e: React.MouseEvent<SVGElement>) => Vec2 | null
   /** Paper millimetres per screen pixel at the current zoom. */
   readonly paperMmPerPx: number
   /** A model element was picked here (the drawing's own selection of notes and viewports clears). */
@@ -1112,7 +1111,7 @@ export function ModelDrawingLayer({ backgrounds, model, view, bridge, paperOf, p
 
   const onContextMenu = (e: React.MouseEvent<SVGRectElement>) => {
     if (tool !== 'select' || !isPlanView || !bridge.canEdit) return
-    const p = paperOf(e as unknown as React.PointerEvent<SVGElement>)
+    const p = paperOf(e)
     if (!p) return
     const sw = switchLabelAt(p)
     if (sw) {

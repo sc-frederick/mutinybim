@@ -1,4 +1,5 @@
 import { chainOf, type DrawingItem } from '@permitzip/bim-kernel'
+import type { NonEmpty } from '@permitzip/bim-kernel/sequences'
 import type { DraftSettings } from './draft-input'
 
 /**
@@ -12,7 +13,7 @@ import type { DraftSettings } from './draft-input'
 export interface DraftTabState {
   readonly anchorId: string
   readonly mode: 'single' | 'chain'
-  readonly ids: readonly string[]
+  readonly ids: NonEmpty<string>
 }
 
 /**
@@ -22,27 +23,27 @@ export interface DraftTabState {
  */
 export function cycleDraftTab(
   items: readonly DrawingItem[],
-  current: DraftTabState | null,
+  current: (Pick<DraftTabState, 'mode'> & { readonly ids: readonly string[] }) | null,
   targetId: string,
 ): DraftTabState | null {
-  const chain = chainOf(items, targetId)
-  if (chain.length <= 1) return null
-  const chainIds = chain.map((c) => c.id)
+  const [head, ...rest] = chainOf(items, targetId)
+  if (!head || rest.length === 0) return null
   if (current && current.mode === 'chain' && current.ids.includes(targetId)) {
     return { anchorId: targetId, mode: 'single', ids: [targetId] }
   }
-  return { anchorId: targetId, mode: 'chain', ids: chainIds }
+  return { anchorId: targetId, mode: 'chain', ids: [head.id, ...rest.map((c) => c.id)] }
 }
 
-export interface DraftClickResolution {
-  readonly ids: readonly string[]
+export type DraftClickResolution = {
   /** True when the selection came from a Tab-selected chain and must not collapse on click. */
   readonly chainLocked: boolean
   /** Stationary pointer-up collapse target for regular multi-picks; null preserves the full selection. */
   readonly collapseTo: string | null
-  /** True when this click just committed a Tab chain pre-highlight. */
-  readonly committedPreview: boolean
-}
+} & (
+  /** This click just committed a Tab chain pre-highlight. */
+  | { readonly committedPreview: true; readonly ids: NonEmpty<string> }
+  | { readonly committedPreview: false; readonly ids: readonly string[] }
+)
 
 /**
  * Resolve a primary-button press on a 2D drafted item:

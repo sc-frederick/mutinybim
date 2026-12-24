@@ -199,35 +199,41 @@ export function ProfileTool({ index, def, snapMm, onAdd, onClose }: Props) {
   const scene = useMemo(() => sceneFor(def), [def])
   const original = index == null ? undefined : def.geometry[index]
   const source = original?.kind === 'extrusion' ? original : null
-  const [stack, setStack] = useState<Draft[]>(() => {
+  const [initial] = useState<Draft>(() => {
     if (source) {
       const h = source.height
       const link = typeof h === 'object' && 'param' in h && !h.add && (h.scale ?? 1) === 1 &&
         def.typeParams.some(p => p.name === h.param && p.kind === 'length' && !p.formula) ? h.param : ''
-      return [{
+      return {
         points: source.profile.map(([x,y]) => ({x:resolveDim(def,{},x),y:resolveDim(def,{},y)})),
         closed:true,z:resolveDim(def,{},source.z),height:resolveDim(def,{},h),link,
-      }]
+      }
     }
-    return [{...empty,height:Math.max(1,Math.round(Math.min(scene.width,scene.height)/4)),link:'',z:scene.max[2]}]
+    return {...empty,height:Math.max(1,Math.round(Math.min(scene.width,scene.height)/4)),link:'',z:scene.max[2]}
   })
-  const [initial] = useState(stack[0]!)
-  const [step, setStep] = useState(0)
+  const [history, setHistory] = useState<{ past: Draft[]; draft: Draft; future: Draft[] }>({ past: [], draft: initial, future: [] })
   const [angle, setAngle] = useState(0)
   const [message, setMessage] = useState('')
   const xSize = useRef<HTMLInputElement>(null), ySize = useRef<HTMLInputElement>(null)
-  const draft = stack[step]!
+  const { past, draft, future } = history
   const { points, closed, z, height, link } = draft
   const bounds = boxOf(points)
   const problem = outlineError(points)
   const lengths = def.typeParams.filter(p => p.kind === 'length' && !p.formula && resolveDim(def, {}, { param: p.name }) > 0)
   const change = (patch: Partial<Draft>) => {
-    const past = stack.slice(Math.max(0, step - 99), step + 1)
-    setStack([...past, { ...draft, ...patch }])
-    setStep(past.length)
+    setHistory({ past: [...past, draft].slice(-100), draft: { ...draft, ...patch }, future: [] })
     setMessage('')
   }
-  const go = (next: number) => { setStep(Math.min(stack.length - 1, Math.max(0, next))); setMessage('') }
+  const undo = () => {
+    const previous = past.at(-1)
+    if (previous) setHistory({ past: past.slice(0, -1), draft: previous, future: [draft, ...future] })
+    setMessage('')
+  }
+  const redo = () => {
+    const [next, ...later] = future
+    if (next) setHistory({ past: [...past, draft], draft: next, future: later })
+    setMessage('')
+  }
   const solid = useMemo((): PartPrimitive | null => {
     if (problem) return null
     if (!source) return extrusion(points,z,height,link)
@@ -260,7 +266,8 @@ export function ProfileTool({ index, def, snapMm, onAdd, onClose }: Props) {
       if ((e.metaKey || e.ctrlKey) && (key === 'z' || key === 'y')) {
         e.preventDefault()
         e.stopPropagation()
-        go(step + (key === 'y' || e.shiftKey ? 1 : -1))
+        if (key === 'y' || e.shiftKey) redo()
+        else undo()
       } else if (key === 'escape') {
         e.preventDefault()
         e.stopPropagation()
@@ -309,8 +316,8 @@ export function ProfileTool({ index, def, snapMm, onAdd, onClose }: Props) {
           <polygon points={profileTemplates[key].map(p => p.join(',')).join(' ')} stroke="currentColor" fill="none" strokeWidth={0.1} />
         </svg>{key}
       </Button>)}
-      <Button type="button" className="ml-auto" variant="ghost" size="icon-sm" aria-label="Undo profile edit" title="Undo profile edit" disabled={!step} onClick={() => go(step-1)}><Undo2 /></Button>
-      <Button type="button" variant="ghost" size="icon-sm" aria-label="Redo profile edit" title="Redo profile edit" disabled={step === stack.length-1} onClick={() => go(step+1)}><Redo2 /></Button>
+      <Button type="button" className="ml-auto" variant="ghost" size="icon-sm" aria-label="Undo profile edit" title="Undo profile edit" disabled={!past.length} onClick={undo}><Undo2 /></Button>
+      <Button type="button" variant="ghost" size="icon-sm" aria-label="Redo profile edit" title="Redo profile edit" disabled={!future.length} onClick={redo}><Redo2 /></Button>
     </div>
     <div className="flex min-h-0 flex-1 flex-col md:flex-row">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">

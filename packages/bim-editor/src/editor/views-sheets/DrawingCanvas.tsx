@@ -445,6 +445,8 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
     includeResolvedMarkups: false,
   })
   const blocks = useMemo(() => new Map<string, TextBlock>((drawn.scene?.textBlocks ?? []).map((b) => [b.itemId, b])), [drawn.scene])
+  const movingId = drag?.kind === 'items-move' && drag.started && drag.ids.length === 1 ? drag.ids[0] : undefined
+  const movingAlone = movingId === undefined ? undefined : model.elements[movingId]
   /** The note or dimension drawn live in the overlay (editing, resizing, moving, or dragging a grip) instead of the static base SVG. */
   const liveNoteId =
     noteEdit?.itemId ??
@@ -452,8 +454,8 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
       ? drag.id
       : drag?.kind === 'grip' && (drag.grip.kind === 'leader-tip' || drag.grip.kind === 'leader-elbow' || drag.grip.kind === 'dim-offset' || drag.grip.kind === 'dim-point')
         ? drag.id
-        : drag?.kind === 'items-move' && drag.started && drag.ids.length === 1 && model.elements[drag.ids[0]!]?.kind === 'drawing_item' && Boolean((model.elements[drag.ids[0]!] as DrawingItem).dim)
-          ? drag.ids[0]!
+        : movingAlone?.kind === 'drawing_item' && movingAlone.dim
+          ? movingAlone.id
           : null)
   const previews = usePdfPreviews(drawn.scene?.images)
   const imageHref = sheetImages?.url
@@ -612,8 +614,7 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
   const linkHotspots = useMemo(() => {
     if (!drawn.scene) return []
     const out: Array<{ readonly key: string; readonly href: string; readonly x: number; readonly y: number; readonly w: number; readonly h: number }> = []
-    for (let idx = 0; idx < drawn.scene.primitives.length; idx++) {
-      const pr = drawn.scene.primitives[idx]!
+    for (const [idx, pr] of drawn.scene.primitives.entries()) {
       if (pr.kind !== 'text' || !pr.href) continue
       const estW = Math.max(8, pr.text.length * pr.size * 0.65)
       const estH = pr.size * 1.6
@@ -1155,7 +1156,8 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
       }
       const storedPts = pts.map(toStored)
       const bounds = polygonBounds(storedPts)
-      if (!bounds || bounds.max.x - bounds.min.x < 25.4 || bounds.max.y - bounds.min.y < 25.4) {
+      const paperBounds = polygonBounds(pts)
+      if (!bounds || !paperBounds || bounds.max.x - bounds.min.x < 25.4 || bounds.max.y - bounds.min.y < 25.4) {
         toast('The P-line callout needs to span at least 1 in each way.')
         return
       }
@@ -1182,7 +1184,6 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
         return
       }
       // New P-line callout: open CalloutViewDialog with the sketched polygon!
-      const paperBounds = polygonBounds(pts)!
       const head = toStored({ x: paperBounds.min.x - 8, y: paperBounds.min.y - 8 })
       setPlineSketch(null)
       setCalloutDraft({ a: bounds.min, b: bounds.max, head, polygon: storedPts })
@@ -1263,14 +1264,15 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
         // 2. Tab while an item is already selected: cycle between full connected chain (locked against click collapse) and single segment.
         if (selection?.kind === 'item') {
           const anchor = hoverTarget ?? selection.id
-          const currentTab: DraftTabState | null = chainLocked && selectedIds.length > 1 ? { anchorId: anchor, mode: 'chain', ids: selectedIds } : null
+          const currentTab = chainLocked && selectedIds.length > 1 ? ({ mode: 'chain', ids: selectedIds } as const) : null
           const next = cycleDraftTab(items, currentTab, anchor)
           if (next) {
             e.preventDefault()
             setTabPreview(null)
             if (next.mode === 'chain') {
-              setSelection({ kind: 'item', id: next.ids[0]! })
-              setAlsoPicked(next.ids.slice(1))
+              const [head, ...rest] = next.ids
+              setSelection({ kind: 'item', id: head })
+              setAlsoPicked(rest)
               setChainLocked(true)
               toast(`Selected joined chain of ${next.ids.length} items.`)
             } else {
@@ -1293,10 +1295,10 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
               if (!b) return false
               return cx >= b.x - 1.5 && cx <= b.x + b.w + 1.5 && cy >= b.y - 1.5 && cy <= b.y + b.h + 1.5
             })
-            if (overlapping.length > 1) {
+            const idx = overlapping.findIndex((it) => it.id === selection.id)
+            const nextItem = overlapping[(idx + (e.shiftKey ? overlapping.length - 1 : 1)) % overlapping.length]
+            if (nextItem && overlapping.length > 1) {
               e.preventDefault()
-              const idx = overlapping.findIndex((it) => it.id === selection.id)
-              const nextItem = overlapping[(idx + (e.shiftKey ? overlapping.length - 1 : 1)) % overlapping.length]!
               setAlsoPicked([])
               setChainLocked(false)
               setSelection({ kind: 'item', id: nextItem.id })
@@ -1470,7 +1472,7 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
   }, [drag, setDrag, cancelMarkupSession, noteEdit, tool, setTool, selection, canEdit, send, active, finishEditing, items, editNote, draftInput, draft, selectedIds, selectedViewportIds, modelEdit, boundary, finishBoundary, cancelBoundary, plineSketch, finishPlineSketch, cancelPlineSketch, tracing, placing, modelView, startTagLike, activeAutoMark, tagSpecFromAutoMark, blockedReason, toStored, itemHitBox, target.kind, targetViewId, model, onOpenSheet, markupBrush, hoveredItemId, tabPreview, chainLocked, onCreateSimilar])
 
   /** Paper point under a pointer event on the overlay or anything in it. */
-  const paperOf = (e: React.PointerEvent<SVGElement>): Vec2 | null => {
+  const paperOf = (e: React.MouseEvent<SVGElement>): Vec2 | null => {
     const root = e.currentTarget instanceof SVGSVGElement ? e.currentTarget : e.currentTarget.ownerSVGElement
     const r = root?.getBoundingClientRect()
     if (!r || r.width === 0) return null
@@ -1541,7 +1543,7 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
       }
       e.preventDefault()
       const currentPts = plineSketch?.points ?? []
-      const prevPt = currentPts.length > 0 ? currentPts[currentPts.length - 1]! : null
+      const prevPt = currentPts.at(-1) ?? null
       const orthoOn = draft.settings.ortho || e.shiftKey
       const hit = snapToGraphics(graphicsIndex, at, snapReach, {
         alignRefs: currentPts,
@@ -1549,7 +1551,8 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
       })
       const pt = hit?.at ?? at
       const closeReach = 4 / Math.max(zoom, 0.25)
-      if (currentPts.length >= 3 && Math.hypot(pt.x - currentPts[0]!.x, pt.y - currentPts[0]!.y) <= closeReach) {
+      const [startPt] = currentPts
+      if (startPt && currentPts.length >= 3 && Math.hypot(pt.x - startPt.x, pt.y - startPt.y) <= closeReach) {
         finishPlineSketch(currentPts)
         return
       }
@@ -1707,8 +1710,7 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
         const samples = coalesced && coalesced.length > 0 ? coalesced : [native]
         const handle = liveMarkupRef.current
         if (handle) {
-          for (let i = 0; i < samples.length; i++) {
-            const s = samples[i]!
+          for (const s of samples) {
             handle.appendPoint({ x: (s.clientX - rect.left) * invW, y: (s.clientY - rect.top) * invH })
           }
         }
@@ -1716,8 +1718,7 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
       }
       const atMk: Vec2 = { x: (e.clientX - rect.left) * invW, y: (e.clientY - rect.top) * invH }
       const reach = 3 / Math.max(zoom, 0.25)
-      for (let i = 0; i < visibleSheetMarkups.length; i++) {
-        const m = visibleSheetMarkups[i]!
+      for (const m of visibleSheetMarkups) {
         if (mk.erased.has(m.id)) continue
         if (hitTestMarkupStroke(m, atMk, reach)) {
           mk.erased.add(m.id)
@@ -1753,7 +1754,7 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
     } else if (tagHover) setTagHover(null)
     if (!drag && (plineSketch || (tool === 'callout' && calloutMode === 'pline'))) {
       const currentPts = plineSketch?.points ?? []
-      const prevPt = currentPts.length > 0 ? currentPts[currentPts.length - 1]! : null
+      const prevPt = currentPts.at(-1) ?? null
       const orthoOn = draft.settings.ortho || e.shiftKey
       const hit = snapToGraphics(graphicsIndex, at, snapReach, {
         alignRefs: currentPts,
@@ -1782,13 +1783,9 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
         if (drag.grip.kind === 'callout-corner' || drag.grip.kind === 'callout-edge' || drag.grip.kind === 'callout-poly-edge' || drag.grip.kind === 'callout-vertex') {
           const item = items.find((i) => i.id === drag.id)
           const polyPaper = item ? (calloutBoundaryPolygon(item)?.map(toPaperPoint) ?? []) : []
-          const alignRefs =
-            drag.grip.kind === 'callout-vertex' && polyPaper.length >= 3
-              ? [
-                  polyPaper[(drag.grip.index - 1 + polyPaper.length) % polyPaper.length]!,
-                  polyPaper[(drag.grip.index + 1) % polyPaper.length]!,
-                ]
-              : []
+          const before = polyPaper[(drag.grip.index - 1 + polyPaper.length) % polyPaper.length]
+          const after = polyPaper[(drag.grip.index + 1) % polyPaper.length]
+          const alignRefs = drag.grip.kind === 'callout-vertex' && polyPaper.length >= 3 && before && after ? [before, after] : []
           const isAxisEdge = drag.grip.kind === 'callout-edge' || drag.grip.kind === 'callout-poly-edge'
           const hit = snapToGraphics(graphicsIndex, at, snapReach, {
             lockAxis: isAxisEdge ? (drag.grip.axis ?? null) : null,
@@ -1911,9 +1908,8 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
       if (mk.mode === 'erase') {
         const ids = [...mk.erased]
         liveMarkupRef.current?.clearErased()
-        if (ids.length === 1) {
-          send({ type: 'delete_drawing_item', itemId: ids[0]! }, 'erase markup')
-        } else if (ids.length > 1) {
+        const [firstId] = ids
+        if (ids.length > 1) {
           send(
             {
               type: 'batch_documents',
@@ -1922,6 +1918,8 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
             },
             `erase ${ids.length} markups`,
           )
+        } else if (firstId !== undefined) {
+          send({ type: 'delete_drawing_item', itemId: firstId }, 'erase markup')
         }
         if (selection?.kind === 'item' && mk.erased.has(selection.id)) setSelection(null)
         return
@@ -1963,10 +1961,10 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
     }
     if (d.kind === 'marquee') {
       if (Math.hypot(d.b.x - d.a.x, d.b.y - d.a.y) < MIN_DRAG_MM) return
-      const hits = marqueeHits(items, toPaperPoint, d.a, d.b)
-      if (hits.length > 0) {
-        setSelection({ kind: 'item', id: hits[0]! })
-        setAlsoPicked(hits.slice(1))
+      const [head, ...rest] = marqueeHits(items, toPaperPoint, d.a, d.b)
+      if (head !== undefined) {
+        setSelection({ kind: 'item', id: head })
+        setAlsoPicked(rest)
       } else {
         setSelection(null)
         setAlsoPicked([])
@@ -2021,8 +2019,9 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
         const n = b.points.length
         const i0 = d.index
         const i1 = (i0 + 1) % n
-        const p0 = b.points[i0]!
-        const p1 = b.points[i1]!
+        const p0 = b.points[i0]
+        const p1 = b.points[i1]
+        if (!p0 || !p1) return b
         const ex = p1.x - p0.x
         const ey = p1.y - p0.y
         const len = Math.hypot(ex, ey)
@@ -2221,7 +2220,9 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
 
   const selectedViewport = selection?.kind === 'viewport' ? placed.find((v) => v.viewport.id === selection.id) ?? null : null
   const selectedItem = selection?.kind === 'item' ? items.find((i) => i.id === selection.id) ?? null : null
+  const selectedCallout = selectedItem?.shape === 'callout' ? selectedItem.callout : undefined
   const selectedMarkup = selection?.kind === 'item' ? sheetMarkups.find((m) => m.id === selection.id) ?? null : null
+  const lastSketchPt = plineSketch?.points.at(-1)
   const reviewMarkup = !active && selectedMarkup && visibleSheetMarkups.includes(selectedMarkup) && alsoPicked.length === 0 ? selectedMarkup : null
   const reviewSheetId = target.kind === 'sheet' ? target.sheetId : null
   const reviewedLines = useRedlineReview(model, reviewSheetId, reviewMarkup, historyChannel)
@@ -2269,8 +2270,7 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
     const all = [...(item.note?.leader ? [item.note.leader] : []), ...(item.note?.leaders ?? [])]
     if (all.length === 0) return []
     const out: Primitive[] = []
-    for (let i = 0; i < all.length; i++) {
-      const l = all[i]!
+    for (const [i, l] of all.entries()) {
       let toP = toPaperPoint(l.to)
       let elbowP = l.elbow ? toPaperPoint(l.elbow) : undefined
       if (drag?.kind === 'note-move' || drag?.kind === 'note-size') {
@@ -2355,8 +2355,9 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
     const resolved = resolveDraftItemClick({ itemId, selectedIds, chainLocked, tabPreview })
     if (resolved.committedPreview) {
       setTabPreview(null)
-      setSelection({ kind: 'item', id: resolved.ids[0]! })
-      setAlsoPicked(resolved.ids.slice(1))
+      const [head, ...rest] = resolved.ids
+      setSelection({ kind: 'item', id: head })
+      setAlsoPicked(rest)
       setChainLocked(true)
     } else if (!resolved.chainLocked && resolved.ids.length === 1) {
       setTabPreview(null)
@@ -2462,9 +2463,10 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
         }
         if (e.shiftKey && selection?.kind === 'viewport') {
           if (entry.viewport.id === selection.id) {
-            if (alsoViewports.length > 0) {
-              setSelection({ kind: 'viewport', id: alsoViewports[0]! })
-              setAlsoViewports(alsoViewports.slice(1))
+            const [nextId, ...rest] = alsoViewports
+            if (nextId !== undefined) {
+              setSelection({ kind: 'viewport', id: nextId })
+              setAlsoViewports(rest)
             }
           } else {
             setAlsoViewports((cur) => (cur.includes(entry.viewport.id) ? cur.filter((id) => id !== entry.viewport.id) : [...cur, entry.viewport.id]))
@@ -2721,14 +2723,14 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
               if (mode === 'rect' && plineSketch?.itemId === null) cancelPlineSketch()
             }}
             calloutActions={
-              !boundary && !plineSketch && tool === 'select' && selectedItem?.shape === 'callout' && selectedItem.callout && alsoPicked.length === 0
+              !boundary && !plineSketch && tool === 'select' && selectedItem && selectedCallout && alsoPicked.length === 0
                 ? {
-                    isPolygon: Boolean(selectedItem.callout.boundary && selectedItem.callout.boundary.length >= 3),
+                    isPolygon: Boolean(selectedCallout.boundary && selectedCallout.boundary.length >= 3),
                     canEdit,
                     onEditBoundary: () => startBoundary(selectedItem.id),
                     onSketchNew: () => startCalloutPlineSketch(selectedItem.id),
-                    ...(selectedItem.callout.boundary && selectedItem.callout.boundary.length >= 3 ? { onResetRect: () => resetCalloutRectangle(selectedItem.id) } : {}),
-                    onOpenView: () => onOpenView(selectedItem.callout!.viewId),
+                    ...(selectedCallout.boundary && selectedCallout.boundary.length >= 3 ? { onResetRect: () => resetCalloutRectangle(selectedItem.id) } : {}),
+                    onOpenView: () => onOpenView(selectedCallout.viewId),
                   }
                 : null
             }
@@ -3064,9 +3066,10 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
                           if (e.shiftKey && selection?.kind === 'item') {
                             e.stopPropagation()
                             if (item.id === selection.id) {
-                              if (alsoPicked.length > 0) {
-                                setSelection({ kind: 'item', id: alsoPicked[0]! })
-                                setAlsoPicked(alsoPicked.slice(1))
+                              const [nextId, ...rest] = alsoPicked
+                              if (nextId !== undefined) {
+                                setSelection({ kind: 'item', id: nextId })
+                                setAlsoPicked(rest)
                               }
                             } else {
                               setAlsoPicked((cur) => (cur.includes(item.id) ? cur.filter((id) => id !== item.id) : [...cur, item.id]))
@@ -3089,16 +3092,18 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
                       />
                     )
                   }
-                  if (item.shape === 'callout' && item.callout) {
+                  const { callout } = item
+                  if (item.shape === 'callout' && callout) {
                     if (calloutsLocked) return null
                     const poly = calloutBoundaryPolygon(item)
-                    if (!poly || poly.length < 3) return null
+                    const head = item.points[2] ?? poly?.[0]
+                    if (!poly || !head || poly.length < 3) return null
                     const paperPoly = poly.map(toPaperPoint)
-                    const headPaper = item.points[2] ? toPaperPoint(item.points[2]) : paperPoly[0]!
+                    const headPaper = toPaperPoint(head)
                     const selected = selectedIds.includes(item.id)
-                    const isPoly = Boolean(item.callout.boundary && item.callout.boundary.length >= 3)
+                    const isPoly = Boolean(callout.boundary && callout.boundary.length >= 3)
                     const hitStrokeW = Math.max(2.6, 4.0 / Math.max(zoom, 0.25))
-                    const headInfo = calloutHead(model, item.callout)
+                    const headInfo = calloutHead(model, callout)
                     return (
                       <g
                         key={item.id}
@@ -3158,7 +3163,7 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
                           onDoubleClick={(e) => {
                             if (tool !== 'select') return
                             e.stopPropagation()
-                            onOpenView(item.callout!.viewId)
+                            onOpenView(callout.viewId)
                           }}
                         >
                           <title>{`${headInfo.top}/${headInfo.bottom} ${headInfo.viewName} — Click to select; double-click bubble to open view`}</title>
@@ -3381,17 +3386,19 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
                     if (drag?.kind === 'boundary-edge' && n >= 3) {
                       edgeI0 = drag.index
                       edgeI1 = (edgeI0 + 1) % n
-                      const ep0 = boundary.points[edgeI0]!
-                      const ep1 = boundary.points[edgeI1]!
-                      const ex = ep1.x - ep0.x
-                      const ey = ep1.y - ep0.y
-                      const elen = Math.hypot(ex, ey)
-                      if (elen > 1e-3) {
-                        const nx = -ey / elen
-                        const ny = ex / elen
-                        const proj = (drag.to.x - drag.from.x) * nx + (drag.to.y - drag.from.y) * ny
-                        edgeDx = nx * proj
-                        edgeDy = ny * proj
+                      const ep0 = boundary.points[edgeI0]
+                      const ep1 = boundary.points[edgeI1]
+                      if (ep0 && ep1) {
+                        const ex = ep1.x - ep0.x
+                        const ey = ep1.y - ep0.y
+                        const elen = Math.hypot(ex, ey)
+                        if (elen > 1e-3) {
+                          const nx = -ey / elen
+                          const ny = ex / elen
+                          const proj = (drag.to.x - drag.from.x) * nx + (drag.to.y - drag.from.y) * ny
+                          edgeDx = nx * proj
+                          edgeDy = ny * proj
+                        }
                       }
                     }
                     const pts = boundary.points.map((p, i) => {
@@ -3597,10 +3604,10 @@ export function DrawingCanvas({ target, model, modelCoverage = 'visible-slice', 
                       strokeDasharray="3 1.5"
                     />
                   )}
-                  {plineSketch.points.length >= 1 && plineSketch.hover && (
+                  {lastSketchPt && plineSketch.hover && (
                     <line
-                      x1={plineSketch.points[plineSketch.points.length - 1]!.x}
-                      y1={plineSketch.points[plineSketch.points.length - 1]!.y}
+                      x1={lastSketchPt.x}
+                      y1={lastSketchPt.y}
                       x2={plineSketch.hover.x}
                       y2={plineSketch.hover.y}
                       stroke={PRIMARY}
@@ -4309,7 +4316,8 @@ function FieldBlockPanel({ item, block, model, canEdit, blockedReason, send, fre
     (d: FieldBlockDraft) => renderFieldBlock(model, { template: d.template, ...(d.title ? { title: d.title } : {}), ...(d.subjectId ? { subjectId: asElementId(d.subjectId) } : {}) }),
     [model],
   )
-  if (block.calc) {
+  const { calc } = block
+  if (calc) {
     return (
       <CalcBlockProperties
         item={item}
@@ -4324,7 +4332,7 @@ function FieldBlockPanel({ item, block, model, canEdit, blockedReason, send, fre
               type: 'edit_field_block',
               itemId: item.id,
               calc: {
-                template: block.calc!.template,
+                template: calc.template,
                 ...(Object.keys(nextOptions).length > 0 ? { options: { ...nextOptions } } : {}),
               },
             },
@@ -5715,6 +5723,7 @@ function SectionMarkerLinks({
 
       {/* Revit sheet viewport titles: drag title block to move anywhere on sheet, drag right-end blue dot to resize title line, click back-ref bubble to jump back */}
       {viewportTitles.map((vt) => {
+        const { backRef } = vt
         const draggingTitle = drag?.kind === 'vp-title' && drag.id === vt.viewport.id
         const draggingRule = drag?.kind === 'vp-rule' && drag.id === vt.viewport.id
         const draggingNorth = drag?.kind === 'vp-north' && drag.id === vt.viewport.id
@@ -5805,7 +5814,7 @@ function SectionMarkerLinks({
             )}
 
             {/* Back-reference circle (`1 / A-101`): click jumps straight back to referencing sheet; drag moves title */}
-            {vt.backRef && shown.number && (
+            {backRef && shown.number && (
               <circle
                 cx={bubbleCenter.x + dx}
                 cy={bubbleCenter.y + dy}
@@ -5818,8 +5827,8 @@ function SectionMarkerLinks({
                   e.stopPropagation()
                   const pt = paperOf(e)
                   if (!pt || !canEdit) {
-                    if (onOpenSheet) onOpenSheet(vt.backRef!.sheetId)
-                    else onOpenView(vt.backRef!.sourceViewId)
+                    if (onOpenSheet) onOpenSheet(backRef.sheetId)
+                    else onOpenView(backRef.sourceViewId)
                     return
                   }
                   e.currentTarget.setPointerCapture(e.pointerId)
@@ -5840,8 +5849,8 @@ function SectionMarkerLinks({
                   const deltaY = drag.curPaper.y - drag.originPaper.y
                   setDrag(null)
                   if (!wasMoved) {
-                    if (onOpenSheet) onOpenSheet(vt.backRef!.sheetId)
-                    else onOpenView(vt.backRef!.sourceViewId)
+                    if (onOpenSheet) onOpenSheet(backRef.sheetId)
+                    else onOpenView(backRef.sourceViewId)
                     return
                   }
                   const curOff = vt.layout.titleOffsetMm
@@ -6155,8 +6164,9 @@ function SectionMarkerLinks({
                           }
                         })
                         .filter((step): step is NonNullable<typeof step> => step !== null)
-                      if (steps.length === 1) submit(steps[0]!, `Adjust Grid ${g.label}`)
-                      else if (steps.length > 1) submit({ type: 'batch_edits', label: `Adjust aligned grids (${g.label})`, commands: steps }, `Adjust aligned grids`)
+                      const [firstStep] = steps
+                      if (steps.length > 1) submit({ type: 'batch_edits', label: `Adjust aligned grids (${g.label})`, commands: steps }, `Adjust aligned grids`)
+                      else if (firstStep) submit(firstStep, `Adjust Grid ${g.label}`)
                     }}
                     onLostPointerCapture={() => setDrag(null)}
                   >

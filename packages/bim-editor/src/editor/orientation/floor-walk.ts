@@ -2,6 +2,7 @@ import {
   elementsOfKind, hostSolidBlocks, levelOf, lineJoinsOf, pointInPolygon, tiltedZ, wallBodyProfile,
   type HostBlock, type Level, type ModelState, type Vec2, type Wall,
 } from '@permitzip/bim-kernel'
+import { closedEdges } from '@permitzip/bim-kernel/sequences'
 import type { CameraPose } from './camera-paths'
 
 const RADIUS = 200
@@ -29,8 +30,7 @@ function touches(block: HostBlock, p: Vec2): boolean {
   if (tiltedZ(block.z0, block.tilt0, p) >= WALKER_HEAD_Z || tiltedZ(block.z1, block.tilt1, p) <= WALKER_FOOT_Z) return false
   const outline = block.outline
   if (pointInPolygon(p, outline)) return true
-  return outline.some((a, i) => {
-    const b = outline[(i + 1) % outline.length]!
+  return closedEdges(outline).some(([a, b]) => {
     const dx = b.x - a.x, dy = b.y - a.y
     const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)))
     return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy) < RADIUS

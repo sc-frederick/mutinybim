@@ -1,11 +1,13 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { z } from 'zod'
 import type { ModelState } from '@permitzip/bim-kernel'
-import { activeLintRules, DEFAULT_LINT_CONFIG, LintEngine, type Finding, type LintConfig, type LinkedModelIndex } from '@permitzip/bim-lint'
-import type { EditorDataAnswer, EditorDataHost } from '@permitzip/bim-editor-host'
+import { activeLintRules, DEFAULT_LINT_CONFIG, LintEngine, lintConfigSchema, type Finding, type LintConfig, type LinkedModelIndex } from '@permitzip/bim-lint'
+import type { EditorDataHost } from '@permitzip/bim-editor-host'
 import { useOptionalEditorHost } from '@permitzip/bim-editor/host'
 import { EditorServiceUnavailableError } from '@permitzip/bim-editor/host/unavailable'
+import { readAnswer } from '../../contracts/read-answer'
 import { requireAddOns } from '../../contracts/building-model/add-ons'
 
 /**
@@ -30,6 +32,20 @@ interface ServerState {
   readonly linkedNote: string | null
   readonly projectName: string | null
 }
+
+// List entries are only checked to be objects, so one with an odd field doesn't hide the others.
+const isObject = (v: unknown) => typeof v === 'object' && v !== null
+const settings: z.ZodType<LintConfig> = z.looseObject(lintConfigSchema.shape)
+const acceptances = z.array(z.custom<Acceptance>(isObject, 'not an acceptance'))
+const serverState: z.ZodType<ServerState> = z.looseObject({
+  settings,
+  acceptances,
+  linked: z.array(z.custom<LinkedModelIndex>(isObject, 'not a linked model')),
+  // A host may leave these two out.
+  linkedNote: z.string().nullish().transform((v) => v ?? null),
+  projectName: z.string().nullish().transform((v) => v ?? null),
+})
+const saved = z.looseObject({ acceptances: acceptances.nullish(), settings: settings.nullish() })
 
 export type CoordinationState =
   | { readonly status: 'loading'; readonly message: string }
@@ -56,18 +72,6 @@ export function ruleTitle(rule: string): string {
   return activeLintRules().find((r) => r.id === rule)?.title ?? rule
 }
 
-async function readJson<T>(res: EditorDataAnswer, what: string): Promise<T> {
-  const body: unknown = await res.json().catch((err: unknown) => {
-    console.error(`[coordination] ${what}: the answer wasn't JSON`, err)
-    return null
-  })
-  if (!res.ok) {
-    const message = typeof body === 'object' && body !== null && 'error' in body && typeof (body as { error: unknown }).error === 'string' ? (body as { error: string }).error : `${what} failed (${res.status})`
-    throw new Error(message)
-  }
-  return body as T
-}
-
 const COORDINATION = 'Coordination (lint settings, accepted findings and linked models)'
 
 // Standalone editors have the model and engine but no project coordination service.
@@ -91,9 +95,7 @@ export function useCoordinationFrom(port: EditorDataHost['coordination'], projec
   useEffect(() => {
     if (!port) return
     let cancelled = false
-    port
-      .read({ projectId, modelId })
-      .then((res) => readJson<ServerState>(res, 'Loading coordination'))
+    readAnswer(port.read({ projectId, modelId }), serverState, 'load coordination')
       .then((s) => {
         if (cancelled) return
         setServer(s)
@@ -164,8 +166,7 @@ export function useCoordinationFrom(port: EditorDataHost['coordination'], projec
   const post = useCallback(
     async (body: Record<string, unknown>) => {
       if (!port) throw new EditorServiceUnavailableError(COORDINATION, capabilities)
-      const res = await port.save({ projectId, modelId, body })
-      return readJson<{ acceptances?: Acceptance[]; settings?: LintConfig }>(res, 'Saving')
+      return readAnswer(port.save({ projectId, modelId, body }), saved, 'save the coordination change')
     },
     [port, capabilities, projectId, modelId],
   )

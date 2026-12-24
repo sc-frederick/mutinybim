@@ -79,8 +79,9 @@ export function priceWithBook(model: ModelState, readable: ReadablePriceBook): P
 
 /** Hot-swap and level 2+ readable price books (e.g. Engineer's Estimate vs. GC Bid A vs. GC Bid B) against the live model. */
 export function comparePriceBooks(model: ModelState, readables: readonly ReadablePriceBook[], referenceBookId?: string): BidLevelingComparison {
-  if (readables.length === 0) throw new Error("Select at least one price book to compare.")
-  const reader = readables[0]!.readerCompany.organizationId
+  const [first] = readables
+  if (!first) throw new Error("Select at least one price book to compare.")
+  const reader = first.readerCompany.organizationId
   const sources = readables.map((r) => {
     const s = priceBookCostSource(r)
     // Allow the browser reader to compare every book they were granted read access to.

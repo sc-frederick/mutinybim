@@ -10,7 +10,7 @@
  * - BranchService on a branch returns the active branch's own commits even without `historyOfBranch`.
  */
 import '@testing-library/jest-dom'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import {
   DEFAULT_SETTINGS,
   asRevision,
@@ -515,6 +515,28 @@ describe('Large project history', () => {
     expect(reads.map(page => page[0]?.before)).toEqual([undefined, 1602 + 222, 1602 + 22])
     click('Next branches')
     await waitFor(() => expect(reads.at(-1)!.map(r => r.id)).toEqual(['wave-98', 'wave-97', 'wave-96', 'wave-95']))
+  })
+
+  it('asks for history again only when the lanes on the page change', async () => {
+    const reads: string[][] = []
+    const channel: BranchChannel = {
+      branchesAvailable: () => false, branch: () => null,
+      request: async msg => {
+        if (msg.type !== 'history_log') throw new Error(msg.type)
+        reads.push((msg.lanes ?? []).map(l => l.branchId))
+        return { type: 'history_log_result', requestId: 'r', mainHead: model.revision, mainCommits: [], branchCommits: {} }
+      },
+    }
+    const view = render(<BranchHistoryGraph {...props} channel={channel} connected />)
+    await waitFor(() => expect(reads).toEqual([['wave-102', 'wave-101', 'wave-100', 'wave-99']]))
+    view.rerender(<BranchHistoryGraph {...props} branches={branches.map(b => ({ ...b }))} channel={channel} connected />)
+    const search = screen.getByRole('searchbox', { name: 'Search branches' })
+    fireEvent.change(search, { target: { value: 'wave-10' } })
+    fireEvent.change(search, { target: { value: 'wave-100' } })
+    await waitFor(() => expect(reads.at(-1)).toEqual(['wave-100']))
+    fireEvent.change(search, { target: { value: 'wave-100 ' } })
+    await act(async () => {})
+    expect(reads.filter(r => r.length === 1)).toHaveLength(1)
   })
 
   it('loads a longer history on demand without losing the selected branch', async () => {

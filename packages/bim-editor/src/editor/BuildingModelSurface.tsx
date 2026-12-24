@@ -677,6 +677,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
     readonly label: string
     readonly returnTo?: { readonly kind: 'hub'; readonly section: ProjectHubSection; readonly recordId?: string } | { readonly kind: 'sheet'; readonly sheetId: string }
   } | null>(null)
+  const returnTo = focusIsolation?.returnTo
   /** Highlighted record id inside Project Hub when navigated from a drawing sheet's coordination strip. */
   const [hubFocusRecordId, setHubFocusRecordId] = useState<string | null>(null)
   /** The plan or section opened for editing in place on the open sheet (double-click), null when none. */
@@ -5057,25 +5058,24 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
                 >
                   Reframe
                 </Button>
-                {focusIsolation.returnTo && (
+                {returnTo && (
                   <Button
                     size="sm"
                     variant="outline"
                     className="h-6 px-2 text-xs"
                     onClick={() => {
-                      const back = focusIsolation.returnTo!
                       setFocusIsolation(null)
-                      if (back.kind === 'hub') {
-                        setHubFocusRecordId(back.recordId ?? null)
-                        openItem({ kind: 'hub', section: back.section })
+                      if (returnTo.kind === 'hub') {
+                        setHubFocusRecordId(returnTo.recordId ?? null)
+                        openItem({ kind: 'hub', section: returnTo.section })
                       } else {
-                        openItem({ kind: 'sheet', id: back.sheetId }, 'drawing')
+                        openItem({ kind: 'sheet', id: returnTo.sheetId }, 'drawing')
                       }
                     }}
                   >
                     <ArrowLeft className="size-3" data-icon="inline-start" />
-                    {focusIsolation.returnTo.kind !== 'hub' ? 'Back to Sheet'
-                      : focusIsolation.returnTo.section === 'pull-requests' ? 'Back to pull request' : 'Back to Hub'}
+                    {returnTo.kind !== 'hub' ? 'Back to Sheet'
+                      : returnTo.section === 'pull-requests' ? 'Back to pull request' : 'Back to Hub'}
                   </Button>
                 )}
                 <Button

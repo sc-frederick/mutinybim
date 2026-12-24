@@ -147,8 +147,7 @@ function buildStorybookEntries(model: ModelState | null): readonly StorybookEntr
       const publicNote = (st.publicNote ?? st.reason ?? '').trim() || null
       const privateNote = (st.privateNote ?? '').trim() || null
       const sortTimeMs = st.at && Number.isFinite(Date.parse(st.at)) ? Date.parse(st.at) : 0
-      const reqParts = st.requirementId.split(':')
-      const key = reqParts.length >= 3 ? reqParts[2]! : st.requirementId
+      const key = st.requirementId.split(':')[2] ?? st.requirementId
 
       entries.push({
         id: el.id,

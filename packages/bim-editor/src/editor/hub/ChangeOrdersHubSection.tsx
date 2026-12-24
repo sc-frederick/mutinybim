@@ -540,10 +540,10 @@ function ProjectOrders({
               {selected.description && <p className="text-xs leading-relaxed text-foreground/90">{selected.description}</p>}
 
               {/* Linked Engineering Records (Commercial Firewall: read-only one-way citations) */}
-              {(selected.linkedRecordIds?.length ?? 0) > 0 && (
+              {selected.linkedRecordIds && selected.linkedRecordIds.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
                   <span className="font-medium text-muted-foreground">Cited engineering records:</span>
-                  {selected.linkedRecordIds!.map((rid) => (
+                  {selected.linkedRecordIds.map((rid) => (
                     <Button
                       key={rid}
                       size="sm"
@@ -576,7 +576,7 @@ function ProjectOrders({
                   </div>
                 </div>
 
-                {quantityDeltas.length === 0 ? (
+                {!selected.quantityDeltas?.length ? (
                   <p className="text-xs text-muted-foreground">
                     No itemized quantity deltas attached to this draft yet. Open 5D Pricing &amp; Bids to run a CSI takeoff delta.
                   </p>
@@ -591,7 +591,7 @@ function ProjectOrders({
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {selected.quantityDeltas!.map((row, idx) => (
+                        {selected.quantityDeltas.map((row, idx) => (
                           <TableRow key={`${row.csiCode}-${idx}`}>
                             <TableCell className="font-mono text-xs">{row.csiCode}</TableCell>
                             <TableCell className="text-xs">{row.description}</TableCell>

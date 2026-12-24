@@ -1,5 +1,6 @@
 'use client'
 
+import { z } from 'zod'
 import type { TitleBlockRow } from '@permitzip/bim-kernel'
 import type { EditorDataAnswer, EditorDataHost } from '@permitzip/bim-editor-host'
 import { EditorServiceUnavailableError } from '@permitzip/bim-editor/host/unavailable'
@@ -19,6 +20,13 @@ export interface TitleBlockList {
   readonly canWrite: boolean
 }
 
+const titleBlockList: z.ZodType<TitleBlockList> = z.looseObject({
+  // Only checked to be objects, so one odd title block doesn't hide the others.
+  choices: z.array(z.custom<TitleBlockChoice>((v) => typeof v === 'object' && v !== null, 'not a title block')),
+  defaultId: z.string().nullable(),
+  canWrite: z.boolean(),
+})
+
 async function readError(res: EditorDataAnswer): Promise<string> {
   const body: unknown = await res.json().catch((err: unknown) => {
     console.error('[title-blocks-client] error body was not JSON', err)
@@ -34,7 +42,10 @@ export async function loadTitleBlocksFrom(port: TitleBlocksPort): Promise<TitleB
   if (!port) throw new EditorServiceUnavailableError(TITLE_BLOCKS)
   const res = await port.list()
   if (!res.ok) throw new Error(await readError(res))
-  return (await res.json()) as TitleBlockList
+  const list = titleBlockList.safeParse(await res.json())
+  if (list.success) return list.data
+  console.error('[title-blocks-client] unexpected answer', list.error.issues.slice(0, 3))
+  throw new Error("this page can't read the app's answer")
 }
 
 export async function makeDefaultTitleBlockFrom(port: TitleBlocksPort, id: string): Promise<void> {

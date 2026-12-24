@@ -19,6 +19,7 @@ import {
   type ViewCommand,
   type ViewElement,
 } from '@permitzip/bim-kernel'
+import { closedEdges } from '@permitzip/bim-kernel/sequences'
 import type { SnapPoint } from '../annotation-tools'
 
 /**
@@ -115,9 +116,7 @@ export function annotationGrips(model: ModelState, view: ViewElement | null, ite
         out.push({ key: `v${index}`, kind: 'callout-vertex', index, at: toPaper(pt), follows: false, label: `Drag callout corner ${index + 1} (snaps to walls & grids)` })
       })
       // Direct edge-slide handles for every P-line edge (like dragging a wall in/out without opening Edit Boundary).
-      for (let i = 0; i < bnd.length; i++) {
-        const p0 = bnd[i]!
-        const p1 = bnd[(i + 1) % bnd.length]!
+      for (const [i, [p0, p1]] of closedEdges(bnd).entries()) {
         const dx = Math.abs(p1.x - p0.x)
         const dy = Math.abs(p1.y - p0.y)
         if (Math.hypot(dx, dy) < 25) continue
@@ -183,8 +182,8 @@ export function calloutBoundaryAfterGrip(
 ): { readonly boundary: Vec2[]; readonly head: Vec2; readonly headOnly: boolean } | null {
   if (item.shape !== 'callout' || !item.callout) return null
   const poly = calloutBoundaryPolygon(item)
-  if (!poly || poly.length < 3) return null
-  const currentHead = item.points[2] ?? poly[0]!
+  const currentHead = item.points[2] ?? poly?.[0]
+  if (!poly || !currentHead || poly.length < 3) return null
   if (grip.kind === 'callout-head') return { boundary: poly, head: storedTo, headOnly: true }
   if (grip.kind === 'callout-vertex') {
     if (grip.index < 0 || grip.index >= poly.length) return null
