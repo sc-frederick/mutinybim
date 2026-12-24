@@ -509,7 +509,7 @@ function triangulateConstrained(
       unregisterTriEdges(t1);
       unregisterTriEdges(t2);
 
-      // The two triangles keep their places in the list, and so in the finished surface.
+      // Changed in place: neighbours and the edge table point at these two, and their places in the list set the face order.
       Object.assign(t1, makeTriRec(r, s, p));
       Object.assign(t2, makeTriRec(s, r, q));
 
