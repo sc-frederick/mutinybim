@@ -1,6 +1,7 @@
 import { DEFAULT_UNIT_SYSTEM, fineLengthText, lengthText, type UnitSystem } from "../display-units";
 import { distanceToOutline } from "../geometry";
 import { pointInPolygon } from "../drawing/polygon-clip";
+import type { NonEmpty } from "../sequences";
 import type { Slab, SlabEdgeRun, SlabEdgeThickening, Vec2 } from "../types";
 
 /**
@@ -64,7 +65,7 @@ export interface ResolvedEdgeThickening {
   readonly edges: readonly number[];
   /** Set when the run was found by its place rather than its end points. */
   readonly rebound?: "ordinal";
-  readonly segments: readonly EdgeThickeningSegment[];
+  readonly segments: NonEmpty<EdgeThickeningSegment>;
   /** The band's plan at the slab's underside: the run, then its inner edge back. Simple, counter-clockwise. */
   readonly topPlan: readonly Vec2[];
   /** The band's plan at its bottom. */
@@ -139,7 +140,7 @@ export function bindEdgeRun(ring: readonly Vec2[], first: number, count: number)
 }
 
 interface Resolution {
-  readonly edges: readonly number[];
+  readonly edges: NonEmpty<number>;
   readonly rebound?: "ordinal";
 }
 
@@ -149,10 +150,11 @@ function resolveRun(ring: readonly Vec2[], run: SlabEdgeRun): Resolution | null 
   const j = vertexAt(ring, run.to);
   if (i >= 0 && j >= 0 && i !== j) {
     const count = (j - i + n) % n;
-    return { edges: Array.from({ length: count }, (_, k) => (i + k) % n) };
+    return { edges: [i, ...Array.from({ length: count - 1 }, (_, k) => (i + k + 1) % n)] };
   }
   if (n === run.vertexCount && run.edgeCount >= 1 && run.edgeCount < n && run.ordinal >= 0 && run.ordinal < n) {
-    return { edges: Array.from({ length: run.edgeCount }, (_, k) => (run.ordinal + k) % n), rebound: "ordinal" };
+    const edgeAt = (k: number): number => (run.ordinal + k) % n;
+    return { edges: [edgeAt(0), ...Array.from({ length: run.edgeCount - 1 }, (_, k) => edgeAt(k + 1))], rebound: "ordinal" };
   }
   return null;
 }
@@ -262,7 +264,7 @@ const quadsOf = (segments: readonly EdgeThickeningSegment[]): Vec2[][] => segmen
 type Cap = "square" | "mitre";
 
 interface Built {
-  readonly segments: EdgeThickeningSegment[];
+  readonly segments: NonEmpty<EdgeThickeningSegment>;
   readonly topPlan: Vec2[];
   readonly bottomPlan: Vec2[];
   readonly volumeM3: number;
@@ -305,7 +307,7 @@ function build(
   ring: readonly Vec2[],
   holes: readonly (readonly Vec2[])[],
   t: SlabEdgeThickening,
-  edges: readonly number[],
+  edges: NonEmpty<number>,
   startCap: Cap,
   endCap: Cap,
   units: UnitSystem,
@@ -356,14 +358,15 @@ function build(
     if (!pointInPolygon(q, ring, 0.01) || holes.some((h) => strictlyInside(q, h))) return "its inner side would fall outside the slab or inside a hole; make it narrower";
   }
 
-  const segments: EdgeThickeningSegment[] = edges.map((_, i) => ({
+  const segmentAt = (i: number): EdgeThickeningSegment => ({
     outerA: outer[i]!,
     outerB: outer[i + 1]!,
     innerTopA: top[i]!,
     innerTopB: top[i + 1]!,
     innerBotA: bottom[i]!,
     innerBotB: bottom[i + 1]!,
-  }));
+  });
+  const segments: NonEmpty<EdgeThickeningSegment> = [segmentAt(0), ...edges.slice(1).map((_, i) => segmentAt(i + 1))];
   // The band's plan changes by a square law between its underside and bottom: Simpson's rule on three plans is exact.
   const area = (poly: readonly Vec2[]) => Math.abs(signedArea(poly));
   const volumeMm3 = (t.depthMm / 6) * (area(topPlan) + 4 * area(stripPlan(outer, mid)) + area(bottomPlan));

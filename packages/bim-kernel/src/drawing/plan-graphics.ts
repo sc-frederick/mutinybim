@@ -6,6 +6,7 @@ import { connectionAt, otherEnd } from "../model";
 import type { ViewGraphicsHints } from "../layout/view-graphics-point";
 import type { PhaseStanding } from "../organization/standing";
 import type { PlanGraphic, PlanGraphicsContext, PlanPen } from "../registry/kind-row-faces";
+import { closedEdges } from "../sequences";
 import type { BimElement, ConnectorRef, ModelState, Vec2 } from "../types";
 import type { Pen } from "./sheet";
 
@@ -52,9 +53,9 @@ export function penOf(pen: PlanPen | "none", cut: Pen = "heavy"): Pen {
 
 /** Convert a #rrggbb fill string into a paper greyscale value in [0, 1] (0 = black, 1 = white). */
 export function fillHexToGrey(fill: string): number {
-  const m = /^#([0-9a-fA-F]{6})$/.exec(fill.trim());
-  if (!m) return 0.85;
-  const rgb = parseInt(m[1]!, 16);
+  const hex = /^#([0-9a-fA-F]{6})$/.exec(fill.trim())?.[1];
+  if (hex === undefined) return 0.85;
+  const rgb = parseInt(hex, 16);
   const r = (rgb >> 16) & 0xff;
   const g = (rgb >> 8) & 0xff;
   const b = rgb & 0xff;
@@ -161,6 +162,15 @@ function ptDist(a: Vec2, b: Vec2): number {
   return Math.hypot(b.x - a.x, b.y - a.y);
 }
 
+type DotSide = VectorLineLike & { readonly a: Vec2; readonly b: Vec2 };
+
+/** A solid heavy line drawn like the dot's first side, and not one the caller skips. */
+function isDotSide(s: VectorLineLike, first: VectorLineLike, skip?: (p: VectorLineLike) => boolean): s is DotSide {
+  if (skip?.(s) || s.kind !== "line" || !s.a || !s.b) return false;
+  if (s.pen !== "heavy" || (s.dash && s.dash.length > 0)) return false;
+  return s.tone === first.tone && s.color === first.color && s.widthMm === first.widthMm && s.noteId === first.noteId;
+}
+
 /**
  * Detects a tiny closed 4-segment heavy square emitted as a schematic junction dot
  * (0.45–1.85 mm per side, closed right-angle loop, solid heavy stroke) so vector
@@ -172,27 +182,16 @@ export function detectSquareJunctionDot(
   startIndex: number,
   skip?: (p: VectorLineLike) => boolean,
 ): DetectedDotCircle | null {
-  if (startIndex + 3 >= primitives.length) return null;
   const p0 = primitives[startIndex];
   const p1 = primitives[startIndex + 1];
   const p2 = primitives[startIndex + 2];
   const p3 = primitives[startIndex + 3];
   if (!p0 || !p1 || !p2 || !p3) return null;
-  const segs = [p0, p1, p2, p3] as const;
-  for (const s of segs) {
-    if (skip?.(s)) return null;
-    if (s.kind !== "line" || !s.a || !s.b) return null;
-    if (s.pen !== "heavy" || (s.dash && s.dash.length > 0)) return null;
-    if (s.tone !== p0.tone || s.color !== p0.color || s.widthMm !== p0.widthMm || s.noteId !== p0.noteId) return null;
-  }
-  const a0 = p0.a!;
-  const b0 = p0.b!;
-  const a1 = p1.a!;
-  const b1 = p1.b!;
-  const a2 = p2.a!;
-  const b2 = p2.b!;
-  const a3 = p3.a!;
-  const b3 = p3.b!;
+  if (!isDotSide(p0, p0, skip) || !isDotSide(p1, p0, skip) || !isDotSide(p2, p0, skip) || !isDotSide(p3, p0, skip)) return null;
+  const { a: a0, b: b0 } = p0;
+  const { a: a1, b: b1 } = p1;
+  const { a: a2, b: b2 } = p2;
+  const { a: a3, b: b3 } = p3;
   if (
     ptDist(b0, a1) > DOT_LOOP_TOL_MM ||
     ptDist(b1, a2) > DOT_LOOP_TOL_MM ||
@@ -232,15 +231,15 @@ export function detectSquareJunctionDot(
  * writers can emit a true circle / cubic Bézier circle instead of a faceted polygon.
  */
 export function detectCircularFill(points: readonly Vec2[]): { readonly center: Vec2; readonly radius: number } | null {
-  if (points.length < 8) return null;
-  const last = points[points.length - 1]!;
-  const first = points[0]!;
-  const n = ptDist(first, last) < 1e-4 ? points.length - 1 : points.length;
+  const first = points[0];
+  const last = points.at(-1);
+  if (!first || !last || points.length < 8) return null;
+  const ring = ptDist(first, last) < 1e-4 ? points.slice(0, -1) : points;
+  const n = ring.length;
   if (n < 8) return null;
   let cx = 0;
   let cy = 0;
-  for (let i = 0; i < n; i++) {
-    const q = points[i]!;
+  for (const q of ring) {
     cx += q.x;
     cy += q.y;
   }
@@ -248,8 +247,7 @@ export function detectCircularFill(points: readonly Vec2[]): { readonly center: 
   cy /= n;
   let rSum = 0;
   const radii: number[] = [];
-  for (let i = 0; i < n; i++) {
-    const q = points[i]!;
+  for (const q of ring) {
     const r = Math.hypot(q.x - cx, q.y - cy);
     radii.push(r);
     rSum += r;
@@ -262,10 +260,9 @@ export function detectCircularFill(points: readonly Vec2[]): { readonly center: 
   }
   // Verify full 2π monotonic angular wrap with no large gap (excludes pie slices/arcs/quadrants).
   let totalSweep = 0;
-  let prevAngle = Math.atan2(points[0]!.y - cy, points[0]!.x - cx);
+  let prevAngle = Math.atan2(first.y - cy, first.x - cx);
   let sign = 0;
-  for (let i = 1; i <= n; i++) {
-    const q = points[i % n]!;
+  for (const [, q] of closedEdges(ring)) {
     const angle = Math.atan2(q.y - cy, q.x - cx);
     let delta = angle - prevAngle;
     while (delta > Math.PI) delta -= Math.PI * 2;

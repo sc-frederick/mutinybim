@@ -55,6 +55,7 @@ import { elementsOfKind } from "../store";
 import { formatScheduleCell } from "../schedules/cell-links";
 import { scheduleV2Paper } from "../schedules/paper";
 import { scheduleTable, type ScheduleTable } from "../schedules/schedule";
+import { closedEdges } from "../sequences";
 import { spaceOutlines } from "../spaces/space-geometry";
 import { spacesOnLevel } from "../spaces/space-index";
 import type { BimElement, ModelState, Vec2, ViewElement } from "../types";
@@ -115,20 +116,24 @@ type TextPrim = Extract<Primitive, { kind: "text" }>;
 
 type OwnerKind = "tag" | "space_label" | "part_mark" | "dimension" | "note" | "grid" | "element_tag" | "view";
 
-interface PrintedText {
+/** The element or drawing item that printed a text, or the view itself (marks, level heads, unattributed). */
+type Attribution =
+  | { readonly owner: string; readonly ownerKind: Exclude<OwnerKind, "view"> }
+  | { readonly owner: null; readonly ownerKind: "view" };
+
+const BY_VIEW: Attribution = { owner: null, ownerKind: "view" };
+
+type PrintedText = Attribution & {
   readonly text: string;
   readonly poly: readonly Vec2[];
   readonly center: Vec2;
   readonly box: { readonly minX: number; readonly minY: number; readonly maxX: number; readonly maxY: number };
-  /** Element or drawing item that printed it; null: the view itself (marks, level heads, unattributed). */
-  readonly owner: string | null;
-  readonly ownerKind: OwnerKind;
   readonly viewId: string | null;
   /** Viewport index on the sheet; -1 for sheet-level text. */
   readonly vp: number;
   /** A schedule cell's row: the elements it lists. */
   readonly rowIds?: readonly string[];
-}
+};
 
 const DEFAULT_TOLERANCE_MM = 0.3;
 /** Boxes crossing this far both ways (paper mm) collide. */
@@ -169,9 +174,7 @@ function centerOf(poly: readonly Vec2[]): Vec2 {
 function penetration(a: readonly Vec2[], b: readonly Vec2[]): number {
   let least = Infinity;
   for (const poly of [a, b]) {
-    for (let i = 0; i < poly.length; i++) {
-      const p = poly[i]!;
-      const q = poly[(i + 1) % poly.length]!;
+    for (const [p, q] of closedEdges(poly)) {
       const len = Math.hypot(q.x - p.x, q.y - p.y);
       if (len < 1e-9) continue;
       const nx = -(q.y - p.y) / len;
@@ -198,9 +201,9 @@ function penetration(a: readonly Vec2[], b: readonly Vec2[]): number {
   return least;
 }
 
-function printed(t: TextPrim, owner: string | null, ownerKind: OwnerKind, viewId: string | null, vp: number): PrintedText {
+function printed(t: TextPrim, by: Attribution, viewId: string | null, vp: number): PrintedText {
   const poly = estimatedTextBox(t);
-  return { text: t.text, poly, center: centerOf(poly), box: bboxOf(poly), owner, ownerKind, viewId, vp };
+  return { text: t.text, poly, center: centerOf(poly), box: bboxOf(poly), ...by, viewId, vp };
 }
 
 /**
@@ -214,7 +217,7 @@ function printed(t: TextPrim, owner: string | null, ownerKind: OwnerKind, viewId
  */
 function blockLines(model: ModelState, block: TextBlock, viewId: string | null, vp: number): PrintedText[] {
   const item = elementOf(model, block.itemId);
-  const note = item?.kind === "drawing_item" && item.shape === "text";
+  const by: Attribution = item?.kind === "drawing_item" && item.shape === "text" ? { owner: block.itemId, ownerKind: "note" } : BY_VIEW;
   const byParagraph = new Map<number, { parts: string[]; minX: number; minY: number; maxX: number; maxY: number }>();
   for (const line of block.layout.lines) {
     const text = line.pieces.filter((p) => !p.marker).map((p) => p.text).join("").trim();
@@ -238,7 +241,7 @@ function blockLines(model: ModelState, block: TextBlock, viewId: string | null, 
       { x: p.maxX, y: p.maxY },
       { x: p.minX, y: p.maxY },
     ].map((pt) => boxToPaper(block, pt));
-    out.push({ text: p.parts.join(" "), poly, center: centerOf(poly), box: bboxOf(poly), owner: note ? block.itemId : null, ownerKind: note ? "note" : "view", viewId, vp });
+    out.push({ text: p.parts.join(" "), poly, center: centerOf(poly), box: bboxOf(poly), ...by, viewId, vp });
   }
   return out;
 }
@@ -364,7 +367,8 @@ export function sheetProof(model: ModelState, sheetId: string, opts: SheetProofO
       if (opts.labelsOnly && !hasSheetNotes) continue;
       const rows = opts.labelsOnly ? [] : scheduleProof(model, view, frame, texts, findings);
       texts.forEach((t, i) => {
-        const cell = { ...printed(t, null, "view", view.id, vp), ...(rows[i] ? { rowIds: rows[i]! } : {}) };
+        const rowIds = rows[i];
+        const cell = { ...printed(t, BY_VIEW, view.id, vp), ...(rowIds ? { rowIds } : {}) };
         if (hasSheetNotes && t.text.trim()) scheduleCells.push(cell);
         if (!opts.labelsOnly) allTexts.push(cell);
       });
@@ -372,13 +376,10 @@ export function sheetProof(model: ModelState, sheetId: string, opts: SheetProofO
     }
 
     grids ??= gridIdsByLabel(model);
-    const owners = attribute(model, view, rawView, frame, texts, tags, index.itemsByOwner.get(view.id) ?? [], grids);
-    texts.forEach((t, i) => {
-      const o = owners[i]!;
-      const pt = printed(t, o.owner, o.kind, view.id, vp);
+    for (const pt of attributedTexts(model, view, rawView, frame, vp, texts, tags, index.itemsByOwner.get(view.id) ?? [], grids)) {
       allTexts.push(pt);
       labels.push(pt);
-    });
+    }
     // Notes in the view: one box each (their own lines are laid out together).
     for (const b of blocks) {
       const poly = noteBox(b.origin, b.layout.width, b.layout.height, b.rotation);
@@ -402,7 +403,7 @@ export function sheetProof(model: ModelState, sheetId: string, opts: SheetProofO
   }
   for (const p of scene.primitives) {
     if (p.kind !== "text" || viewTextKeys.has(key(p.text, p.at))) continue;
-    allTexts.push(printed(p, null, "view", null, -1));
+    allTexts.push(printed(p, BY_VIEW, null, -1));
   }
   const viewNotes = new Map<string | null, PrintedText>();
   for (const l of labels) if (l.ownerKind === "note") viewNotes.set(l.owner, l);
@@ -425,8 +426,7 @@ export function sheetProof(model: ModelState, sheetId: string, opts: SheetProofO
     views.push({ viewId, labels: mine.length, crowded: hit, dense: mine.length >= DENSE_VIEW_MIN_LABELS && hit >= DENSE_VIEW_CROWDED_SHARE * mine.length });
   });
   const denseIds = new Set(views.filter((v) => v.dense).map((v) => v.viewId));
-  for (let i = 0; i < findings.length; i++) {
-    const f = findings[i]!;
+  for (const [i, f] of findings.entries()) {
     if ((f.kind === "collision" || f.kind === "tight") && f.viewId && denseIds.has(f.viewId)) findings[i] = { ...f, dense: true };
   }
   if (!opts.labelsOnly && unitSystemOf(model) === "metric") {
@@ -487,20 +487,21 @@ function gridIdsByLabel(model: ModelState): Map<string, string> {
   return grids;
 }
 
-/** Which element or drawing item printed each text of one view. */
-function attribute(
+/** Each text of one view, with the element or drawing item that printed it. */
+function attributedTexts(
   model: ModelState,
   view: ViewElement,
   rawView: ViewElement,
   frame: ViewFrame,
+  vp: number,
   texts: readonly TextPrim[],
   tags: readonly { readonly elementId: string; readonly text: string; readonly at: Vec2 }[],
   items: readonly BimElement[],
   grids: ReadonlyMap<string, string>,
-): Array<{ owner: string | null; kind: OwnerKind }> {
+): PrintedText[] {
   const toPaper = (p: Vec2) => modelToPaper(frame, p);
-  const byKey = new Map<string, Array<{ owner: string; kind: OwnerKind }>>();
-  const pushKey = (k: string, entry: { owner: string; kind: OwnerKind }) => {
+  const byKey = new Map<string, Attribution[]>();
+  const pushKey = (k: string, entry: Attribution) => {
     const list = byKey.get(k);
     if (list) list.push(entry);
     else byKey.set(k, [entry]);
@@ -514,11 +515,11 @@ function attribute(
     } catch {
       continue;
     }
-    for (const p of prims) if (p.kind === "text") pushKey(key(p.text, p.at), { owner: item.id, kind: "tag" });
+    for (const p of prims) if (p.kind === "text") pushKey(key(p.text, p.at), { owner: item.id, ownerKind: "tag" });
   }
   for (const t of tags) {
     const k = key(t.text, t.at);
-    if (!byKey.has(k)) pushKey(k, { owner: t.elementId, kind: "element_tag" });
+    if (!byKey.has(k)) pushKey(k, { owner: t.elementId, ownerKind: "element_tag" });
   }
 
   // Default space labels: shared layout primitive transformed through the viewport's exact frame (rotation-aware).
@@ -537,22 +538,24 @@ function attribute(
   }
   const marks = isPlan(view) ? safeMarks(model, rawView, frame) : [];
 
-  return texts.map((t) => {
-    if (t.noteId) return { owner: t.noteId, kind: "dimension" as const };
+  const attributionOf = (t: TextPrim): Attribution => {
+    if (t.noteId) return { owner: t.noteId, ownerKind: "dimension" };
     const hits = byKey.get(key(t.text, t.at));
-    if (hits && hits.length > 0) return hits.length > 1 ? hits.shift()! : hits[0]!;
+    const hit = hits && hits.length > 1 ? hits.shift() : hits?.[0];
+    if (hit) return hit;
     const up = t.text.trim().toUpperCase();
     const space = spaceAt.find((s) => s.lines.some((l) => l.up === up && Math.hypot(l.at.x - t.at.x, l.at.y - t.at.y) < 0.05));
-    if (space) return { owner: space.id, kind: "space_label" as const };
+    if (space) return { owner: space.id, ownerKind: "space_label" };
     const c = centerOf(estimatedTextBox(t));
     const mark = marks.find((m) => m.text === t.text && c.x >= m.box.min.x - 1 && c.x <= m.box.max.x + 1 && c.y >= m.box.min.y - 1 && c.y <= m.box.max.y + 1);
-    if (mark) return { owner: mark.partId, kind: "part_mark" as const };
+    if (mark) return { owner: mark.partId, ownerKind: "part_mark" };
     const near = tags.find((g) => g.text === t.text && Math.hypot(g.at.x - t.at.x, g.at.y - t.at.y) < 6);
-    if (near) return { owner: near.elementId, kind: "element_tag" as const };
+    if (near) return { owner: near.elementId, ownerKind: "element_tag" };
     const grid = grids.get(t.text);
-    if (grid && t.bold) return { owner: grid, kind: "grid" as const };
-    return { owner: null, kind: "view" as const };
-  });
+    if (grid && t.bold) return { owner: grid, ownerKind: "grid" };
+    return BY_VIEW;
+  };
+  return texts.map((t) => printed(t, attributionOf(t), view.id, vp));
 }
 
 function safeMarks(model: ModelState, view: ViewElement, frame: ViewFrame) {
@@ -567,11 +570,10 @@ function safeMarks(model: ModelState, view: ViewElement, frame: ViewFrame) {
 function overlaps(labels: readonly PrintedText[], scheduleCells: PrintedText[], tol: number, findings: SheetProofFinding[]): Set<PrintedText> {
   const crowded = new Set<PrintedText>();
   const sorted = [...labels].sort((a, b) => a.box.minX - b.box.minX);
-  for (let i = 0; i < sorted.length; i++) {
-    const a = sorted[i]!;
-    for (let j = i + 1; j < sorted.length; j++) {
-      const b = sorted[j]!;
-      if (b.box.minX > a.box.maxX - tol) break;
+  for (const [i, a] of sorted.entries()) {
+    for (let j = i + 1; ; j++) {
+      const b = sorted[j];
+      if (!b || b.box.minX > a.box.maxX - tol) break;
       compare(a, b);
     }
   }
@@ -699,7 +701,7 @@ function tagValueProof(model: ModelState, view: ViewElement, labels: readonly Pr
     if (l.ownerKind !== "tag" || l.text.trim() !== "?") continue;
     const item = elementOf(model, l.owner);
     const hostId = item?.kind === "drawing_item" ? item.tag?.elementId : undefined;
-    findings.push({ kind: "value_mismatch", ids: [l.owner!, ...(hostId ? [hostId] : [])], at: round(l.center), message: `tag prints "?" in view ${view.id}: its host has no value for the field the tag names` });
+    findings.push({ kind: "value_mismatch", ids: [l.owner, ...(hostId ? [hostId] : [])], at: round(l.center), message: `tag prints "?" in view ${view.id}: its host has no value for the field the tag names` });
   }
   const tagEls = elementsOfKind(model.elements, "tag");
   if (tagEls.length === 0) return;

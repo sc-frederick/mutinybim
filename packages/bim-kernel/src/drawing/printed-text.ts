@@ -16,23 +16,18 @@ export function usesCourier(family?: string): boolean {
 }
 
 /** Estimated paper box of a text primitive: glyph-width estimate by cap height, turned with the text. */
-export function estimatedTextBox(t: Pick<TextPrim, "text" | "at" | "size" | "anchor" | "bold" | "rotate" | "vAlign" | "fontFamily">): Vec2[] {
+export function estimatedTextBox(t: Pick<TextPrim, "text" | "at" | "size" | "anchor" | "bold" | "rotate" | "vAlign" | "fontFamily">): [Vec2, Vec2, Vec2, Vec2] {
   const estimated = estimateTextWidthMm(t.text, t.size, t.bold === true) / WIDTH_MARGIN;
   // Courier advances each glyph by 0.6 em. Keep the wider estimate for a
   // proportional fallback on screen, especially for wide capital letters.
   const w = usesCourier(t.fontFamily) ? Math.max(estimated, t.text.length * 0.6 * t.size / STANDARD_SHEET_CAP_RATIO) : estimated;
   const x0 = t.anchor === "start" ? 0 : t.anchor === "middle" ? -w / 2 : -w;
   const y0 = t.vAlign === "middle" ? -t.size / 2 : -t.size;
-  const local: Vec2[] = [
-    { x: x0, y: y0 },
-    { x: x0 + w, y: y0 },
-    { x: x0 + w, y: y0 + t.size },
-    { x: x0, y: y0 + t.size },
-  ];
   const rad = ((t.rotate ?? 0) * Math.PI) / 180;
   const c = Math.cos(rad);
   const s = Math.sin(rad);
-  return local.map((p) => ({ x: t.at.x + p.x * c - p.y * s, y: t.at.y + p.x * s + p.y * c }));
+  const corner = (x: number, y: number): Vec2 => ({ x: t.at.x + x * c - y * s, y: t.at.y + x * s + y * c });
+  return [corner(x0, y0), corner(x0 + w, y0), corner(x0 + w, y0 + t.size), corner(x0, y0 + t.size)];
 }
 
 type Box = { x0: number; y0: number; x1: number; y1: number };

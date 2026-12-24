@@ -6,6 +6,7 @@ import { planDisplayFor } from "../categories/symbols";
 import { DETAIL_LEVELS, type DetailLevel } from "../part-model/schema";
 import { isSolidProgramModel } from "../part-model/schema-3";
 import { partSymbolLines } from "../part-model/symbols";
+import { closedEdges, consecutivePairs, polylineEdges } from "../sequences";
 import type { ModelState, PartInstance, PartTypeElement, Vec2 } from "../types";
 
 /**
@@ -66,8 +67,7 @@ function scaleSymbolPrimitive(s: ResolvedSymbol, k: number): ResolvedSymbol {
 function scaleLocalSymbols(rawSymbols: readonly ResolvedSymbol[], viewScale: number, symbolScale: number): readonly ResolvedSymbol[] {
   let maxFloorPaper = 0;
   let hasPaper = false;
-  for (let i = 0; i < rawSymbols.length; i++) {
-    const s = rawSymbols[i]!;
+  for (const s of rawSymbols) {
     if (s.units === "paper") {
       hasPaper = true;
     } else if (s.minPaperMm !== undefined && s.minPaperMm > maxFloorPaper) {
@@ -80,8 +80,7 @@ function scaleLocalSymbols(rawSymbols: readonly ResolvedSymbol[], viewScale: num
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
-    for (let i = 0; i < rawSymbols.length; i++) {
-      const s = rawSymbols[i]!;
+    for (const s of rawSymbols) {
       if (s.units === "paper") continue;
       switch (s.kind) {
         case "rect": {
@@ -121,8 +120,7 @@ function scaleLocalSymbols(rawSymbols: readonly ResolvedSymbol[], viewScale: num
           break;
         }
         case "polyline":
-          for (let j = 0; j < s.points.length; j++) {
-            const pt = s.points[j]!;
+          for (const pt of s.points) {
             if (pt.x < minX) minX = pt.x;
             if (pt.x > maxX) maxX = pt.x;
             if (pt.y < minY) minY = pt.y;
@@ -143,12 +141,7 @@ function scaleLocalSymbols(rawSymbols: readonly ResolvedSymbol[], viewScale: num
   }
   const paperK = viewScale * symbolScale;
   if (modelBoost === 1 && (!hasPaper || paperK === 1)) return rawSymbols;
-  const out = new Array<ResolvedSymbol>(rawSymbols.length);
-  for (let i = 0; i < rawSymbols.length; i++) {
-    const s = rawSymbols[i]!;
-    out[i] = scaleSymbolPrimitive(s, s.units === "paper" ? paperK : modelBoost);
-  }
-  return out;
+  return rawSymbols.map((s) => scaleSymbolPrimitive(s, s.units === "paper" ? paperK : modelBoost));
 }
 
 export function lineEndpoints(s: Extract<ResolvedSymbol, { kind: "line" }>, w: (q: Vec2) => Vec2): readonly [Vec2, Vec2] {
@@ -239,10 +232,7 @@ export function resolvePartPlan(
           growBox(bb, { x: c.x - p.radius, y: c.y - p.radius });
           growBox(bb, { x: c.x + p.radius, y: c.y + p.radius });
         } else if (p.kind === "extrusion" && p.profile.length >= 3) {
-          const pts = p.profile.map(w);
-          for (let i = 0; i < pts.length; i++) {
-            const a = pts[i]!;
-            const b = pts[(i + 1) % pts.length]!;
+          for (const [a, b] of closedEdges(p.profile.map(w))) {
             bodyOutline.push({ kind: "seg", a, b });
             growBox(bb, a);
           }
@@ -255,9 +245,9 @@ export function resolvePartPlan(
               w({ x: b.max[0], y: b.max[1] }),
               w({ x: b.min[0], y: b.max[1] }),
             ];
-            for (let i = 0; i < 4; i++) {
-              bodyOutline.push({ kind: "seg", a: corners[i]!, b: corners[(i + 1) % 4]! });
-              growBox(bb, corners[i]!);
+            for (const [a, b] of closedEdges(corners)) {
+              bodyOutline.push({ kind: "seg", a, b });
+              growBox(bb, a);
             }
           }
         }
@@ -308,10 +298,10 @@ export function partPlanOutline(
       }
       case "arc": {
         const pts = arcPolyline(s.center, s.radius, s.startDeg, s.sweepDeg).map(w);
-        for (let i = 0; i + 1 < pts.length; i++) {
-          outline.push({ kind: "seg", a: pts[i]!, b: pts[i + 1]! });
-          growBox(bb, pts[i]!);
-          growBox(bb, pts[i + 1]!);
+        for (const [a, b] of consecutivePairs(pts)) {
+          outline.push({ kind: "seg", a, b });
+          growBox(bb, a);
+          growBox(bb, b);
         }
         break;
       }
@@ -324,12 +314,11 @@ export function partPlanOutline(
       }
       case "polyline": {
         const pts = s.points.map(w);
-        for (let i = 0; i + 1 < pts.length; i++) {
-          outline.push({ kind: "seg", a: pts[i]!, b: pts[i + 1]! });
-          growBox(bb, pts[i]!);
-          growBox(bb, pts[i + 1]!);
+        for (const [a, b] of polylineEdges(pts, s.closed && pts.length > 2)) {
+          outline.push({ kind: "seg", a, b });
+          growBox(bb, a);
+          growBox(bb, b);
         }
-        if (s.closed && pts.length > 2) outline.push({ kind: "seg", a: pts[pts.length - 1]!, b: pts[0]! });
         break;
       }
       case "text": {

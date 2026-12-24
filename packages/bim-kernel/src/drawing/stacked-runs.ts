@@ -72,6 +72,8 @@ export interface StackedRunLayoutInput {
 }
 
 interface SingleRunInfo {
+  /** Its place among the view's runs: a stack is grouped from its first run. */
+  readonly index: number;
   readonly el: RunSegment;
   /** Endpoint with smaller projection along canonical `u`. */
   readonly a: Vec2;
@@ -166,6 +168,10 @@ function queryGrid<T>(grid: Map<string, T[]>, minX: number, minY: number, maxX: 
   return out;
 }
 
+function hasPair<T>(items: T[]): items is [T, T, ...T[]] {
+  return items.length >= 2;
+}
+
 function vecEq(a: Vec2 | undefined, b: Vec2 | undefined): boolean {
   const ax = a?.x ?? 0;
   const ay = a?.y ?? 0;
@@ -198,7 +204,7 @@ export function computePlanRunLayout(input: StackedRunLayoutInput): StackedRunLa
   const cellSize = Math.max(500, stackTolMm * 4);
 
   const singleRuns: SingleRunInfo[] = [];
-  const runGrid = new Map<string, number[]>();
+  const runGrid = new Map<string, SingleRunInfo[]>();
   const wallGrid = new Map<string, WallInfo[]>();
   const partGrid = new Map<string, Vec2[]>();
 
@@ -257,9 +263,9 @@ export function computePlanRunLayout(input: StackedRunLayoutInput): StackedRunLa
     const maxX = Math.max(a.x, b.x) + stackTolMm;
     const minY = Math.min(a.y, b.y) - stackTolMm;
     const maxY = Math.max(a.y, b.y) + stackTolMm;
-    const idx = singleRuns.length;
-    singleRuns.push({ el, a, b, u, n, len, z, zRel, minX, maxX, minY, maxY });
-    addToGrid(runGrid, minX, minY, maxX, maxY, cellSize, idx);
+    const run: SingleRunInfo = { index: singleRuns.length, el, a, b, u, n, len, z, zRel, minX, maxX, minY, maxY };
+    singleRuns.push(run);
+    addToGrid(runGrid, minX, minY, maxX, maxY, cellSize, run);
   }
 
   if (singleRuns.length < 2) return EMPTY_LAYOUT;
@@ -269,18 +275,16 @@ export function computePlanRunLayout(input: StackedRunLayoutInput): StackedRunLa
   const groupedSegmentIds = new Set<string>();
   const assigned = new Set<string>();
 
-  for (let i = 0; i < singleRuns.length; i++) {
-    const r0 = singleRuns[i]!;
+  for (const r0 of singleRuns) {
     if (assigned.has(r0.el.id)) continue;
 
-    const neighborIndices = queryGrid(runGrid, r0.minX, r0.minY, r0.maxX, r0.maxY, cellSize);
+    const neighbors = queryGrid(runGrid, r0.minX, r0.minY, r0.maxX, r0.maxY, cellSize);
     const group: SingleRunInfo[] = [r0];
     let sharedLo = 0;
     let sharedHi = r0.len;
 
-    for (const j of neighborIndices) {
-      if (j <= i) continue;
-      const r1 = singleRuns[j]!;
+    for (const r1 of neighbors) {
+      if (r1.index <= r0.index) continue;
       if (assigned.has(r1.el.id)) continue;
       const sameSystem = r1.el.systemId === r0.el.systemId;
       if (sameSystem && Math.abs(r1.z - r0.z) < SAME_SYSTEM_MIN_DZ_MM) continue;
@@ -303,7 +307,7 @@ export function computePlanRunLayout(input: StackedRunLayoutInput): StackedRunLa
       }
     }
 
-    if (group.length < 2) continue;
+    if (!hasPair(group)) continue;
 
     // Guard against fanning a multi-column same-system array (e.g. a 3×2 parallel bank) onto its own adjacent columns.
     const allSameSystem = group.every((item) => item.el.systemId === r0.el.systemId);
@@ -318,8 +322,7 @@ export function computePlanRunLayout(input: StackedRunLayoutInput): StackedRunLa
         cellSize,
       );
       const groupSet = new Set(group.map((g) => g.el.id));
-      const hasAdjacentSiblingColumn = nearby.some((idx) => {
-        const s = singleRuns[idx]!;
+      const hasAdjacentSiblingColumn = nearby.some((s) => {
         if (groupSet.has(s.el.id) || s.el.systemId !== r0.el.systemId) return false;
         if (Math.abs(r0.u.x * s.u.x + r0.u.y * s.u.y) < PARALLEL_DOT_MIN) return false;
         const pd = Math.abs((s.a.x - r0.a.x) * r0.n.x + (s.a.y - r0.a.y) * r0.n.y);
@@ -332,6 +335,8 @@ export function computePlanRunLayout(input: StackedRunLayoutInput): StackedRunLa
     }
 
     group.sort((x, y) => y.z - x.z || x.el.systemId.localeCompare(y.el.systemId) || x.el.id.localeCompare(y.el.id));
+    const [primary, second] = group;
+
     for (const item of group) {
       assigned.add(item.el.id);
       groupedSegmentIds.add(item.el.id);
@@ -401,8 +406,7 @@ export function computePlanRunLayout(input: StackedRunLayoutInput): StackedRunLa
       const sideSign = plusScore !== minusScore ? (plusScore < minusScore ? 1 : -1) : avgPerp < -10 ? -1 : 1;
       const baseClear = hostWall.halfThickness + Math.max(0.9 * scale, offsetStepMm * 0.65);
 
-      for (let idx = 0; idx < group.length; idx++) {
-        const item = group[idx]!;
+      for (const [idx, item] of group.entries()) {
         const itemPerp = (item.a.x - hostWall.el.start.x) * r0.n.x + (item.a.y - hostWall.el.start.y) * r0.n.y;
         const targetPerp = sideSign * (baseClear + idx * offsetStepMm);
         const delta = targetPerp - itemPerp;
@@ -432,8 +436,7 @@ export function computePlanRunLayout(input: StackedRunLayoutInput): StackedRunLa
       const groupSet = new Set(group.map((g) => g.el.id));
       let plusNeighbors = 0;
       let minusNeighbors = 0;
-      for (const idx of nearby) {
-        const s = singleRuns[idx]!;
+      for (const s of nearby) {
         if (groupSet.has(s.el.id)) continue;
         if (Math.abs(r0.u.x * s.u.x + r0.u.y * s.u.y) < PARALLEL_DOT_MIN) continue;
         const ta = (s.a.x - r0.a.x) * r0.u.x + (s.a.y - r0.a.y) * r0.u.y;
@@ -443,8 +446,6 @@ export function computePlanRunLayout(input: StackedRunLayoutInput): StackedRunLa
         if (pd > 1 && pd <= bandExpand) plusNeighbors++;
         else if (pd < -1 && pd >= -bandExpand) minusNeighbors++;
       }
-      const primary = group[0]!;
-      const second = group[1]!;
       const secondPerp = (second.a.x - primary.a.x) * r0.n.x + (second.a.y - primary.a.y) * r0.n.y;
       const firstSign =
         plusNeighbors !== minusNeighbors
@@ -456,8 +457,7 @@ export function computePlanRunLayout(input: StackedRunLayoutInput): StackedRunLa
             : 1;
 
       let outerSigned = 0;
-      for (let idx = 0; idx < group.length; idx++) {
-        const item = group[idx]!;
+      for (const [idx, item] of group.entries()) {
         const slot =
           idx === 0
             ? 0

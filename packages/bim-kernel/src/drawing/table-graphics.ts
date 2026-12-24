@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { closedEdges } from "../sequences";
 import type { Vec2 } from "../types";
 import type { Pen, Primitive } from "./sheet";
 
@@ -214,15 +215,7 @@ export function pushKeynoteBadgePrimitives(
       { x: center.x - hw + bevel, y: center.y + hh },
       { x: center.x - hw, y: center.y },
     ];
-    for (let i = 0; i < pts.length; i++) {
-      prims.push({
-        kind: "line",
-        a: pts[i]!,
-        b: pts[(i + 1) % pts.length]!,
-        pen: "thin",
-        ...owner,
-      });
-    }
+    for (const [a, b] of closedEdges(pts)) prims.push({ kind: "line", a, b, pen: "thin", ...owner });
   }
 
   prims.push({

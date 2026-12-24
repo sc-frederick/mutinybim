@@ -159,13 +159,15 @@ export function fitTitleBlockText(text: string, spec: TitleBlockFitSpec): TitleB
   const width = (s: string) => titleBlockTextWidthMm(s, size, spec.bold, spec.capRatio);
   const lines: string[] = [];
   let line = "";
-  let rest = 0;
-  for (; rest < words.length; rest++) {
-    const word = words[rest]!;
+  let rest = words.length;
+  for (const [i, word] of words.entries()) {
     const next = line ? `${line} ${word}` : word;
     if (!line || width(next) <= spec.widthMm + EPS) line = next;
     else {
-      if (lines.length + 1 >= allowed) break;
+      if (lines.length + 1 >= allowed) {
+        rest = i;
+        break;
+      }
       const shown = cutShort(line, size, spec);
       if (shown) lines.push(shown);
       line = word;
