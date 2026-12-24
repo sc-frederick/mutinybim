@@ -82,6 +82,11 @@ function readChangesets(raw: unknown, after: number, problems: string[]): Change
   return raw as Changeset[];
 }
 
+/** Whether a sign-off has the shape its hash is taken over. The hash then proves the fields are the ones signed. */
+function isSignoffRecord(r: unknown): r is SignoffRecord {
+  return isRecord(r) && wholeAtLeast(r.seq, 1) && typeof r.recordKind === "string" && typeof r.prevHash === "string" && typeof r.recordHash === "string" && isRecord(r.payload);
+}
+
 function readSignoffs(raw: unknown, problems: string[]): SignoffRecord[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) {
@@ -89,13 +94,11 @@ function readSignoffs(raw: unknown, problems: string[]): SignoffRecord[] {
     return [];
   }
   const out: SignoffRecord[] = [];
-  raw.forEach((r, i) => {
-    if (!isRecord(r) || !wholeAtLeast(r.seq, 1) || typeof r.recordKind !== "string" || typeof r.prevHash !== "string" || typeof r.recordHash !== "string" || !isRecord(r.payload)) {
+  raw.forEach((record: unknown, i) => {
+    if (!isSignoffRecord(record)) {
       problems.push(`sign-off record ${i + 1} needs its sequence, kind, payload and hashes`);
       return;
     }
-    // Shape checked; the hash below proves the fields are the ones signed.
-    const record = r as unknown as SignoffRecord;
     let hash: string | null = null;
     try {
       hash = signoffRecordHash(record.prevHash, signoffFields(record));

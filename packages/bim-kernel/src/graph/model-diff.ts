@@ -72,12 +72,11 @@ function isLiveElement(el: BimElement | null | undefined): el is BimElement {
 }
 
 function recordLabel(el: BimElement): string {
-  const rec = el as unknown as Record<string, unknown>;
-  const mark = typeof rec.mark === "string" && rec.mark.trim() ? rec.mark.trim() : "";
-  const number = typeof rec.number === "string" && rec.number.trim() ? rec.number.trim() : "";
-  const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "";
-  const title = typeof rec.title === "string" && rec.title.trim() ? rec.title.trim() : "";
-  const label = typeof rec.label === "string" && rec.label.trim() ? rec.label.trim() : "";
+  const text = (field: string): string => {
+    const value: unknown = Reflect.get(el, field);
+    return typeof value === "string" ? value.trim() : "";
+  };
+  const mark = text("mark"), number = text("number"), name = text("name"), title = text("title"), label = text("label");
   if (mark && name) return `${mark} — ${name}`;
   if (number && name) return `${number} — ${name}`;
   return mark || number || name || title || label || el.id;
@@ -161,21 +160,20 @@ export function compareModelSnapshots(
     const rawAfter = afterElements[id];
     const liveBefore = isLiveElement(rawBefore);
     const liveAfter = isLiveElement(rawAfter);
-    if (!liveBefore && !liveAfter) continue;
-
-    if (!liveBefore && liveAfter) {
+    if (!liveBefore) {
+      if (!liveAfter) continue;
       const cleanAfter = withoutPrivateNote(rawAfter, null);
       added.push({ id, kind: cleanAfter.kind, label: recordLabel(cleanAfter), status: "added", fields: [] });
       continue;
     }
-    if (liveBefore && !liveAfter) {
+    if (!liveAfter) {
       const cleanBefore = withoutPrivateNote(rawBefore, null);
       removed.push({ id, kind: cleanBefore.kind, label: recordLabel(cleanBefore), status: "removed", fields: [] });
       continue;
     }
 
-    const cleanBefore = withoutPrivateNote(rawBefore!, null);
-    const cleanAfter = withoutPrivateNote(rawAfter!, null);
+    const cleanBefore = withoutPrivateNote(rawBefore, null);
+    const cleanAfter = withoutPrivateNote(rawAfter, null);
     const fields: ElementFieldDiff[] = [];
     collectFieldDiffs(cleanBefore, cleanAfter, "", fields, maxFields);
     if (fields.length > 0) {

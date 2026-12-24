@@ -177,4 +177,11 @@ describe("computeGanttSchedule & previewStageCascadeShift (CPM + edge cases)", (
     );
     expect(cycleDownstream.updates).toHaveLength(0);
   });
+
+  it("answers a shift of nothing, or one blocked by a cycle, without reading the dates", () => {
+    // A damaged file can hold a number where the date's text belongs.
+    const damaged: ConstructionStageElement = JSON.parse(JSON.stringify(makeStage("w", "A", 0, { dependencies: [{ predecessorId: "w", type: "FS" }] })).replace('"order":0', '"order":0,"plannedStart":20260101'));
+    expect(previewStageCascadeShift([damaged], "w", 0)).toEqual({ rootStageId: "w", requestedDeltaDays: 0, updates: [] });
+    expect(previewStageCascadeShift([damaged], "w", 1)).toEqual({ rootStageId: "w", requestedDeltaDays: 1, updates: [], blockedByCycle: true });
+  });
 });

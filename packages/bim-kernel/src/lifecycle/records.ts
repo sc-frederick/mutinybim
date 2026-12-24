@@ -2,6 +2,7 @@ import type { AuthorRef } from "../authorship/types";
 import type { BasisId } from "../basis/types";
 import { registerKernelKindRows, type ElementKindItem } from "../registry/element-kind-point";
 import { registerSchemaStep, schemaSteps, stepAllowed, type SchemaStep } from "../schema-version/registry";
+import { readStored } from "../stored-record";
 import type { BimElement, ModelElementBase } from "../types";
 
 /**
@@ -173,27 +174,38 @@ const isText = (v: unknown): v is string => typeof v === "string" && v.length > 
 const texts = (v: unknown): v is readonly string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 const wholes = (v: unknown): v is readonly number[] => Array.isArray(v) && v.every((x) => Number.isSafeInteger(x));
 
+/** A gate body as stored: an older one may have no purpose or label. */
+type StoredGateBody = Omit<GateBody, "purpose" | "label"> & Partial<Pick<GateBody, "purpose" | "label">>;
+
+function isStoredGateBody(raw: unknown, refuse: (reason: string) => false): raw is StoredGateBody {
+  if (!isRecord(raw)) return refuse("a gate must be an object");
+  if (!isText(raw.stageId)) return refuse("a gate names its stage");
+  if (!isRecord(raw.stageSet) || !isText(raw.stageSet.id) || typeof raw.stageSet.version !== "string") return refuse(`gate ${raw.stageId} names no stage list`);
+  if (!isText(raw.lineageId) || !Number.isSafeInteger(raw.revision) || !isText(raw.stateDigest)) return refuse(`gate ${raw.stageId} needs its copy, revision and state digest`);
+  if (!texts(raw.issuedSetRefs) || !wholes(raw.signoffSeqs) || !texts(raw.dispositionIds)) return refuse(`gate ${raw.stageId}'s issued sets, sign-offs and dispositions must be lists`);
+  if (!isRecord(raw.totals) || !isRecord(raw.totals.quantities) || !Array.isArray(raw.totals.quantities.lines)) return refuse(`gate ${raw.stageId} has no quantity totals`);
+  if (!isRecord(raw.frozenBy) || !isText(raw.frozenBy.subject) || !isText(raw.frozenAt)) return refuse(`gate ${raw.stageId} needs who froze it and when`);
+  return true;
+}
+
 /** A stored gate body, checked; unknown fields kept. The reason in words when it isn't one. */
 export function readGateBody(raw: unknown): { readonly ok: true; readonly value: GateBody } | { readonly ok: false; readonly reason: string } {
-  if (!isRecord(raw)) return { ok: false, reason: "a gate must be an object" };
-  if (!isText(raw.stageId)) return { ok: false, reason: "a gate names its stage" };
-  if (!isRecord(raw.stageSet) || !isText(raw.stageSet.id) || typeof raw.stageSet.version !== "string") return { ok: false, reason: `gate ${raw.stageId} names no stage list` };
-  if (!isText(raw.lineageId) || !Number.isSafeInteger(raw.revision) || !isText(raw.stateDigest)) return { ok: false, reason: `gate ${raw.stageId} needs its copy, revision and state digest` };
-  if (!texts(raw.issuedSetRefs) || !wholes(raw.signoffSeqs) || !texts(raw.dispositionIds)) return { ok: false, reason: `gate ${raw.stageId}'s issued sets, sign-offs and dispositions must be lists` };
-  if (!isRecord(raw.totals) || !isRecord(raw.totals.quantities) || !Array.isArray(raw.totals.quantities.lines)) return { ok: false, reason: `gate ${raw.stageId} has no quantity totals` };
-  if (!isRecord(raw.frozenBy) || !isText(raw.frozenBy.subject) || !isText(raw.frozenAt)) return { ok: false, reason: `gate ${raw.stageId} needs who froze it and when` };
-  return { ok: true, value: { purpose: "stage", label: raw.stageId, ...raw } as unknown as GateBody };
+  const read = readStored(raw, isStoredGateBody);
+  return read.ok ? { ok: true, value: { purpose: "stage", label: read.value.stageId, ...read.value } } : read;
 }
 
 export function isGateRecord(el: { readonly kind: string } | undefined): el is GateElement {
   return el !== undefined && el.kind === GATE_KIND && readGateBody((el as Raw).gate).ok && isText((el as Raw).digest);
 }
 
+function isStagePlanBody(raw: unknown): raw is StagePlanBody {
+  if (!isRecord(raw) || !isRecord(raw.stageSet) || !isText(raw.stageSet.id) || typeof raw.stageSet.version !== "string") return false;
+  return raw.currentStageId === undefined || isText(raw.currentStageId);
+}
+
 /** A stored stage plan, checked; null when it isn't one. */
 export function readStagePlan(raw: unknown): StagePlanBody | null {
-  if (!isRecord(raw) || !isRecord(raw.stageSet) || !isText(raw.stageSet.id) || typeof raw.stageSet.version !== "string") return null;
-  if (raw.currentStageId !== undefined && !isText(raw.currentStageId)) return null;
-  return raw as unknown as StagePlanBody;
+  return isStagePlanBody(raw) ? raw : null;
 }
 
 /** The model's stage plan, or null when none is recorded (the default stages, first stage). */

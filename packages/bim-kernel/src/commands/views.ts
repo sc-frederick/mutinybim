@@ -2040,8 +2040,9 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
             checkViewGraphicsPatch(vt, command.props, tpl.id);
           }
         }
-        if (command.name !== undefined) {
-          const clash = docs().viewTemplates.find((t) => t.id !== tpl.id && t.name.trim().toLowerCase() === command.name!.trim().toLowerCase());
+        const { name } = command;
+        if (name !== undefined) {
+          const clash = docs().viewTemplates.find((t) => t.id !== tpl.id && t.name.trim().toLowerCase() === name.trim().toLowerCase());
           if (clash) fail(`A view template named "${clash.name}" already exists. Pick another name.`, [clash.id], "already_exists");
         }
         const nextProps = command.props ? (mergeProps(tpl.props as ViewProps, command.props) as ViewTemplateProps) : tpl.props;

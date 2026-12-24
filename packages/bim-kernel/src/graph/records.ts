@@ -1,12 +1,12 @@
 import { parseJurisdiction } from "../jurisdiction";
 import { registerSchemaStep, schemaSteps, stepAllowed, type SchemaStep } from "../schema-version/registry";
+import { readStored } from "../stored-record";
 import type { BimElement } from "../types";
 import { filterPrivateNotesFor } from "./record-bedrock";
 import {
   GRAPH_DETERMINATIONS_FEATURE,
   GRAPH_REQUIREMENT_STATES_FEATURE,
   GRAPH_RULES_FEATURE,
-  type Applicability,
   type DeterminationBody,
   type DeterminationElement,
   type InputRef,
@@ -14,7 +14,6 @@ import {
   type ObservationElement,
   type RequirementStateBody,
   type RequirementStateElement,
-  type RequirementTemplate,
   type RuleElement,
   type RuleRecord,
   KNOWN_REQUIREMENT_ANCHORS,
@@ -155,14 +154,22 @@ export function isRequirementStateRecord(el: { readonly kind: string } | undefin
  * no command of this release writes one; a newer peer's observations survive.
  */
 export function readObservationBody(raw: unknown): ReadResult<ObservationBody> {
-  if (!isRecord(raw)) return bad("an observation must be an object");
+  const read = readStored(raw, isStoredObservation);
+  return read.ok ? { ok: true, value: { note: "", attachments: [], ...read.value } } : read;
+}
+
+/** An observation as stored: one with no note or attachments may leave them out. */
+type StoredObservation = Omit<ObservationBody, "note" | "attachments"> & Partial<Pick<ObservationBody, "note" | "attachments">>;
+
+function isStoredObservation(raw: unknown, refuse: (reason: string) => false): raw is StoredObservation {
+  if (!isRecord(raw)) return refuse("an observation must be an object");
   const subject = raw.subject;
-  if (!isRecord(subject) || !isText(subject.kind)) return bad("an observation needs a subject with a kind");
-  if (!isText(raw.observedBy) || !isText(raw.at)) return bad("an observation needs who observed it and when");
-  if (!isText(raw.result)) return bad("an observation needs a result");
-  if (raw.note !== undefined && !isText(raw.note)) return bad("an observation's note must be text");
-  if (raw.attachments !== undefined && !Array.isArray(raw.attachments)) return bad("an observation's attachments must be a list");
-  return { ok: true, value: { note: "", attachments: [], ...raw } as unknown as ObservationBody };
+  if (!isRecord(subject) || !isText(subject.kind)) return refuse("an observation needs a subject with a kind");
+  if (!isText(raw.observedBy) || !isText(raw.at)) return refuse("an observation needs who observed it and when");
+  if (!isText(raw.result)) return refuse("an observation needs a result");
+  if (raw.note !== undefined && !isText(raw.note)) return refuse("an observation's note must be text");
+  if (raw.attachments !== undefined && !Array.isArray(raw.attachments)) return refuse("an observation's attachments must be a list");
+  return true;
 }
 
 export function isObservationRecord(el: { readonly kind: string } | undefined): el is ObservationElement {
@@ -178,16 +185,20 @@ export function isRuleRecordElement(el: { readonly kind: string } | undefined): 
   return el !== undefined && el.kind === "rule" && readRuleRecord((el as Raw).rule).ok;
 }
 
+function isRequirementStateBody(raw: unknown, refuse: (reason: string) => false): raw is RequirementStateBody {
+  if (!isRecord(raw)) return refuse("a requirement state must be an object");
+  if (!isText(raw.requirementId) || raw.requirementId.length === 0) return refuse("a requirement state names its requirement");
+  if (!isText(raw.status)) return refuse(`the state of ${raw.requirementId} needs a status`);
+  if (raw.value !== undefined && !isScalar(raw.value)) return refuse(`the state of ${raw.requirementId} has a value that isn't a number, text or yes/no`);
+  if (!isText(raw.reason) || !isText(raw.by)) return refuse(`the state of ${raw.requirementId} needs a reason and who set it`);
+  if (raw.publicNote !== undefined && !isText(raw.publicNote)) return refuse(`the state of ${raw.requirementId}'s publicNote must be text`);
+  if (raw.privateNote !== undefined && !isText(raw.privateNote)) return refuse(`the state of ${raw.requirementId}'s privateNote must be text`);
+  return true;
+}
+
 /** A stored requirement state, checked; unknown fields kept. */
 export function readRequirementStateBody(raw: unknown): ReadResult<RequirementStateBody> {
-  if (!isRecord(raw)) return bad("a requirement state must be an object");
-  if (!isText(raw.requirementId) || raw.requirementId.length === 0) return bad("a requirement state names its requirement");
-  if (!isText(raw.status)) return bad(`the state of ${raw.requirementId} needs a status`);
-  if (raw.value !== undefined && !isScalar(raw.value)) return bad(`the state of ${raw.requirementId} has a value that isn't a number, text or yes/no`);
-  if (!isText(raw.reason) || !isText(raw.by)) return bad(`the state of ${raw.requirementId} needs a reason and who set it`);
-  if (raw.publicNote !== undefined && !isText(raw.publicNote)) return bad(`the state of ${raw.requirementId}'s publicNote must be text`);
-  if (raw.privateNote !== undefined && !isText(raw.privateNote)) return bad(`the state of ${raw.requirementId}'s privateNote must be text`);
-  return { ok: true, value: raw as unknown as RequirementStateBody };
+  return readStored(raw, isRequirementStateBody);
 }
 
 /**
@@ -346,12 +357,18 @@ export function ruleRecordProblems(raw: unknown): readonly RuleProblem[] {
  * (`ruleRecordProblems` lists them all).
  */
 export function readRuleRecord(raw: unknown): ReadResult<RuleRecord> {
-  const first = ruleRecordProblems(raw)[0];
-  if (first) return bad(first.message);
-  const r = raw as Raw;
-  const applies = (r.applies ?? {}) as Applicability;
-  const produces = [...(r.produces as readonly RequirementTemplate[])];
-  return { ok: true, value: { ...r, applies, produces } as unknown as RuleRecord };
+  const read = readStored(raw, isStoredRule);
+  if (!read.ok) return read;
+  const { applies = {}, produces } = read.value;
+  return { ok: true, value: { ...read.value, applies, produces: [...produces] } };
+}
+
+/** A rule as stored: one that applies everywhere may leave `applies` out. */
+type StoredRule = Omit<RuleRecord, "applies"> & Partial<Pick<RuleRecord, "applies">>;
+
+function isStoredRule(raw: unknown, refuse: (reason: string) => false): raw is StoredRule {
+  const [first] = ruleRecordProblems(raw);
+  return first ? refuse(first.message) : true;
 }
 
 /** The body a graph record carries, by kind, or null for any other element. */

@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 /**
  * The opt-in add-on list every host reads (#447): package names in
  * `MUTINYBIM_OPT_IN_ADDONS`, separated by commas, each exporting its add-on
@@ -23,6 +25,9 @@ export interface OptInAddOn {
   readonly id: string;
   readonly version: string;
 }
+
+/** The inventory file's list. Fields it doesn't name are dropped. */
+const optInInventorySchema: z.ZodType<readonly OptInAddOn[]> = z.array(z.object({ package: z.string(), id: z.string(), version: z.string() }));
 
 /** The package names the list holds, in order, without repeats; throws naming any entry that isn't a package name. */
 export function optInAddOnNames(env: Readonly<Record<string, string | undefined>>): readonly string[] {
@@ -98,9 +103,9 @@ export function readOptInInventory(text: string): readonly OptInAddOn[] {
   } catch {
     throw new Error(`${OPT_IN_INVENTORY_FILE} isn't JSON`);
   }
-  const ok = Array.isArray(parsed) && parsed.every((e) => typeof e === "object" && e !== null && ["package", "id", "version"].every((k) => typeof (e as Record<string, unknown>)[k] === "string"));
-  if (!ok) throw new Error(`${OPT_IN_INVENTORY_FILE} isn't a list of { package, id, version }`);
-  return (parsed as OptInAddOn[]).map((e) => ({ package: e.package, id: e.id, version: e.version }));
+  const inventory = optInInventorySchema.safeParse(parsed);
+  if (!inventory.success) throw new Error(`${OPT_IN_INVENTORY_FILE} isn't a list of { package, id, version }`);
+  return inventory.data;
 }
 
 const words = (a: OptInAddOn): string => `${a.id} ${a.version} (${a.package})`;

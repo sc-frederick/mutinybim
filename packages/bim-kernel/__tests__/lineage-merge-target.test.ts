@@ -88,6 +88,12 @@ describe("mergeTarget", () => {
   it("is null for the first lineage", () => {
     expect(mergeTarget(chainOf("design"), () => true)).toBeNull();
   });
+
+  it("asks about no copy above the target", () => {
+    const asked: string[] = [];
+    expect(mergeTarget(chainOf("d"), (l) => { asked.push(l.id); return false; })).toMatchObject({ lineage: { id: "c" }, merged: [] });
+    expect(asked).toEqual(["c"]);
+  });
 });
 
 describe("connectionChangesSinceFork", () => {

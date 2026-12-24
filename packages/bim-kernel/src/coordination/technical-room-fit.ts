@@ -4,6 +4,7 @@ import { canonicalize, sha256HexOf } from "../authorship/canonical";
 import { clipSegmentToPolygon, pointInPolygon, signedPolygonArea } from "../drawing/polygon-clip";
 import { partFootprint } from "../parts";
 import { portInfoIn } from "../routing/levels-across";
+import { closedEdges } from "../sequences";
 import { outlineProblem, spaceLabel } from "../spaces/space-geometry";
 import { partBaseMm, partClearances, partFloorMm } from "../spatial";
 import { placeClearance, type PlacedClearance } from "../part-model/clearance";
@@ -30,8 +31,7 @@ const goodKeys = (keys: readonly string[], min: number, max: number) => isReadon
   keys.every(named) && new Set(keys).size === keys.length;
 
 function inside(outline: readonly Vec2[], envelope: readonly Vec2[]): boolean {
-  return envelope.every((point, i) => {
-    const next = envelope[(i + 1) % envelope.length]!;
+  return closedEdges(envelope).every(([point, next]) => {
     if (!pointInPolygon(point, outline, EPS_MM)) return false;
     const measured = clipSegmentToPolygon(point, next, outline).reduce((sum, [a, b]) => sum + Math.hypot(b.x - a.x, b.y - a.y), 0);
     return Math.hypot(next.x - point.x, next.y - point.y) - measured <= EPS_MM;

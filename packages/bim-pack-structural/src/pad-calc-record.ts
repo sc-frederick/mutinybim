@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from "zod";
 import {
-  asElementId, canonicalBytes, draftElements, sha384Digest, finish, guard, isLiveElement, refuse, TrackedReader,
+  asElementId, canonicalBytes, draftElements, contentDigestOfSync, finish, guard, isLiveElement, refuse, TrackedReader,
   type BimElement, type ElementKindItem, type ModelElementBase, type ModelState,
 } from "@permitzip/bim-kernel";
 import type { PackCommandDef } from "@permitzip/bim-pack/runtime";
@@ -203,7 +203,7 @@ export function padCalcRecordCommand(
     calcVersion: detail.calcVersion,
     methodology: padMethodologyOf(detail),
     input,
-    inputFingerprint: sha384Digest(canonicalBytes(input)),
+    inputFingerprint: contentDigestOfSync(canonicalBytes(input), "sha384"),
     resultFingerprint: detail.fingerprint,
     geometryDigest: at.geometryDigest ?? null,
     status: detail.status,

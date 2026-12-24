@@ -17,9 +17,9 @@ const region = z.object({ left: axis, top: axis, right: axis, bottom: axis }).st
 const sheetName = z.string().trim().min(1).max(80).regex(/^[^\u0000-\u001f]+$/u);
 
 export function parseWorksheetCell(cell: string): { readonly row: number; readonly column: number } | null {
-  const m = /^\$?([A-Za-z]{1,3})\$?([1-9]\d{0,6})$/.exec(cell);
-  if (!m) return null;
-  const column = [...m[1]!.toUpperCase()].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0), row = Number(m[2]);
+  const [, letters, digits] = /^\$?([A-Za-z]{1,3})\$?([1-9]\d{0,6})$/.exec(cell) ?? [];
+  if (!letters || !digits) return null;
+  const column = [...letters.toUpperCase()].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0), row = Number(digits);
   return column <= 16_384 && row <= 1_048_576 ? { row, column } : null;
 }
 

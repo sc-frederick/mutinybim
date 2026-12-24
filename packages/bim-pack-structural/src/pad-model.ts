@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { canonicalBytes, elementTypeOf, fineLengthText, lengthText, isLiveElement, sha384Digest, type BimElement, type PackCommand, type UnitSystem } from "@permitzip/bim-kernel";
+import { canonicalBytes, elementTypeOf, fineLengthText, lengthText, isLiveElement, contentDigestOfSync, type BimElement, type PackCommand, type UnitSystem } from "@permitzip/bim-kernel";
 import {
   ANCHOR_ASSEMBLY_CATEGORY,
   ANCHOR_ASSEMBLY_CLASS,
@@ -143,12 +143,13 @@ export function padDigestOf(parts: PadGeometryParts): string {
   const f = parts.footing;
   const c = parts.column;
   const a = parts.anchors;
-  return sha384Digest(
+  return contentDigestOfSync(
     canonicalBytes({
       footing: { x: round(f.x), y: round(f.y), rot: round(f.rot), w: round(f.w), d: round(f.d), t: round(f.t), off: round(f.off), bars: f.bars },
       column: c ? { id: c.id, level: c.level, off: round(c.off), x: round(c.x), y: round(c.y), rot: round(c.rot), section: c.section } : null,
       anchors: a ? { level: a.level, support: a.support, column: a.column, rodMaterial: a.rodMaterial, plateMaterial: a.plateMaterial, x: round(a.x), y: round(a.y), rot: round(a.rot), off: round(a.off), w: round(a.w), d: round(a.d), t: round(a.t), hole: round(a.hole), rod: round(a.rod), emb: round(a.emb), rods: a.rods.map((p) => [round(p.x), round(p.y)]), weld: round(a.weld) } : null,
     }),
+    "sha384",
   );
 }
 

@@ -3,6 +3,7 @@ import { convert, formatMeasure, measure, PROFILE_METRIC_MM } from "@permitzip/b
 import { z } from "zod";
 import { canonicalBytes, payloadDigest } from "../authorship/canonical";
 import { CONTENT_DIGEST_RE } from "../graph/document-evidence";
+import { consecutivePairs } from "../sequences";
 
 const id = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);
 const name = z.string().trim().min(1).max(64).refine((value) => [...value].every((c) => c.charCodeAt(0) >= 32), "Labels cannot contain control characters.");
@@ -51,8 +52,8 @@ function rectangularSweep(a: AssetBasisPoint, b: AssetBasisPoint, runMm: number,
   const horizontal = runMm === 0 ? 0 : Math.hypot(dx, dy), lengthMm = Math.hypot(dx, dy, dz);
   const w = horizontal === 0 ? { x: 1, y: 0, z: 0 } : { x: -dy / horizontal, y: dx / horizontal, z: 0 };
   const d = { x: -dz * w.y / lengthMm, y: dz * w.x / lengthMm, z: (dx * w.y - dy * w.x) / lengthMm };
-  const corners = (p: AssetBasisPoint) => [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => {
-    const across = u! * section.widthMm / 2, deep = v! * section.depthMm / 2;
+  const corners = (p: AssetBasisPoint) => ([[-1, -1], [1, -1], [1, 1], [-1, 1]] as const).map(([u, v]) => {
+    const across = u * section.widthMm / 2, deep = v * section.depthMm / 2;
     return { x: rounded(p.x + across * w.x + deep * d.x), y: rounded(p.y + across * w.y + deep * d.y), z: rounded(p.z + across * w.z + deep * d.z) };
   });
   return { lengthMm: rounded(lengthMm), verticesMm: [...corners(a), ...corners(b)], triangles: [
@@ -73,7 +74,7 @@ function unique<T extends { readonly id: string }>(members: readonly T[], label:
 function ordered(lines: z.output<typeof axis>[], label: string, unit: AssetDesignBasis["unit"]) {
   unique(lines, label);
   const inMm = lines.map((line) => ({ ...line, atMm: rounded(convert(line.at, unit, "mm")) }));
-  if (inMm.some((line, i) => i > 0 && line.atMm <= inMm[i - 1]!.atMm)) throw new Error(`The ${label} stations must be distinct and increase in declared order.`);
+  if (consecutivePairs(inMm).some(([previous, line]) => line.atMm <= previous.atMm)) throw new Error(`The ${label} stations must be distinct and increase in declared order.`);
   return inMm;
 }
 
@@ -81,11 +82,8 @@ function frameOf(basis: z.output<typeof basisSchema>) {
   const d = basis.datum;
   if (d.mode === "local") return { mode: d.mode, registered: false as const, controls: [] as readonly never[] };
   unique(d.controls, "control point");
-  const origin = pointMm(d.controls[0]!.local, basis.unit);
-  const offsets = d.controls.slice(1).map((control) => {
-    const p = pointMm(control.local, basis.unit);
-    return { x: p.x - origin.x, y: p.y - origin.y };
-  });
+  const [origin, ...others] = d.controls.map((control) => pointMm(control.local, basis.unit));
+  const offsets = origin ? others.map((p) => ({ x: p.x - origin.x, y: p.y - origin.y })) : [];
   if (!offsets.some((a) => offsets.some((b) => Math.abs(a.x * b.y - a.y * b.x) > Math.max(0.01, d.toleranceMm ** 2)))) {
     throw new Error("Provide independent, non-collinear registered control points.");
   }
@@ -128,29 +126,31 @@ export function generateAssetBasis(input: unknown) {
   const lookup = (axis: "x" | "y", name: string) => {
     const stored = stations[axis].get(name);
     if (!stored) throw new Error(`Unrecognized ${axis} station ${name} in the design basis.`);
-    return stored.atMm;
+    return stored;
   };
-  const planBounds = { min: p(axes.x[0]!.atMm, axes.y[0]!.atMm), max: p(axes.x.at(-1)!.atMm, axes.y.at(-1)!.atMm) };
+  const xs = axes.x.map((line) => line.atMm), ys = axes.y.map((line) => line.atMm);
+  const planBounds = { min: p(Math.min(...xs), Math.min(...ys)), max: p(Math.max(...xs), Math.max(...ys)) };
   const grids = [
     ...axes.x.map((line) => ({ id: `${key}-axis-x-${line.id}`, axis: "x" as const, label: line.label, a: p(line.atMm, planBounds.min.y), b: p(line.atMm, planBounds.max.y) })),
     ...axes.y.map((line) => ({ id: `${key}-axis-y-${line.id}`, axis: "y" as const, label: line.label, a: p(planBounds.min.x, line.atMm), b: p(planBounds.max.x, line.atMm) })),
   ];
-  const zones = basis.zones.map((item) => {
-    const min = p(lookup("x", item.x0), lookup("y", item.y0), mm(item.floor));
-    const max = p(lookup("x", item.x1), lookup("y", item.y1), mm(item.top));
+  const placed = basis.zones.map((item) => {
+    const from = { x: lookup("x", item.x0), y: lookup("y", item.y0) };
+    const to = { x: lookup("x", item.x1), y: lookup("y", item.y1) };
+    const min = p(from.x.atMm, from.y.atMm, mm(item.floor));
+    const max = p(to.x.atMm, to.y.atMm, mm(item.top));
     if (!(min.x < max.x && min.y < max.y && min.z < max.z)) throw new Error(`Zone ${item.id} needs positive width, length and height.`);
-    return { id: `${key}-zone-${item.id}`, label: item.label, min, max, reference: item.reference,
+    const zone = { id: `${key}-zone-${item.id}`, label: item.label, min, max, reference: item.reference,
       footprint: [p(min.x, min.y, min.z), p(max.x, min.y, min.z), p(max.x, max.y, min.z), p(min.x, max.y, min.z)] };
+    return { zone, from, to };
   });
+  const zones = placed.map(({ zone }) => zone);
   // Zone edges lie on grid lines. Sweep upwards, tracking the last volume above each
   // occupied cell (at most 79 by 79). Half-open ranges allow shared faces and edges.
   const tops = new Map<number, (typeof zones)[number]>();
-  for (const [i, current] of [...zones.entries()].sort((a, b) => a[1].min.z - b[1].min.z)) {
-    const item = basis.zones[i]!;
-    const xEnd = stations.x.get(item.x1)!.index;
-    const yEnd = stations.y.get(item.y1)!.index;
-    for (let x = stations.x.get(item.x0)!.index; x < xEnd; x++) {
-      for (let y = stations.y.get(item.y0)!.index; y < yEnd; y++) {
+  for (const { zone: current, from, to } of [...placed].sort((a, b) => a.zone.min.z - b.zone.min.z)) {
+    for (let x = from.x.index; x < to.x.index; x++) {
+      for (let y = from.y.index; y < to.y.index; y++) {
         const cell = x * axes.y.length + y;
         const previous = tops.get(cell);
         if (previous && previous.max.z > current.min.z) {
@@ -161,8 +161,8 @@ export function generateAssetBasis(input: unknown) {
     }
   }
   const members = basis.members.map((item) => {
-    const a = p(lookup("x", item.a.x), lookup("y", item.a.y), mm(item.a.height));
-    const b = p(lookup("x", item.b.x), lookup("y", item.b.y), mm(item.b.height));
+    const a = p(lookup("x", item.a.x).atMm, lookup("y", item.a.y).atMm, mm(item.a.height));
+    const b = p(lookup("x", item.b.x).atMm, lookup("y", item.b.y).atMm, mm(item.b.height));
     const runMm = rounded(Math.hypot(b.x - a.x, b.y - a.y)), riseMm = rounded(b.z - a.z);
     if (runMm === 0 && riseMm === 0) throw new Error(`Member ${item.id} has no length.`);
     const section = item.section ? { widthMm: mm(item.section.width), depthMm: mm(item.section.depth) } : null;
@@ -178,7 +178,7 @@ export function generateAssetBasis(input: unknown) {
     max: p(Math.max(planBounds.max.x, ...extents.map((v) => v.x)), Math.max(planBounds.max.y, ...extents.map((v) => v.y)), Math.max(...extents.map((v) => v.z))),
   };
   const sections = basis.sections.map((cut) => {
-    const atMm = lookup(cut.axis, cut.station), along = cut.axis === "x" ? "y" : "x";
+    const { atMm } = lookup(cut.axis, cut.station), along = cut.axis === "x" ? "y" : "x";
     return {
       id: `${key}-section-${cut.id}`, axis: cut.axis, atMm,
       outlines: zones.filter((zone) => within(atMm, zone.min[cut.axis], zone.max[cut.axis])).map((zone) => ({

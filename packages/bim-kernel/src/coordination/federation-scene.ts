@@ -72,12 +72,10 @@ export function buildFederationFrame(candidate: FederationMilestone, day: string
   const milestone = readFederationMilestone(candidate);
   const timeline = federationAt(milestone, day);
   const rowBySource = new Map<string, FederationTimelineRow[]>();
-  const rows = new Map<string, FederationFrameRow>();
+  const unavailable = new Set<string>();
+  const nodeIdsByMember = new Map<string, string[]>();
   for (const row of timeline) {
-    if (!selectedFor(row, mode)) {
-      rows.set(row.member.id, { ...row, geometry: "outside-date-filter", nodeIds: [] });
-      continue;
-    }
+    if (!selectedFor(row, mode)) continue;
     const group = rowBySource.get(row.member.sourceId) ?? [];
     group.push(row);
     rowBySource.set(row.member.sourceId, group);
@@ -92,7 +90,7 @@ export function buildFederationFrame(candidate: FederationMilestone, day: string
     const model = reopenFederationSource(input, source);
     if (!model) {
       warnings.push(`Pinned source ${source.id} is unavailable. No geometry from it was shown.`);
-      for (const row of entries) rows.set(row.member.id, { ...row, geometry: "source-unavailable", nodeIds: [] });
+      unavailable.add(source.id);
       continue;
     }
     const scene = extractExportScene(model, { kind: "elements", ids: entries.map((entry) => asElementId(entry.member.elementId)) }, { detail: "coarse", centerAtOrigin: false, separatePartMaterials: true });
@@ -103,7 +101,6 @@ export function buildFederationFrame(candidate: FederationMilestone, day: string
     noProvider += scene.skipped.noProvider;
     for (const kind of scene.skipped.noProviderKinds) kinds.add(kind);
     const byElement = new Map(entries.map((entry) => [entry.member.elementId, entry]));
-    const nodeIdsByMember = new Map<string, string[]>();
     for (const node of scene.nodes) {
       const row = byElement.get(node.id);
       if (!row) throw new FederationError(`Unexpected native mesh node ${node.id} from ${source.id}.`);
@@ -114,32 +111,34 @@ export function buildFederationFrame(candidate: FederationMilestone, day: string
       vertices += placed.positions.length / 3;
       triangles += placed.indices.length / 3;
       if (vertices > 5_000_000) throw new FederationError("This coordination frame is too large. Review fewer models or members at once.");
-      for (let i = 0; i < placed.positions.length; i += 3) {
-        for (const axis of [0, 1, 2] as const) {
-          const value = placed.positions[i + axis]!;
-          if (!Number.isFinite(value)) throw new FederationError(`Invalid geometry for ${row.member.id}.`);
-          min[axis] = Math.min(min[axis], value);
-          max[axis] = Math.max(max[axis], value);
-        }
+      let axis: 0 | 1 | 2 = 0;
+      for (const value of placed.positions) {
+        if (!Number.isFinite(value)) throw new FederationError(`Invalid geometry for ${row.member.id}.`);
+        min[axis] = Math.min(min[axis], value);
+        max[axis] = Math.max(max[axis], value);
+        axis = axis === 0 ? 1 : axis === 1 ? 2 : 0;
       }
       nodes.push(placed);
     }
     for (const row of entries) {
-      const ids = nodeIdsByMember.get(row.member.id) ?? [];
-      if (ids.length === 0) {
-        missing++;
-        warnings.push(`${row.member.id}: the model supplied no 3D geometry for the selected element.`);
-      }
-      rows.set(row.member.id, { ...row, geometry: ids.length > 0 ? "included" : "no-3d-geometry", nodeIds: ids });
+      if (nodeIdsByMember.has(row.member.id)) continue;
+      missing++;
+      warnings.push(`${row.member.id}: the model supplied no 3D geometry for the selected element.`);
     }
   }
+  const rows = timeline.map((row): FederationFrameRow => {
+    if (!selectedFor(row, mode)) return { ...row, geometry: "outside-date-filter", nodeIds: [] };
+    if (unavailable.has(row.member.sourceId)) return { ...row, geometry: "source-unavailable", nodeIds: [] };
+    const nodeIds = nodeIdsByMember.get(row.member.id);
+    return nodeIds ? { ...row, geometry: "included", nodeIds } : { ...row, geometry: "no-3d-geometry", nodeIds: [] };
+  });
   const scene: ExportMeshScene = {
     nodes, materials, warnings, triangleCount: triangles, vertexCount: vertices, centered: false,
     boundsMm: nodes.length > 0 ? { min, max } : null,
     skipped: { planned, noGeometry: missing, noProvider, noProviderKinds: [...kinds].sort() },
   };
   return { format: "mutiny-federation-frame/v1", milestoneSha256: milestone.sha256, frameId: milestone.plan.frameId, date: day, mode,
-    sources: milestone.plan.sources, rows: timeline.map((row) => rows.get(row.member.id)!), scene };
+    sources: milestone.plan.sources, rows, scene };
 }
 
 export function exportFederationFrame(frame: FederationFrame): { readonly glb: Uint8Array; readonly manifest: string } {

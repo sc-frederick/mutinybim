@@ -7,6 +7,7 @@ import type { PackSet } from "../packs/set";
 import { isCommercialWord } from "../questions/outcomes";
 import type { QuestionDocumentRef } from "../questions/types";
 import { elementsOfKind } from "../store";
+import { withStoredFields } from "../stored-record";
 import type { BimElement, ElementId, ModelElementBase, ModelState } from "../types";
 import type { Reliance } from "../validity";
 import { CONTENT_DIGEST_RE, documentEvidenceOf, documentEvidenceSchema, type DocumentEvidenceAnchor } from "./document-evidence";
@@ -221,12 +222,13 @@ export function recordPayloadKeyOf(kind: string): string | null {
   }
 }
 
-function payloadOf(el: BimElement): RawRecord | null {
+const isRawRecord = (v: unknown): v is RawRecord => typeof v === "object" && v !== null && !Array.isArray(v);
+
+function payloadOf(el: { readonly kind: string }): RawRecord | null {
   const key = recordPayloadKeyOf(el.kind);
   if (key === null) return null;
-  if (key === "") return el as unknown as RawRecord;
-  const body = (el as unknown as RawRecord)[key];
-  return body && typeof body === "object" && !Array.isArray(body) ? (body as RawRecord) : null;
+  const body: unknown = key === "" ? el : Reflect.get(el, key);
+  return isRawRecord(body) ? body : null;
 }
 
 /** Reads `publicNote` uniformly from any supported record element. */
@@ -287,13 +289,12 @@ export function filterPrivateNotesFor<T extends BimElement>(el: T, readerPartyId
       ? (body.privateNotes as readonly PartyPrivateNote[]).filter((n) => n && typeof n.partyId === "string" && (party === "*" || n.partyId === party))
       : [];
 
-  const nextBody: RawRecord = { ...body };
-  if (party !== "*") delete nextBody.privateNote;
-  if (filteredScoped.length > 0) nextBody.privateNotes = filteredScoped;
-  else delete nextBody.privateNotes;
-
-  if (key === "") return nextBody as unknown as T;
-  return { ...(el as unknown as RawRecord), [key]: nextBody } as unknown as T;
+  const notes = {
+    ...(party !== "*" ? { privateNote: undefined } : {}),
+    privateNotes: filteredScoped.length > 0 ? filteredScoped : undefined,
+  };
+  if (key === "") return withStoredFields(el, notes);
+  return withStoredFields(el, { [key]: withStoredFields(body, notes) });
 }
 
 /** Reads explicit `RecordLink[]` uniformly from any supported record element. */
@@ -340,10 +341,8 @@ export function evidenceOfRecord(el: BimElement): readonly DocumentEvidenceAncho
 
 /** Reads drawing/sheet references (`QuestionDocumentRef`) when present on a record. */
 export function drawingRefsOfRecord(el: BimElement): readonly QuestionDocumentRef[] {
-  if (el.kind === "question") {
-    const anchor = (el as unknown as { readonly anchor?: { readonly documentRefs?: readonly QuestionDocumentRef[] } }).anchor;
-    return anchor?.documentRefs ?? [];
-  }
+  // A stored question may have no anchor.
+  if (el.kind === "question") return el.anchor?.documentRefs ?? [];
   const body = payloadOf(el);
   if (!body || !Array.isArray(body.drawingRefs)) return [];
   return body.drawingRefs as readonly QuestionDocumentRef[];
@@ -414,7 +413,7 @@ export const issuedArtifactBodySchema = z
   .strict();
 
 export function isIssuedArtifactRecord(el: BimElement): el is IssuedArtifactElement {
-  return el.kind === ISSUED_ARTIFACT_KIND && typeof (el as unknown as RawRecord).artifact === "object" && (el as unknown as RawRecord).artifact !== null;
+  return el.kind === ISSUED_ARTIFACT_KIND && typeof el.artifact === "object" && el.artifact !== null;
 }
 
 export function issuedArtifactsIn(model: ModelState): readonly IssuedArtifactElement[] {

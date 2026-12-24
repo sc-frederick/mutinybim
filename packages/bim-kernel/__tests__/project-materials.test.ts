@@ -205,6 +205,12 @@ describe("library materials in a model", () => {
     });
   });
 
+  it("a copied entry can be read by any field name", () => {
+    const copy = projectMaterialEntryFromLibrary({ id: "x", name: "Oak", color: "#aabbcc" });
+    const read = (field: string): unknown => copy?.entry[field];
+    expect(["name", "color", "not_a_field"].map(read)).toEqual(["Oak", "#aabbcc", undefined]);
+  });
+
   it("a row that isn't a material is not copied", () => {
     expect(projectMaterialEntryFromLibrary({ id: "x", name: "No colour" })).toBeNull();
     expect(projectMaterialEntryFromLibrary(null)).toBeNull();

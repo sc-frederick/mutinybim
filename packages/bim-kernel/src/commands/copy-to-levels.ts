@@ -466,7 +466,7 @@ function rejoiner(model: ModelState, reader: TrackedReader, source: Level, coinc
     const namedFor = (end: CopyOpenEnd) => Object.hasOwn(linkTo, end.wasLinkedTo.elementId) ? linkTo[end.wasLinkedTo.elementId] : undefined;
     // The index returns the same port objects for every query on this level.
     // Defer inferred links until we know a connector has only one claimant.
-    const claims = new Map<PortRef, CopyOpenEnd[]>();
+    const claims = new Map<PortRef, [CopyOpenEnd, ...CopyOpenEnd[]]>();
     let candidates: ReturnType<typeof openPortIndex> | undefined;
     for (const end of [...openEnds].sort((a, b) => Number(!!namedFor(b)) - Number(!!namedFor(a)))) {
       const named = namedFor(end);
@@ -513,7 +513,7 @@ function rejoiner(model: ModelState, reader: TrackedReader, source: Level, coinc
         for (const end of ends) open.push({ ...end, note });
         continue;
       }
-      const end = ends[0]!;
+      const [end] = ends;
       const no = tryJoin(level, end, to, true);
       if (no) open.push({ ...end, note: `${no.message}; left open` });
       else joinedTo(end, to, "coincident");

@@ -12,8 +12,7 @@ function words(kind: string): string {
 }
 
 function field(el: BimElement, name: string): string | null {
-  if (!(name in el)) return null;
-  const v: unknown = (el as unknown as Readonly<Record<string, unknown>>)[name];
+  const v: unknown = Reflect.get(el, name);
   return typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
 }
 

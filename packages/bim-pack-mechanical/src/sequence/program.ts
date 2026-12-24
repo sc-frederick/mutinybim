@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { asElementId, canonicalJson, isLiveElement, leafSpaceIndex, zoneSpaceIds, zonesServedBy, sha384Digest, type BimElement } from "@permitzip/bim-kernel";
+import { asElementId, canonicalJson, isLiveElement, leafSpaceIndex, zoneSpaceIds, zonesServedBy, contentDigestOfSync, type BimElement } from "@permitzip/bim-kernel";
 import { exhaustIssue, exhaustPathOf, traceAirflow } from "../automation/airflow";
 import { controlContext, recordId } from "../automation/controls";
 import type { ResolvedControlPoint } from "../controls/resolve";
@@ -134,7 +134,7 @@ function build(elements: Elements, unitId: string): SequenceProgram | null {
       ...(t.category === "Point check" ? {} : { unit: unitDesign, steps: own.map(stepDesign), balance: balanceDesign }),
       ...(checksExhaust ? { airPath: drawnPath } : {}),
     };
-    const basis = sha384Digest(new TextEncoder().encode(canonicalJson(design)));
+    const basis = contentDigestOfSync(new TextEncoder().encode(canonicalJson(design)), "sha384");
     const history = results.filter((r) => r.testKey === t.key).map((r) => ({ ...r, current: r.basis === basis }));
     const last = history.at(-1);
     return {

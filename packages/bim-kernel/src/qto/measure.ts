@@ -13,7 +13,8 @@ import { memberSectionAreaMm2 } from "../elements/member-section";
 import { activeClassRegistry } from "../registry";
 import { segmentAxisLengthMm } from "../routing/geometry";
 import { spaceAreaM2 } from "../spaces/space-geometry";
-import type { BimElement, Wall } from "../types";
+import { last } from "../sequences";
+import type { BimElement, Wall, WallBodyProfile } from "../types";
 import { hostVoidsOf, netWallFaceM2 } from "../hosting/voids";
 import { BOUNDARY_MEASURES, boundaryQuantities, boundaryQuantityReads } from "./boundary";
 import { hostedIds } from "./hosted";
@@ -69,17 +70,20 @@ function withLinearMass(out: Record<string, number>, elements: Elements, el: Bim
   if (m !== null) out["qto.mass"] = m * lengthM;
 }
 
+const spansWall = (points: NonNullable<Wall["bodyProfile"]>): points is WallBodyProfile => !(points.length < 2);
+
 /** Wall.height is only the maximum on a profiled wall. Each station pair
  * encloses a trapezoid in elevation. Equal stations form a zero-area step. */
 function wallFaceAreaM2(wall: Wall, lengthM: number): number | null {
   const profile = wall.bodyProfile;
-  if (!profile || profile.length < 2) {
+  if (!profile || !spansWall(profile)) {
     const height = num(wall.height);
     return height !== null && height > 0 ? (lengthM * height) / MM_PER_M : null;
   }
+  const start = profile[0], end = last(profile);
   // Imported plan endpoints and station distances round independently to
   // mm. A larger discrepancy means the profile no longer fits the line.
-  if (profile[0]!.atMm !== 0 || Math.abs(profile[profile.length - 1]!.atMm - lengthM * MM_PER_M) > 2) return null;
+  if (start.atMm !== 0 || Math.abs(end.atMm - lengthM * MM_PER_M) > 2) return null;
   const areaMm2 = profileAreaMm2(profile, (s) => s.topMm - s.baseMm);
   return areaMm2 === null ? null : areaMm2 / MM2_PER_M2;
 }
