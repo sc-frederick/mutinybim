@@ -152,7 +152,8 @@ export interface LayoutOptions {
 
 interface Glyph {
   readonly ch: string;
-  readonly run: number;
+  /** Its run's style. Each run has its own object, so two styles differ exactly when the runs do. */
+  readonly style: StyledRun;
   readonly w: number;
 }
 
@@ -166,7 +167,7 @@ interface StyledRun {
 
 type Token = { readonly kind: "word" | "space"; readonly glyphs: Glyph[]; readonly width: number } | { readonly kind: "break" };
 
-function tokenize(text: { run: number; text: string }[], styles: readonly StyledRun[]): Token[] {
+function tokenize(runs: readonly { readonly text: string; readonly style: StyledRun }[]): Token[] {
   const tokens: Token[] = [];
   let current: { kind: "word" | "space"; glyphs: Glyph[]; width: number } | null = null;
   const flush = () => {
@@ -175,11 +176,9 @@ function tokenize(text: { run: number; text: string }[], styles: readonly Styled
   };
   // A style change can split a mixed number across runs within the same word.
   let previous = "";
-  for (const part of text) {
-    const style = styles[part.run];
-    if (!style) continue;
+  for (const { text, style } of runs) {
     const fractions = FRACTIONS[style.face];
-    for (const raw of part.text) {
+    for (const raw of text) {
       if (raw === LINE_BREAK) {
         flush();
         tokens.push({ kind: "break" });
@@ -194,7 +193,7 @@ function tokenize(text: { run: number; text: string }[], styles: readonly Styled
           current = { kind, glyphs: [], width: 0 };
         }
         const w = (fractions[INDEX.get(ch.codePointAt(0) ?? -1) ?? QUESTION] ?? 0) * style.em;
-        current.glyphs.push({ ch, run: part.run, w });
+        current.glyphs.push({ ch, style, w });
         current.width += w;
       }
       previous = raw;
@@ -284,17 +283,15 @@ export function layoutNote(paragraphs: readonly NoteParagraph[], opts: LayoutOpt
   let y = 0;
 
   paragraphs.forEach((paragraph, pi) => {
-    const styles: StyledRun[] = paragraph.runs.map((r) => {
+    const runs = paragraph.runs.map((r) => {
       const em = emForCapHeight(r.size ?? noteSize);
-      return { face: faceOf(r), em, vertical: extent(em, spacing), color: r.color ?? null, underline: Boolean(r.underline) };
+      const style: StyledRun = { face: faceOf(r), em, vertical: extent(em, spacing), color: r.color ?? null, underline: Boolean(r.underline) };
+      return { text: r.text, style };
     });
     const indent = paragraphIndent(paragraph, noteSize);
     const avail = Math.max(width - indent, 0);
     const align: NoteAlign = paragraph.align ?? "left";
-    const tokens = tokenize(
-      paragraph.runs.map((r, run) => ({ run, text: r.text })),
-      styles,
-    );
+    const tokens = tokenize(runs);
 
     // Lines as glyph lists, with whether each ended at a hard break (not justified).
     const built: Array<{ glyphs: Glyph[]; hard: boolean }> = [];
@@ -347,8 +344,7 @@ export function layoutNote(paragraphs: readonly NoteParagraph[], opts: LayoutOpt
       while (end > 0 && glyphs[end - 1]?.ch === " ") end--;
       let natural = 0;
       let spaces = 0;
-      for (let i = 0; i < end; i++) {
-        const g = glyphs[i]!;
+      for (const g of glyphs.slice(0, end)) {
         natural += g.w;
         if (g.ch === " ") spaces++;
       }
@@ -359,14 +355,12 @@ export function layoutNote(paragraphs: readonly NoteParagraph[], opts: LayoutOpt
 
       let above = strut.above;
       let below = strut.below;
-      let prevRun = -1;
-      for (let i = 0; i < glyphs.length; i++) {
-        const run = glyphs[i]!.run;
-        if (run !== prevRun) {
-          prevRun = run;
-          const e = styles[run]!.vertical;
-          above = Math.max(above, e.above);
-          below = Math.max(below, e.below);
+      let prevStyle: StyledRun | undefined;
+      for (const { style } of glyphs) {
+        if (style !== prevStyle) {
+          prevStyle = style;
+          above = Math.max(above, style.vertical.above);
+          below = Math.max(below, style.vertical.below);
         }
       }
       const top = y;
@@ -378,19 +372,18 @@ export function layoutNote(paragraphs: readonly NoteParagraph[], opts: LayoutOpt
       const underlines: UnderlineBar[] = [];
       let x = indent + offset;
       const left = x;
-      let piece: { text: string; x: number; width: number; run: number } | null = null;
+      let piece: { text: string; x: number; width: number; style: StyledRun } | null = null;
       const pushPiece = () => {
-        const s = piece ? styles[piece.run] : undefined;
-        if (piece && s && piece.text.length > 0) pieces.push({ text: piece.text, x: piece.x, baseline, width: piece.width, face: s.face, em: s.em, color: s.color });
+        if (piece && piece.text.length > 0) pieces.push({ text: piece.text, x: piece.x, baseline, width: piece.width, face: piece.style.face, em: piece.style.em, color: piece.style.color });
         piece = null;
       };
       for (let i = 0; i < glyphs.length; i++) {
         const g = glyphs[i];
         if (!g) continue;
         // A justified space ends the piece: the writers place each piece, so stretched gaps stay exact.
-        if (!piece || piece.run !== g.run) {
+        if (!piece || piece.style !== g.style) {
           pushPiece();
-          piece = { text: "", x, width: 0, run: g.run };
+          piece = { text: "", x, width: 0, style: g.style };
         }
         piece.text += g.ch;
         piece.width += g.w;
@@ -410,9 +403,9 @@ export function layoutNote(paragraphs: readonly NoteParagraph[], opts: LayoutOpt
       for (let i = 0; i < glyphs.length; i++) {
         const g = glyphs[i];
         if (!g) continue;
-        const s = styles[g.run];
+        const s = g.style;
         const w = g.w + (g.ch === " " && i < end ? stretch : 0);
-        if (s?.underline && i < end) {
+        if (s.underline && i < end) {
           const m = NOTE_FONT_FACES[s.face];
           const thickness = (m.underlineThickness / m.unitsPerEm) * s.em;
           const yTop = baseline - (m.underlinePosition / m.unitsPerEm) * s.em - thickness / 2;

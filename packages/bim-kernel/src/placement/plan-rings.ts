@@ -1,6 +1,7 @@
 import { pointInOutline, roundVec } from "../geometry";
 import { areaHolesProblem, segmentsTouch } from "./area-holes";
 import { polygonAreaAndCentroid } from "./geometric-math";
+import { storedField } from "../kinds";
 import type { BimElement, Vec2 } from "../types";
 
 /** An element's plan outline and the holes cut through it, mm. */
@@ -56,11 +57,12 @@ function ringOf(value: unknown): readonly Vec2[] | null {
  * For quantities and scripts use the strict planRings or measuredPlanRings.
  */
 export function inspectPlanRings(el: BimElement): (PlanRings & { readonly problem?: string }) | null {
-  const r = el as unknown as { readonly outline?: unknown; readonly holes?: unknown; readonly placement?: unknown };
-  const p = typeof r.placement === "object" && r.placement !== null && (r.placement as { kind?: unknown }).kind === "area" ? (r.placement as { outline?: unknown; holes?: unknown }) : null;
-  const outline = ringOf(r.outline) ?? (p ? ringOf(p.outline) : null);
+  const placement = storedField(el, "placement");
+  const area = typeof placement === "object" && placement !== null && storedField(placement, "kind") === "area" ? placement : null;
+  const outline = ringOf(storedField(el, "outline")) ?? (area ? ringOf(storedField(area, "outline")) : null);
   if (!outline) return null;
-  const raw = el.kind === "slab" ? p?.holes : r.holes ?? p?.holes;
+  const areaHoles = area ? storedField(area, "holes") : undefined;
+  const raw = el.kind === "slab" ? areaHoles : storedField(el, "holes") ?? areaHoles;
   if (raw === undefined) return { outline, holes: [] };
   if (!Array.isArray(raw)) return { outline, holes: [], problem: "openings aren't a list of rings, so they can't be checked" };
   const bad = raw.findIndex((hole: unknown) => ringOf(hole) === null);

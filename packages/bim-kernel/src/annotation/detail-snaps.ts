@@ -88,13 +88,13 @@ export function detailSnap(items: readonly DrawingItem[], toPaper: (p: Vec2) => 
       const r = len(sub(p1, c));
       consider("center", c, item.id);
       if (r > 1e-6) {
-        const isArc = item.shape === "arc" && item.points[2] !== undefined;
-        const p2 = isArc ? toPaper(item.points[2]!) : null;
+        const arcEnd = item.shape === "arc" ? item.points[2] : undefined;
+        const p2 = arcEnd ? toPaper(arcEnd) : null;
         const a0 = Math.atan2(p1.y - c.y, p1.x - c.x);
         const a1 = p2 ? Math.atan2(p2.y - c.y, p2.x - c.x) : 0;
         // Paper Y runs down, so stored CCW corresponds to clockwise in paper coords.
         const paperCcw = !(item.ccw !== false);
-        const onCurve = (angle: number) => !isArc || angleInArcSweep(angle, a0, a1, paperCcw);
+        const onCurve = (angle: number) => !p2 || angleInArcSweep(angle, a0, a1, paperCcw);
         if (opts.kinds.has("quadrant")) {
           for (const qAngle of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
             if (onCurve(qAngle)) consider("quadrant", { x: c.x + r * Math.cos(qAngle), y: c.y + r * Math.sin(qAngle) }, item.id);

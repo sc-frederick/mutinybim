@@ -121,7 +121,7 @@ function pointToSegmentDistance(p: Vec2, a: Vec2, b: Vec2): number {
 /**
  * Ramer-Douglas-Peucker simplification keeping stroke shape crisp within the
  * kernel's 500-point budget. Delegates to `@permitzip/bim-kernel`'s iterative
- * index-range `simplifyStroke` (zero `.slice()` / spread allocations).
+ * `simplifyStroke`.
  */
 export function simplifyMarkupStroke(points: readonly Vec2[], toleranceMm = 0.55, maxPoints = 400): Vec2[] {
   return simplifyStroke(points, toleranceMm, maxPoints)

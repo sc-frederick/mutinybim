@@ -4,6 +4,7 @@ import { measure, type Measure } from "@permitzip/bim-units";
 import { areaRingsProblem } from "./area-holes";
 import { ringEdges, xAt, type Edge } from "./area-pieces";
 import type { AreaPlacement } from "./geometric";
+import { consecutivePairs } from "../sequences";
 
 type Footprint = Pick<AreaPlacement, "outline" | "holes">;
 type Gap = { firstLeft: Edge; firstRight: Edge; left: Edge; right: Edge; low: number; high: number; l0: number; r0: number; width0: number; width1: number };
@@ -56,16 +57,20 @@ function localMm(value: number, origin: number): number {
   return span;
 }
 
+/** A coordinate in whole micrometres, or null when it is off the writer's grid. */
+function gridMicrons(mm: number): bigint | null {
+  const microns = Math.round(mm * 1000);
+  return Number.isSafeInteger(microns) && microns / 1000 === mm ? BigInt(microns) : null;
+}
+
 // On the writer's grid, x at a sweep line is (dx * y + intercept) / dy
 // in micrometres. Delay conversion until after subtracting the two sides:
 // the two model coordinates can be metres apart from the sweep origin
 // while their difference at a cut is less than a micrometre.
 function gridLine(e: Edge) {
-  const coordinates = [e.x0, e.y0, e.x1, e.y1];
-  const scaled = coordinates.map(v => Math.round(v * 1000));
-  if (!scaled.every((v, i) => Number.isSafeInteger(v) && v / 1000 === coordinates[i])) return null;
-  const x = BigInt(scaled[0]!), y = BigInt(scaled[1]!);
-  const dx = BigInt(scaled[2]!) - x, dy = BigInt(scaled[3]!) - y;
+  const x = gridMicrons(e.x0), y = gridMicrons(e.y0), x1 = gridMicrons(e.x1), y1 = gridMicrons(e.y1);
+  if (x === null || y === null || x1 === null || y1 === null) return null;
+  const dx = x1 - x, dy = y1 - y;
   return { dx, dy, intercept: x * dy - y * dx };
 }
 
@@ -171,10 +176,9 @@ export function planAreaCoverage(target: Footprint, exclusions: readonly Footpri
   }
 
   const lines = new Set(edges.flatMap(e => [e.y0, e.y1]));
-  for (let i = 0; i < edges.length; i++) {
-    const a = edges[i]!;
-    for (let j = 0; j < i; j++) {
-      const b = edges[j]!;
+  for (const a of edges) {
+    for (const b of edges) {
+      if (b === a) break;
       if (a.ring === b.ring) continue;
       const low = Math.max(a.y0, b.y0), high = Math.min(a.y1, b.y1);
       if (low >= high) continue;
@@ -189,8 +193,7 @@ export function planAreaCoverage(target: Footprint, exclusions: readonly Footpri
   let previous = new Map<number, Gap>();
   let covered = 0;
   const inside = new Set<number>();
-  for (let i = 1; i < ys.length; i++) {
-    const low = ys[i - 1]!, high = ys[i]!;
+  for (const [low, high] of consecutivePairs(ys)) {
     const current = new Map<number, Gap>();
     const active = edges.filter(e => e.y0 <= low && high <= e.y1);
     for (const e of active) e.mid = (xAt(e, low) + xAt(e, high)) / 2;

@@ -609,15 +609,15 @@ export function planAutoTags(model: ModelState, viewId: string, opts: AutoTagOpt
   const size = opts.textSizeMm ?? 2.4;
   const minRun = opts.minRunPaperMm ?? 12;
   // One entry per tag this run tries to place: its spots in preference order and the box each would print.
-  type Slot = { order: number; c: Candidate; itemId: string; lines: string[]; spec: TagSpec; given: TagSpec | null; isArea: boolean; spots: Vec2[]; near: number; onMemberCount: number; boxes: AnnotationBox[]; clear: boolean[]; sizeKey: SizeKey | null; pieceKey: string | null; elementId: string };
+  type Slot = { order: number; c: Candidate; itemId: string; lines: string[]; spec: TagSpec; given: TagSpec | null; isArea: boolean; spots: Array<{ readonly centre: Vec2; readonly box: AnnotationBox; readonly clear: boolean }>; near: number; onMemberCount: number; boxes: AnnotationBox[]; clear: boolean[]; sizeKey: SizeKey | null; pieceKey: string | null; elementId: string };
   const slots: Slot[] = [];
   // Tags placed in this run, and only those: the repair pass may move them, never a tag already in the view.
   const ours = new RunTags();
   const at = new Map<number, number>();
   let placedCount = 0;
-  const place = (s: Slot, index: number) => {
+  const place = (s: Slot, index: number, box: AnnotationBox) => {
     at.set(s.order, index);
-    ours.add(s.order, s.boxes[index]!);
+    ours.add(s.order, box);
     placedCount += 1;
     if (s.pieceKey && !pieces.has(s.pieceKey)) pieces.set(s.pieceKey, s.c.el.id);
   };
@@ -681,17 +681,21 @@ export function planAutoTags(model: ModelState, viewId: string, opts: AutoTagOpt
     const near = areaCandidates ?? (c.seg ? [...onMember, ...runCandidates(c.seg.a, c.seg.b, c.seg.half, w, h)] : foot ? footprintCandidates(foot, w, h) : pointCandidates(c.anchor, w, h));
     // A tag with a leader may also move further off, past the words in its way; only `keepOffWords` uses these.
     const far = isArea || opts.leader === "never" ? [] : c.seg ? runCandidates(c.seg.a, c.seg.b, c.seg.half, w, h, RUN_FAR_GAPS) : foot ? footprintCandidates(foot, w, h, FOOTPRINT_FAR_RADII) : pointCandidates(c.anchor, w, h, POINT_FAR_RADII);
-    const spots = [...near, ...far];
     const itemId = derivedId(`${opts.idPrefix}-${c.el.id}`);
-    const boxes = spots.map((p) => tagHeadBox(itemId, lines, p, textMm, rotation, shape));
-    // The passes see the near spots only: a far spot is never "clear" to them.
-    const slot: Slot = { order, c, itemId, lines, spec, given, isArea, spots, near: near.length, onMemberCount: onMember.length, boxes, clear: boxes.map((b, i) => i < near.length && !obstacles.hits(b, c.seg ?? undefined)), sizeKey, pieceKey, elementId: c.el.id };
+    const spots = [...near, ...far].map((centre, i) => {
+      const box = tagHeadBox(itemId, lines, centre, textMm, rotation, shape);
+      // The passes see the near spots only: a far spot is never "clear" to them.
+      return { centre, box, clear: i < near.length && !obstacles.hits(box, c.seg ?? undefined) };
+    });
+    const slot: Slot = { order, c, itemId, lines, spec, given, isArea, spots, near: near.length, onMemberCount: onMember.length, boxes: spots.map((s) => s.box), clear: spots.map((s) => s.clear), sizeKey, pieceKey, elementId: c.el.id };
     slots.push(slot);
     // First pass, as always: the first spot clear of the view and of the tags placed so far.
-    const index = boxes.findIndex((b, i) => slot.clear[i] && ours.hits(b).length === 0);
-    if (index < 0) continue;
-    place(slot, index);
-    if (sizeKey) sizeTagged.add(sizeKey);
+    for (const [index, { box, clear }] of spots.entries()) {
+      if (!clear || ours.hits(box).length > 0) continue;
+      place(slot, index, box);
+      if (sizeKey) sizeTagged.add(sizeKey);
+      break;
+    }
   }
 
   // A size tag placed late (repair or last resort) obeys the first pass's rule: `repairRun` skips one a placed piece covers.
@@ -732,7 +736,7 @@ export function planAutoTags(model: ModelState, viewId: string, opts: AutoTagOpt
   // own words. Moving a tag below never changes which slots were placed.
   const words = new Obstacles();
   if (isPlan && at.size > 0) {
-    const taggedNow = new Set([...at.keys()].map((order) => bySlot.get(order)!.elementId));
+    const taggedNow = new Set(slots.filter((s) => at.has(s.order)).map((s) => s.elementId));
     for (const t of planPrintedText(model, view, taggedNow)) words.addBox(printedTextBox(`the plan's label "${t.text}"`, t));
   }
   const moved = keepOffWords(slots, at, ours, words, obstacles);
@@ -740,7 +744,8 @@ export function planAutoTags(model: ModelState, viewId: string, opts: AutoTagOpt
   const placed: Array<{ order: number; item: AutoTagPlan["items"][number] }> = [];
   for (const s of slots) {
     const index = at.get(s.order);
-    if (index === undefined) {
+    const spot = index === undefined ? undefined : s.spots[index];
+    if (index === undefined || !spot) {
       // Another element of its piece found a spot: it carries the piece's tag.
       if (s.pieceKey && pieces.has(s.pieceKey)) {
         skipped.push({ order: s.order, elementId: s.c.el.id, reason: samePiece(s.pieceKey), code: "same_piece" });
@@ -751,8 +756,8 @@ export function planAutoTags(model: ModelState, viewId: string, opts: AutoTagOpt
       continue;
     }
     // Only a last-resort spot crosses a grid line or cut; a tag no clear spot could take off the plan's words says so too.
-    const crosses = [...(s.clear[index] || moved.has(s.order) ? [] : obstacles.softCrossed(s.boxes[index]!)), ...words.blockers(s.boxes[index]!)];
-    const placedModel = toModel(s.spots[index]!);
+    const crosses = [...(spot.clear || moved.has(s.order) ? [] : obstacles.softCrossed(spot.box)), ...words.blockers(spot.box)];
+    const placedModel = toModel(spot.centre);
     // A slab's first five spots sit at its centre (the area spots); a room's or space's leader asks whether the head left it.
     const away = s.c.el.kind === "slab" ? index >= 5 : s.isArea ? isPointInsideHostArea(model, s.c.el.id, placedModel, view) === false : s.c.seg ? index >= s.onMemberCount + 2 : index >= 8;
     const leader = opts.leader === "always" || (opts.leader !== "never" && away);
@@ -963,7 +968,8 @@ function keepOffWords(slots: readonly (RunSlot & { readonly near: number; readon
   const moved = new Set<number>();
   for (const s of slots) {
     const now = at.get(s.order);
-    if (now === undefined || !words.hits(s.boxes[now]!)) continue;
+    const nowBox = now === undefined ? undefined : s.boxes[now];
+    if (!nowBox || !words.hits(nowBox)) continue;
     const self = new Set([s.order]);
     for (const [i, box] of s.boxes.entries()) {
       if (i === now || words.hits(box) || ours.hits(box, self).length > 0) continue;
@@ -986,7 +992,7 @@ const MAX_MOVED = 2;
 
 /** The boxes of the tags placed in one run, by their order in it; bucketed like the obstacles. */
 export class RunTags {
-  private readonly cells = new Map<string, Set<number>>();
+  private readonly cells = new Map<string, Map<number, AnnotationBox>>();
   private readonly boxes = new Map<number, AnnotationBox>();
   constructor(private readonly cell = 10) {}
   private keys(box: AnnotationBox): string[] {
@@ -996,11 +1002,12 @@ export class RunTags {
     return out;
   }
   add(order: number, box: AnnotationBox): void {
+    this.remove(order);
     this.boxes.set(order, box);
     for (const k of this.keys(box)) {
-      const set = this.cells.get(k);
-      if (set) set.add(order);
-      else this.cells.set(k, new Set([order]));
+      const placed = this.cells.get(k);
+      if (placed) placed.set(order, box);
+      else this.cells.set(k, new Map([[order, box]]));
     }
   }
   remove(order: number): void {
@@ -1013,9 +1020,8 @@ export class RunTags {
   hits(box: AnnotationBox, except?: ReadonlySet<number>): number[] {
     const out = new Set<number>();
     for (const k of this.keys(box))
-      for (const order of this.cells.get(k) ?? []) {
+      for (const [order, o] of this.cells.get(k) ?? []) {
         if (except?.has(order)) continue;
-        const o = this.boxes.get(order)!;
         if (boxesOverlap(o, box)) out.add(order);
       }
     return [...out].sort((a, b) => a - b);
@@ -1078,6 +1084,13 @@ export function repairRun(slots: readonly RunSlot[], at: Map<number, number>, ou
   return repairIndexed(slots, at, ours, room, opts, bySlot, sizeTagged, pieces);
 }
 
+/** The slot a placed tag belongs to. A caller of `repairRun` could have placed tags it gave no slot for. */
+function slotOf<T extends RunSlot>(bySlot: ReadonlyMap<number, T>, order: number): T {
+  const slot = bySlot.get(order);
+  if (!slot) throw new TypeError(`Tag ${order} is placed but isn't one of this run's slots.`);
+  return slot;
+}
+
 function repairIndexed(
   slots: readonly RunSlot[],
   at: Map<number, number>,
@@ -1096,15 +1109,16 @@ function repairIndexed(
     if (u.pieceKey && pieces.has(u.pieceKey)) continue;
     const tries = opts.spotsOf ? opts.spotsOf(u) : u.boxes.flatMap((_, i) => (u.clear[i] ? [i] : []));
     for (const i of tries) {
-      const box = u.boxes[i]!;
+      const box = u.boxes[i];
+      if (!box) throw new TypeError(`Tag ${u.order} has no spot ${i}.`); // `spotsOf` is the caller's
       const blocking = ours.hits(box);
       if (blocking.length > MAX_MOVED) continue;
-      const moves = relocate(blocking.map((o) => bySlot.get(o)!), box, at, ours, opts.moveTo, bySlot);
+      const moves = relocate(blocking.map((o) => slotOf(bySlot, o)), box, at, ours, bySlot, opts.moveTo);
       if (!moves) continue;
-      for (const [order, index] of moves) {
+      for (const [order, to] of moves) {
         ours.remove(order);
-        at.set(order, index);
-        ours.add(order, bySlot.get(order)!.boxes[index]!);
+        at.set(order, to.index);
+        ours.add(order, to.box);
       }
       at.set(u.order, i);
       ours.add(u.order, box);
@@ -1125,8 +1139,8 @@ function repairIndexed(
  * Depth-first in spot order with backtracking, so the first workable set wins.
  * Null when there is none.
  */
-function relocate(movers: readonly RunSlot[], wanted: AnnotationBox, at: ReadonlyMap<number, number>, ours: RunTags, moveTo?: (slot: RunSlot) => readonly boolean[], bySlot?: ReadonlyMap<number, RunSlot>): Map<number, number> | null {
-  const out = new Map<number, number>();
+function relocate(movers: readonly RunSlot[], wanted: AnnotationBox, at: ReadonlyMap<number, number>, ours: RunTags, bySlot: ReadonlyMap<number, RunSlot>, moveTo?: (slot: RunSlot) => readonly boolean[]): Map<number, { readonly index: number; readonly box: AnnotationBox }> | null {
+  const out = new Map<number, { readonly index: number; readonly box: AnnotationBox }>();
   const moving = new Set(movers.map((m) => m.order));
   const taken: AnnotationBox[] = [wanted];
   const step = (queue: readonly RunSlot[]): boolean => {
@@ -1137,11 +1151,11 @@ function relocate(movers: readonly RunSlot[], wanted: AnnotationBox, at: Readonl
     for (const [i, b] of m.boxes.entries()) {
       if (i === now || !ok[i] || taken.some((t) => boxesOverlap(t, b))) continue;
       const extra = ours.hits(b, moving);
-      if (extra.length > 0 && (!bySlot || moving.size + extra.length > MAX_MOVED)) continue;
-      const pushed = extra.map((o) => bySlot!.get(o)!);
+      if (extra.length > 0 && moving.size + extra.length > MAX_MOVED) continue;
+      const pushed = extra.map((o) => slotOf(bySlot, o));
       for (const o of extra) moving.add(o);
       taken.push(b);
-      out.set(m.order, i);
+      out.set(m.order, { index: i, box: b });
       if (step([...rest, ...pushed])) return true;
       out.delete(m.order);
       taken.pop();
@@ -1158,7 +1172,7 @@ function noSpotReason(s: RunSlot & { c: { el: BimElement; seg: TagHost | null } 
   const count = new Map<string, number>();
   const bump = (name: string) => count.set(name, (count.get(name) ?? 0) + 1);
   for (const [i, box] of s.boxes.entries()) {
-    for (const o of ours.hits(box)) bump(`the tag on ${bySlot.get(o)!.c.el.id}`);
+    for (const o of ours.hits(box)) bump(`the tag on ${slotOf(bySlot, o).c.el.id}`);
     if (!s.clear[i]) for (const id of obstacles.blockers(box, s.c.seg ?? undefined)) if (id !== s.c.el.id) bump(id);
   }
   const list = [...count].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 4).map(([name]) => name);

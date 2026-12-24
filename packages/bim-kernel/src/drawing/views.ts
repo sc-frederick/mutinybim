@@ -11,7 +11,7 @@ import { registerRevisionCarry } from "../revision-carry";
 import { disciplineCovers, disciplineListCovers } from "../disciplines/registry";
 import { memberCategoryOf } from "../annotation/members";
 import { linkedAnchorModelsOf, withLinkedReferenceModels } from "../reference-geometry/linked-anchors";
-import { closedEdges, consecutivePairs, last } from "../sequences";
+import { closedEdges, consecutivePairs } from "../sequences";
 import { siteImageryCorners, siteOf } from "../site";
 import { OVERHANG_TOLERANCE_MM, frameOverhang, sheetDrawingArea, type ViewportOverhang } from "../layout/sheet-layout";
 import { estimatedTextBox } from "./printed-text";
@@ -1352,9 +1352,9 @@ function drawPlan(
             side((s) => [s.innerTopA, s.innerTopB]);
             if (r.thickening.profile === "tapered") side((s) => [s.innerBotA, s.innerBotB]);
             const start = r.segments[0];
-            const end = last(r.segments);
-            lineIn(p, start.outerA, start.innerTopA, "thin", tone, HIDDEN_DASH);
-            lineIn(p, end.outerB, end.innerTopB, "thin", tone, HIDDEN_DASH);
+            const end = r.segments.at(-1);
+            if (start) lineIn(p, start.outerA, start.innerTopA, "thin", tone, HIDDEN_DASH);
+            if (end) lineIn(p, end.outerB, end.innerTopB, "thin", tone, HIDDEN_DASH);
           }
         }
         break;

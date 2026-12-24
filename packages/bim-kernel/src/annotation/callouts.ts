@@ -7,6 +7,7 @@ import { cleanPolygon, isAxisAlignedRectPolygon, polygonBounds } from "../drawin
 import { NORTH_ARROW_RADIUS_MM } from "../drawing/north";
 import type { Primitive } from "../drawing/sheet";
 import { normalizeLevelName, viewLevelNames } from "../levels";
+import { closedEdges, ringNeighbours } from "../sequences";
 import type { ModelState, Vec2, ViewElement } from "../types";
 
 /**
@@ -144,17 +145,12 @@ function drawRoundedRect(min: Vec2, max: Vec2, radius: number, dash: readonly nu
  * between fillets. Returns the corner anchor points for the callout leader.
  */
 function drawRoundedPolygon(pts: readonly Vec2[], radius: number, dash: readonly number[], prims: Primitive[]): Vec2[] {
-  const n = pts.length;
-  if (n < 3) return [];
+  if (pts.length < 3) return [];
   const arcSteps = 5;
-  const starts: Vec2[] = [];
-  const ends: Vec2[] = [];
-  const anchors: Vec2[] = [];
+  // Where each corner's fillet starts and ends (the corner itself when it stays sharp), and its leader anchor.
+  const corners: Array<{ start: Vec2; end: Vec2; anchor: Vec2 }> = [];
 
-  for (let i = 0; i < n; i++) {
-    const prev = pts[(i - 1 + n) % n]!;
-    const curr = pts[i]!;
-    const next = pts[(i + 1) % n]!;
+  for (const [prev, curr, next] of ringNeighbours(pts)) {
     const vx1 = prev.x - curr.x;
     const vy1 = prev.y - curr.y;
     const vx2 = next.x - curr.x;
@@ -162,9 +158,7 @@ function drawRoundedPolygon(pts: readonly Vec2[], radius: number, dash: readonly
     const len1 = Math.hypot(vx1, vy1);
     const len2 = Math.hypot(vx2, vy2);
     if (len1 < 1e-3 || len2 < 1e-3) {
-      starts.push(curr);
-      ends.push(curr);
-      anchors.push(curr);
+      corners.push({ start: curr, end: curr, anchor: curr });
       continue;
     }
     const u1 = { x: vx1 / len1, y: vy1 / len1 };
@@ -173,9 +167,7 @@ function drawRoundedPolygon(pts: readonly Vec2[], radius: number, dash: readonly
     const angle = Math.acos(dot);
     // Nearly collinear or hairpin: keep sharp corner cleanly.
     if (angle < 0.15 || angle > Math.PI - 0.15) {
-      starts.push(curr);
-      ends.push(curr);
-      anchors.push(curr);
+      corners.push({ start: curr, end: curr, anchor: curr });
       continue;
     }
     const halfTan = Math.tan(angle / 2);
@@ -184,8 +176,6 @@ function drawRoundedPolygon(pts: readonly Vec2[], radius: number, dash: readonly
     const r = trim * halfTan;
     const pIn = { x: curr.x + u1.x * trim, y: curr.y + u1.y * trim };
     const pOut = { x: curr.x + u2.x * trim, y: curr.y + u2.y * trim };
-    starts.push(pIn);
-    ends.push(pOut);
 
     // Bisector points from vertex to fillet center at distance r / sin(angle / 2).
     const bx = u1.x + u2.x;
@@ -210,18 +200,16 @@ function drawRoundedPolygon(pts: readonly Vec2[], radius: number, dash: readonly
       });
     }
     const midA = a0 + delta / 2;
-    anchors.push({ x: cx + r * Math.cos(midA), y: cy + r * Math.sin(midA) });
+    corners.push({ start: pIn, end: pOut, anchor: { x: cx + r * Math.cos(midA), y: cy + r * Math.sin(midA) } });
   }
 
   // Straight dashed edges between adjacent fillets
-  for (let i = 0; i < n; i++) {
-    const a = ends[i]!;
-    const b = starts[(i + 1) % n]!;
+  for (const [{ end: a }, { start: b }] of closedEdges(corners)) {
     if (Math.hypot(b.x - a.x, b.y - a.y) > 0.1) {
       prims.push({ kind: "line", a, b, pen: "medium", dash });
     }
   }
-  return anchors;
+  return corners.map((c) => c.anchor);
 }
 
 /** Resolved closed boundary polygon of a callout in owner model mm (custom P-line boundary when set, else 4 rectangle corners). */
@@ -295,13 +283,11 @@ export function calloutSyncCommands(
  * the head is near the middle of an edge, or corners/fillets when near a corner).
  */
 export function calloutLeaderAnchor(boundary: readonly Vec2[], head: Vec2, cornerAnchors?: readonly Vec2[]): Vec2 | null {
-  if (boundary.length === 0) return null;
+  const [start] = boundary;
+  if (!start) return null;
   let bestPt: Vec2 | null = null;
   let bestDist = Infinity;
-  const n = boundary.length;
-  for (let i = 0; i < n; i++) {
-    const a = boundary[i]!;
-    const b = boundary[(i + 1) % n]!;
+  for (const [a, b] of closedEdges(boundary)) {
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const len2 = dx * dx + dy * dy;
@@ -325,7 +311,7 @@ export function calloutLeaderAnchor(boundary: readonly Vec2[], head: Vec2, corne
       }
     }
   }
-  return bestPt ?? boundary[0]!;
+  return bestPt ?? start;
 }
 
 /** Draw a callout: rounded dashed box or custom P-line polygon, leader from smart edge/corner anchor to the split head bubble, and optional view name. */
@@ -347,8 +333,9 @@ export function drawCallout(model: Pick<ModelState, "elements" | "connections">,
     boundaryPaper = [min, { x: max.x, y: min.y }, max, { x: min.x, y: max.y }];
     anchors = drawRoundedRect(min, max, CALLOUT_CORNER_MM, CALLOUT_DASH, prims);
   }
-  if (anchors.length === 0) return false;
-  const anchorPt = calloutLeaderAnchor(boundaryPaper, head, anchors) ?? anchors[0]!;
+  const [firstAnchor] = anchors;
+  if (!firstAnchor) return false;
+  const anchorPt = calloutLeaderAnchor(boundaryPaper, head, anchors) ?? firstAnchor;
   const d = Math.hypot(anchorPt.x - head.x, anchorPt.y - head.y);
   if (d > HEAD_RADIUS_MM) {
     const t = HEAD_RADIUS_MM / d;

@@ -6,6 +6,7 @@ import type { Primitive, SheetScene } from "../drawing/sheet";
 import { printedTextOverlap } from "../drawing/printed-text";
 import type { Vec2 } from "../types";
 import { ELEMENT_ID_MAX_LENGTH } from "../ids";
+import { polylineEdges, type NonEmpty } from "../sequences";
 
 /**
  * Sheet review markups: freehand felt-tip marker and translucent highlighter
@@ -179,8 +180,7 @@ function rawPointBounds(points: readonly Vec2[]): RawPointBounds | null {
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-  for (let i = 0; i < points.length; i++) {
-    const p = points[i]!;
+  for (const p of points) {
     if (p.x < minX) minX = p.x;
     if (p.y < minY) minY = p.y;
     if (p.x > maxX) maxX = p.x;
@@ -339,10 +339,15 @@ export function markupLabel(item: Pick<DrawingItem, "points" | "markup">, paper:
   const text = markupNoteText(item);
   if (!text) return undefined;
   const bounds = markupBounds(item);
-  if (!bounds) return undefined;
+  const start = item.points[0];
+  if (!bounds || !start) return undefined;
   const box = markupLabelBox(text, paper);
+  return finishLabel(box, markupLabelSpot(item, start, bounds, box, paper));
+}
+
+/** Where `markupLabel` puts a markup's label, given its first point and bounds. */
+function markupLabelSpot(item: Pick<DrawingItem, "points" | "markup">, start: Vec2, bounds: MarkupBounds, box: LabelBox, paper: Vec2): Vec2 {
   const { width, height } = box;
-  const first = item.points[0]!;
   const shelfSpot = calloutShelfSpot(item, box);
   let x = shelfSpot ? shelfSpot.x : bounds.max.x + MARKUP_LABEL_GAP_MM;
   let y = shelfSpot ? shelfSpot.y : bounds.min.y;
@@ -362,8 +367,8 @@ export function markupLabel(item: Pick<DrawingItem, "points" | "markup">, paper:
       y = above >= 2 ? above : bounds.max.y + MARKUP_LABEL_GAP_MM;
     }
   }
-  const edgeY = shelfSpot ? first.y : bounds.max.y;
-  return finishLabel(box, { x: fitOnPaper(x, paper.x - width), y: fitOnPaper(y < 2 ? edgeY + MARKUP_LABEL_GAP_MM : y, paper.y - height) });
+  const edgeY = shelfSpot ? start.y : bounds.max.y;
+  return { x: fitOnPaper(x, paper.x - width), y: fitOnPaper(y < 2 ? edgeY + MARKUP_LABEL_GAP_MM : y, paper.y - height) };
 }
 
 interface Rect {
@@ -390,14 +395,12 @@ function isClosedMarkup(item: Pick<DrawingItem, "markup">): boolean {
 function strokesInReach(a: DrawingItem, b: DrawingItem): boolean {
   const radius = (s: DrawingItem) => (s.markup?.widthMm ?? DEFAULT_MARKER_WIDTH_MM) / 2;
   const reachSq = (MARKUP_LABEL_GROUP_GAP_MM + radius(a) + radius(b)) ** 2;
-  const count = (s: DrawingItem) => isClosedMarkup(s) ? s.points.length : Math.max(1, s.points.length - 1);
+  // A dot counts as an edge from its point to itself.
+  const edges = (s: DrawingItem) => polylineEdges(s.points, isClosedMarkup(s) || s.points.length === 1);
   const side = (p: Vec2, q: Vec2, v: Vec2) => (q.x - p.x) * (v.y - p.y) - (q.y - p.y) * (v.x - p.x);
-  for (let i = 0; i < count(a); i++) {
-    const p = a.points[i]!;
-    const q = a.points[(i + 1) % a.points.length]!;
-    for (let j = 0; j < count(b); j++) {
-      const r = b.points[j]!;
-      const s = b.points[(j + 1) % b.points.length]!;
+  const edgesOfB = edges(b);
+  for (const [p, q] of edges(a)) {
+    for (const [r, s] of edgesOfB) {
       if (side(p, q, r) * side(p, q, s) < 0 && side(r, s, p) * side(r, s, q) < 0) return true;
       if (pointToSegmentDistSq(p, r, s) <= reachSq || pointToSegmentDistSq(q, r, s) <= reachSq ||
           pointToSegmentDistSq(r, p, q) <= reachSq || pointToSegmentDistSq(s, p, q) <= reachSq) return true;
@@ -424,7 +427,12 @@ export function layoutMarkupLabels(
 ): MarkupLabel[] {
   interface Noted {
     readonly item: DrawingItem;
+    /** Its place in the order the marks were drawn. */
+    readonly order: number;
     readonly key: string;
+    /** The stroke's first point. */
+    readonly start: Vec2;
+    readonly bounds: MarkupBounds;
     readonly rect: Rect;
   }
   // Most sheets carry no notes: leave before measuring a single stroke.
@@ -432,14 +440,15 @@ export function layoutMarkupLabels(
   const inks: Rect[] = [];
   const noted: Noted[] = [];
   for (const item of items) {
-    if (item.deleted || item.shape !== "markup" || !item.markup || item.points.length === 0) continue;
+    if (item.deleted || item.shape !== "markup" || !item.markup) continue;
     if (item.markup.status === "resolved" && !opts.includeResolved) continue;
-    const b = markupBounds(item);
-    if (!b) continue;
-    const rect: Rect = { x0: b.min.x, y0: b.min.y, x1: b.max.x, y1: b.max.y };
+    const start = item.points[0];
+    const bounds = markupBounds(item);
+    if (!start || !bounds) continue;
+    const rect: Rect = { x0: bounds.min.x, y0: bounds.min.y, x1: bounds.max.x, y1: bounds.max.y };
     inks.push(rect);
     const text = markupNoteText(item);
-    if (text) noted.push({ item, key: `${item.markup.status}\n${text}`, rect });
+    if (text) noted.push({ item, order: noted.length, key: `${item.markup.status}\n${text}`, start, bounds, rect });
   }
   if (noted.length === 0) return [];
 
@@ -450,34 +459,40 @@ export function layoutMarkupLabels(
     if (list) list.push(n);
     else byKey.set(n.key, [n]);
   }
-  const groups: Noted[][] = [];
+  /** A stroke in a tree of the strokes joined to it so far. The tree's root has no parent. */
+  interface Joined {
+    readonly note: Noted;
+    parent?: Joined;
+  }
+  const rootOf = (stroke: Joined): Joined => {
+    let node = stroke;
+    while (node.parent) {
+      node.parent = node.parent.parent ?? node.parent;
+      node = node.parent;
+    }
+    return node;
+  };
+  const groups: NonEmpty<Noted>[] = [];
   for (const list of byKey.values()) {
-    const parent = list.map((_, i) => i);
-    const find = (i: number): number => {
-      while (parent[i] !== i) {
-        parent[i] = parent[parent[i]!]!;
-        i = parent[i]!;
-      }
-      return i;
-    };
-    for (let i = 0; i < list.length; i++) {
-      for (let j = i + 1; j < list.length; j++) {
-        if (find(i) !== find(j) && rectGap(list[i]!.rect, list[j]!.rect) <= MARKUP_LABEL_GROUP_GAP_MM &&
-            strokesInReach(list[i]!.item, list[j]!.item)) parent[find(j)] = find(i);
+    const strokes = list.map((note): Joined => ({ note }));
+    for (const b of strokes) {
+      for (const a of strokes) {
+        if (a === b) break; // every earlier stroke is done
+        if (rootOf(a) !== rootOf(b) && rectGap(a.note.rect, b.note.rect) <= MARKUP_LABEL_GROUP_GAP_MM &&
+            strokesInReach(a.note.item, b.note.item)) rootOf(b).parent = rootOf(a);
       }
     }
-    const byRoot = new Map<number, Noted[]>();
-    for (let i = 0; i < list.length; i++) {
-      const root = find(i);
+    const byRoot = new Map<Joined, [Noted, ...Noted[]]>();
+    for (const stroke of strokes) {
+      const root = rootOf(stroke);
       const g = byRoot.get(root);
-      if (g) g.push(list[i]!);
-      else byRoot.set(root, [list[i]!]);
+      if (g) g.push(stroke.note);
+      else byRoot.set(root, [stroke.note]);
     }
     groups.push(...byRoot.values());
   }
   // Keep the order the marks were drawn in, so an earlier mark's label never moves when a later one is added.
-  const order = new Map(noted.map((n, i) => [n.item.id as string, i]));
-  groups.sort((a, b) => order.get(a[0]!.item.id)! - order.get(b[0]!.item.id)!);
+  groups.sort(([a], [b]) => a.order - b.order);
 
   const covers = opts.base ? printedTextOverlap(opts.base) : undefined;
   const placed: Rect[] = [];
@@ -489,7 +504,7 @@ export function layoutMarkupLabels(
     return true;
   };
   for (const group of groups) {
-    const first = group[0]!;
+    const [first] = group;
     const text = first.key.slice(first.key.indexOf("\n") + 1);
     const box = markupLabelBox(text, paper);
     let x0 = Infinity;
@@ -508,15 +523,18 @@ export function layoutMarkupLabels(
       const top = Math.round(y * 100) / 100;
       return { x0: left, y0: top, x1: left + w, y1: top + h };
     };
-    const spots: Rect[] = [];
-    const shelf = group.length === 1 && first.item.markup?.markupKind === "callout" ? first.item.points[0] : undefined;
-    if (shelf) {
-      const single = markupLabel(first.item, paper)!;
-      // The other side of the shelf keeps nearby callouts paired with their own notes.
-      spots.push(at(single.at.x, single.at.y), at(single.at.x, shelf.y + MARKUP_LABEL_GAP_MM));
-    }
     // Keep the mask frame inside the printable margin when sliding along a sheet edge.
     const align = (v: number, limit: number) => fitOnPaper(v - MARKUP_LABEL_FRAME_MM / 2, limit - MARKUP_LABEL_FRAME_MM) + MARKUP_LABEL_FRAME_MM / 2;
+    const spots: Rect[] = [];
+    // The first spot tried: right of the mark, level with its top, or on a callout's shelf.
+    let near = at(x1 + MARKUP_LABEL_GAP_MM, align(y0, paper.y - h));
+    const shelf = group.length === 1 && first.item.markup?.markupKind === "callout" ? first.start : undefined;
+    if (shelf) {
+      const single = markupLabelSpot(first.item, shelf, first.bounds, box, paper);
+      near = at(single.x, single.y);
+      // The other side of the shelf keeps nearby callouts paired with their own notes.
+      spots.push(near, at(single.x, shelf.y + MARKUP_LABEL_GAP_MM));
+    }
     const ys = [y0, (y0 + y1 - h) / 2, y1 - h].map(y => align(y, paper.y - h));
     const xs = [x0, (x0 + x1 - w) / 2, x1 - w].map(x => align(x, paper.x - w));
     for (let ring = 0; ring < MARKUP_LABEL_RINGS; ring++) {
@@ -531,7 +549,6 @@ export function layoutMarkupLabels(
     const bestFit = () => {
       // No clear slot in the local rings. Include both page edges, then minimise
       // the area hidden by this mask, keeping the earliest candidate on ties.
-      const near = spots[0]!;
       const options = [near, at(near.x0, 0), at(near.x0, paper.y), at(0, near.y0), at(paper.x, near.y0), ...spots.slice(1)];
       let best = fit(near);
       let least = Infinity;
@@ -553,7 +570,6 @@ export function layoutMarkupLabels(
     // along the four axes, keeping its original shelf and drawn arrow.
     const beyondTable = () => {
       if (!covers) return undefined;
-      const near = spots[0]!;
       const step = Math.max(MARKUP_LABEL_RING_STEP_MM, Math.max(paper.x, paper.y) / 160);
       for (let d = step; d <= Math.max(paper.x, paper.y); d += step) {
         const candidate = [at(near.x0 + d, near.y0), at(near.x0 - d, near.y0),
@@ -576,12 +592,9 @@ export function layoutMarkupLabels(
     const label = covers?.(spot) ? { ...result, coversText: true as const } : result;
     const sources = group.filter(({ item }) => item.markup?.markupKind === "callout");
     if (!sources.length && distant) sources.push(first);
-    const leaders = sources.map(({ item }) => {
-      const from = item.points[0]!;
-      const to = { x: Math.max(spot.x0, Math.min(from.x, spot.x1)), y: Math.max(spot.y0, Math.min(from.y, spot.y1)) };
-      return { markupId: item.id, from, to };
-    });
-    if (shelf) labels.push({ ...label, leaders, leader: [shelf, leaders[0]!.to] });
+    const labelEnd = (from: Vec2): Vec2 => ({ x: Math.max(spot.x0, Math.min(from.x, spot.x1)), y: Math.max(spot.y0, Math.min(from.y, spot.y1)) });
+    const leaders = sources.map(({ item, start }) => ({ markupId: item.id, from: start, to: labelEnd(start) }));
+    if (shelf) labels.push({ ...label, leaders, leader: [shelf, labelEnd(shelf)] });
     else labels.push(leaders.length ? { ...label, leaders } : label);
   }
   return labels;
@@ -657,195 +670,147 @@ function pointToSegmentDistSq(p: Vec2, a: Vec2, b: Vec2): number {
   return ex * ex + ey * ey;
 }
 
-/** Module-scoped reusable typed-array scratch buffers (synchronous, non-reentrant) to avoid per-stroke ArrayBuffer GC pauses. */
-let rdpKeepScratch = new Uint8Array(0);
-let vwScratchCap = 0;
-let vwPrev = new Int32Array(0);
-let vwNext = new Int32Array(0);
-let vwRemoved = new Uint8Array(0);
-let vwArea = new Float64Array(0);
-let vwHeap = new Int32Array(0);
-let vwPos = new Int32Array(0);
-
-function ensureRdpKeep(n: number): Uint8Array {
-  if (rdpKeepScratch.length < n) rdpKeepScratch = new Uint8Array(Math.max(n, rdpKeepScratch.length * 2, 1024));
-  rdpKeepScratch.fill(0, 0, n);
-  return rdpKeepScratch;
-}
-
-function ensureVwScratch(n: number): void {
-  if (vwScratchCap >= n) return;
-  const cap = Math.max(n, vwScratchCap * 2, 1024);
-  vwScratchCap = cap;
-  vwPrev = new Int32Array(cap);
-  vwNext = new Int32Array(cap);
-  vwRemoved = new Uint8Array(cap);
-  vwArea = new Float64Array(cap);
-  vwHeap = new Int32Array(cap);
-  vwPos = new Int32Array(cap);
-}
-
-/**
- * Iterative index-range Ramer-Douglas-Peucker simplification with squared distance.
- * Avoids recursive `.slice()` / spread allocations and deep call stacks on long strokes.
- */
+/** Iterative Ramer-Douglas-Peucker simplification with squared distance: no copies, and no deep call stacks on long strokes. */
 function rdp(points: readonly Vec2[], tolSq: number): Vec2[] {
-  const n = points.length;
-  if (n <= 2) return [...points];
-  const keep = ensureRdpKeep(n);
-  keep[0] = 1;
-  keep[n - 1] = 1;
-  // Explicit index-pair stack: [start0, end0, start1, end1, ...]
-  const stack: number[] = [0, n - 1];
-  while (stack.length >= 2) {
-    const end = stack.pop()!;
-    const start = stack.pop()!;
-    const first = points[start]!;
-    const last = points[end]!;
+  interface Sample {
+    readonly point: Vec2;
+    next: Sample | null;
+    keep: boolean;
+  }
+  const samples = points.map((point): Sample => ({ point, next: null, keep: false }));
+  const first = samples[0];
+  const last = samples.at(-1);
+  if (points.length <= 2 || !first || !last) return [...points];
+  let previous: Sample | undefined;
+  for (const sample of samples) {
+    if (previous) previous.next = sample;
+    previous = sample;
+  }
+  first.keep = true;
+  last.keep = true;
+  const stack = [{ from: first, to: last }];
+  for (let span = stack.pop(); span; span = stack.pop()) {
+    const { from, to } = span;
     let maxDistSq = -1;
-    let splitIdx = -1;
-    for (let i = start + 1; i < end; i++) {
-      const dSq = pointToSegmentDistSq(points[i]!, first, last);
+    let split: Sample | null = null;
+    for (let s = from.next; s && s !== to; s = s.next) {
+      const dSq = pointToSegmentDistSq(s.point, from.point, to.point);
       if (dSq > maxDistSq) {
         maxDistSq = dSq;
-        splitIdx = i;
+        split = s;
       }
     }
-    if (maxDistSq > tolSq && splitIdx > start && splitIdx < end) {
-      keep[splitIdx] = 1;
-      stack.push(start, splitIdx, splitIdx, end);
+    if (split && maxDistSq > tolSq) {
+      split.keep = true;
+      stack.push({ from, to: split }, { from: split, to });
     }
   }
-  const out: Vec2[] = [];
-  for (let i = 0; i < n; i++) {
-    if (keep[i]) out.push(points[i]!);
-  }
-  return out;
+  return samples.filter((s) => s.keep).map((s) => s.point);
+}
+
+/** One sample of a stroke being thinned, linked to the samples left on either side of it. */
+interface StrokeSample {
+  readonly point: Vec2;
+  prev: StrokeSample | null;
+  next: StrokeSample | null;
+  /** Twice the area of the triangle it makes with its neighbours: the smallest is dropped first. */
+  area: number;
+  /** Its place in the heap. The stroke's two ends are never in it. */
+  heapAt: number;
 }
 
 /**
- * Guaranteed O(N log N) Visvalingam-Whyatt pre-reduction using pooled typed arrays and a binary min-heap.
+ * Guaranteed O(N log N) Visvalingam-Whyatt pre-reduction using a binary min-heap.
  * Eliminates RDP's O(N²) worst-case pivot degeneration on long curved/spiral strokes while preserving
  * endpoints and high-curvature corners before the final tolerance-exact RDP pass.
  */
 function vwReduce(points: readonly Vec2[], targetCount: number): Vec2[] {
-  const n = points.length;
-  if (n <= targetCount || targetCount < 2) return [...points];
-  ensureVwScratch(n);
-  const prev = vwPrev;
-  const next = vwNext;
-  const removed = vwRemoved;
-  const area = vwArea;
-  const heap = vwHeap;
-  const pos = vwPos;
-  removed.fill(0, 0, n);
-  pos.fill(-1, 0, n);
-  let heapSize = 0;
+  if (points.length <= targetCount || targetCount < 2) return [...points];
+  const heap: StrokeSample[] = [];
 
-  const triArea2 = (i: number): number => {
-    const a = points[prev[i]!]!;
-    const b = points[i]!;
-    const c = points[next[i]!]!;
-    return Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
+  const triArea2 = (a: Vec2, b: Vec2, c: Vec2): number => Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
+  const put = (s: StrokeSample, at: number) => {
+    heap[at] = s;
+    s.heapAt = at;
   };
-  const swap = (i: number, j: number) => {
-    const pi = heap[i]!;
-    const pj = heap[j]!;
-    heap[i] = pj;
-    heap[j] = pi;
-    pos[pj] = i;
-    pos[pi] = j;
+  const swap = (a: StrokeSample, b: StrokeSample) => {
+    const at = a.heapAt;
+    put(a, b.heapAt);
+    put(b, at);
   };
-  const siftUp = (idx: number) => {
-    let i = idx;
-    while (i > 0) {
-      const parent = (i - 1) >> 1;
-      if (area[heap[i]!]! >= area[heap[parent]!]!) break;
-      swap(i, parent);
-      i = parent;
-    }
-  };
-  const siftDown = (idx: number) => {
-    let i = idx;
+  const siftUp = (s: StrokeSample) => {
     for (;;) {
-      const left = (i << 1) + 1;
-      if (left >= heapSize) break;
-      const right = left + 1;
-      const smallest = right < heapSize && area[heap[right]!]! < area[heap[left]!]! ? right : left;
-      if (area[heap[i]!]! <= area[heap[smallest]!]!) break;
-      swap(i, smallest);
-      i = smallest;
+      const parent = heap[(s.heapAt - 1) >> 1]; // none above the top
+      if (!parent || s.area >= parent.area) break;
+      swap(s, parent);
     }
   };
-  const updateKey = (ptIdx: number, newArea: number) => {
-    const oldArea = area[ptIdx]!;
-    area[ptIdx] = newArea;
-    const h = pos[ptIdx]!;
-    if (h < 0) return;
-    if (newArea < oldArea) siftUp(h);
-    else if (newArea > oldArea) siftDown(h);
+  const siftDown = (s: StrokeSample) => {
+    for (;;) {
+      const left = heap[2 * s.heapAt + 1];
+      if (!left) break;
+      const right = heap[2 * s.heapAt + 2];
+      const smallest = right && right.area < left.area ? right : left;
+      if (s.area <= smallest.area) break;
+      swap(s, smallest);
+    }
   };
 
-  for (let i = 0; i < n; i++) {
-    prev[i] = i - 1;
-    next[i] = i + 1;
+  const samples: StrokeSample[] = [];
+  let prev: StrokeSample | null = null;
+  for (const point of points) {
+    const sample: StrokeSample = { point, prev, next: null, area: 0, heapAt: -1 };
+    if (prev) prev.next = sample;
+    samples.push(sample);
+    prev = sample;
   }
-  next[n - 1] = -1;
-  for (let i = 1; i < n - 1; i++) {
-    area[i] = triArea2(i);
-    heap[heapSize] = i;
-    pos[i] = heapSize;
-    siftUp(heapSize);
-    heapSize++;
+  for (const s of samples) {
+    if (!s.prev || !s.next) continue; // an end of the stroke
+    s.area = triArea2(s.prev.point, s.point, s.next.point);
+    put(s, heap.length);
+    siftUp(s);
   }
 
-  let remaining = n;
   let maxDroppedArea = 0;
-  while (remaining > targetCount && heapSize > 0) {
-    const idx = heap[0]!;
-    const last = heap[--heapSize]!;
-    if (heapSize > 0) {
-      heap[0] = last;
-      pos[last] = 0;
-      siftDown(0);
+  const reweigh = (s: StrokeSample | null) => {
+    if (!s?.prev || !s.next) return; // an end of the stroke
+    const oldArea = s.area;
+    const area = triArea2(s.prev.point, s.point, s.next.point);
+    s.area = area < maxDroppedArea ? maxDroppedArea : area;
+    if (s.area < oldArea) siftUp(s);
+    else if (s.area > oldArea) siftDown(s);
+  };
+
+  for (let remaining = points.length; remaining > targetCount; remaining--) {
+    const dropped = heap[0];
+    const tail = heap.pop();
+    if (!dropped || !tail) break;
+    if (tail !== dropped) {
+      put(tail, 0);
+      siftDown(tail);
     }
-    pos[idx] = -1;
-    removed[idx] = 1;
-    remaining--;
-    if (area[idx]! > maxDroppedArea) maxDroppedArea = area[idx]!;
-    const p = prev[idx]!;
-    const q = next[idx]!;
-    if (p >= 0) next[p] = q;
-    if (q >= 0) prev[q] = p;
-    if (p > 0 && !removed[p]) {
-      const a = triArea2(p);
-      updateKey(p, a < maxDroppedArea ? maxDroppedArea : a);
-    }
-    if (q >= 0 && q < n - 1 && !removed[q]) {
-      const a = triArea2(q);
-      updateKey(q, a < maxDroppedArea ? maxDroppedArea : a);
-    }
+    if (dropped.area > maxDroppedArea) maxDroppedArea = dropped.area;
+    if (dropped.prev) dropped.prev.next = dropped.next;
+    if (dropped.next) dropped.next.prev = dropped.prev;
+    reweigh(dropped.prev);
+    reweigh(dropped.next);
   }
 
   const out: Vec2[] = [];
-  for (let i = 0; i < n; i++) {
-    if (!removed[i]) out.push(points[i]!);
-  }
+  for (let s = samples[0] ?? null; s; s = s.next) out.push(s.point);
   return out;
 }
 
 /**
- * Compact a raw mouse/stylus stroke in paper mm using iterative index-range
- * Ramer-Douglas-Peucker while preserving natural handwriting fidelity and
- * staying under `maxPoints`.
+ * Compact a raw mouse/stylus stroke in paper mm using iterative Ramer-Douglas-Peucker
+ * while preserving natural handwriting fidelity and staying under `maxPoints`.
  */
 export function simplifyStroke(points: readonly Vec2[], toleranceMm = 0.55, maxPoints = 450): Vec2[] {
   if (points.length <= 2) return points.map((p) => ({ x: Math.round(p.x * 100) / 100, y: Math.round(p.y * 100) / 100 }));
   // Drop near-duplicate adjacent samples first using squared distance (no sqrt).
   const minStepSq = 0.25 * 0.25;
   const deduped: Vec2[] = [];
-  for (let i = 0; i < points.length; i++) {
-    const p = points[i]!;
+  for (const p of points) {
     const prev = deduped[deduped.length - 1];
     if (!prev) {
       deduped.push(p);
@@ -855,16 +820,16 @@ export function simplifyStroke(points: readonly Vec2[], toleranceMm = 0.55, maxP
     const dy = p.y - prev.y;
     if (dx * dx + dy * dy >= minStepSq) deduped.push(p);
   }
-  const lastRaw = points[points.length - 1]!;
+  const lastRaw = points.at(-1);
   const lastDeduped = deduped[deduped.length - 1];
-  if (lastDeduped && (lastDeduped.x !== lastRaw.x || lastDeduped.y !== lastRaw.y)) {
+  if (lastRaw && lastDeduped && (lastDeduped.x !== lastRaw.x || lastDeduped.y !== lastRaw.y)) {
     const dx = lastRaw.x - lastDeduped.x;
     const dy = lastRaw.y - lastDeduped.y;
     if (dx * dx + dy * dy > 1e-6) deduped.push(lastRaw);
   }
   if (deduped.length <= 2) return deduped.map((p) => ({ x: Math.round(p.x * 100) / 100, y: Math.round(p.y * 100) / 100 }));
   let tol = toleranceMm;
-  // Cap very long strokes in O(N log N) via Visvalingam-Whyatt before RDP so even pathological spirals stay <2ms.
+  // Cap very long strokes in O(N log N) via Visvalingam-Whyatt before RDP.
   const vwCap = Math.max(maxPoints * 2, 512);
   const working = deduped.length > vwCap ? vwReduce(deduped, vwCap) : deduped;
   let simplified = rdp(working, tol * tol);
@@ -1066,11 +1031,5 @@ export function hitTestMarkups<T extends Pick<DrawingItem, "id" | "deleted" | "s
   extraReachMm = 2.5,
   exclude?: ReadonlySet<string>,
 ): T | null {
-  for (let i = items.length - 1; i >= 0; i--) {
-    const item = items[i]!;
-    if (item.deleted || item.shape !== "markup") continue;
-    if (exclude?.has(item.id)) continue;
-    if (hitTestMarkup(item, at, extraReachMm)) return item;
-  }
-  return null;
+  return items.findLast((item) => !item.deleted && item.shape === "markup" && !exclude?.has(item.id) && hitTestMarkup(item, at, extraReachMm)) ?? null;
 }
