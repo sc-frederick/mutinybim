@@ -184,4 +184,12 @@ describe("an outline pushed along its own direction", () => {
     expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(40, 1);
     expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(900 * Math.cos(Math.PI / 6) + 20, 1);
   });
+
+  it("thins a symbol whose height isn't resolved yet from its first corner, not its last", () => {
+    const profile = Array.from({ length: 64 }, (_, i): [number, number] => [100 * Math.cos((i * Math.PI) / 32), 100 * Math.sin((i * Math.PI) / 32)]);
+    const symbol = primitivePlanSymbol({ kind: "oriented_extrusion", profile, z: 0, height: { param: "length" }, axis: [1, 0, 1] });
+    if (symbol.kind !== "polyline") throw new Error("expected an outline");
+    expect(symbol.points).toHaveLength(64);
+    expect(symbol.points.at(-1)).toEqual([-70.370187, 9.801714]);
+  });
 });

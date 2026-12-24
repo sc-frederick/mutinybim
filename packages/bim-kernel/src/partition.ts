@@ -376,13 +376,9 @@ export function sharePartitionIndex(
   for (const [key, dropped] of removed) {
     const group = groups.get(key);
     if (!group) return false;
-    const ids: string[] = [];
-    const pos = group.pos.filter((_, i) => {
-      const id = group.ids[i]!;
-      if (dropped.has(id)) return false;
-      ids.push(id);
-      return true;
-    });
+    const kept = group.ids.map((id) => !dropped.has(id));
+    const pos = group.pos.filter((_, i) => kept[i]);
+    const ids = group.ids.filter((_, i) => kept[i]);
     if (ids.length) groups.set(key, { ...group, pos, ids });
     else groups.delete(key);
   }

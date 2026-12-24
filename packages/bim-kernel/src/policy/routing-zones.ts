@@ -474,10 +474,7 @@ function textMatchesPattern(texts: readonly string[], normalizedTexts: readonly 
   const pLower = pattern.trim().toLowerCase();
   if (!pLower) return false;
   const pNorm = normalizeToken(pLower);
-  for (let i = 0; i < texts.length; i++) {
-    if (texts[i]!.includes(pLower) || normalizedTexts[i]!.includes(pNorm)) return true;
-  }
-  return false;
+  return texts.some((text) => text.includes(pLower)) || normalizedTexts.some((text) => text.includes(pNorm));
 }
 
 interface LevelLookup {
@@ -494,7 +491,8 @@ function buildLevelLookup(elements: Readonly<Record<string, BimElement>>): Level
     byId.set(lvl.id, lvl);
     byName.set(lvl.name.trim().toLowerCase(), lvl);
   }
-  return { byId, byName, singleLevel: levels.length === 1 ? levels[0]! : null };
+  const [first, second] = levels;
+  return { byId, byName, singleLevel: first && !second ? first : null };
 }
 
 function wallLevelElevationMm(wall: Wall, levels: LevelLookup): number {
@@ -538,7 +536,6 @@ function wallVerticalRangeMm(wall: Wall, levels: LevelLookup): { readonly baseZM
 }
 
 interface PreparedWall {
-  readonly index: number;
   readonly wall: Wall;
   readonly name: string;
   readonly x0: number;
@@ -647,7 +644,7 @@ function matchDisallowedWallTag(
   return null;
 }
 
-function insertWallIntoGrid(grid: Map<number | string, number[]>, pw: PreparedWall, inflateMm: number, cellSize: number): void {
+function insertWallIntoGrid(grid: Map<number | string, PreparedWall[]>, pw: PreparedWall, inflateMm: number, cellSize: number): void {
   const minCx = Math.floor((pw.minX - inflateMm) / cellSize);
   const maxCx = Math.floor((pw.maxX + inflateMm) / cellSize);
   const minCy = Math.floor((pw.minY - inflateMm) / cellSize);
@@ -658,8 +655,8 @@ function insertWallIntoGrid(grid: Map<number | string, number[]>, pw: PreparedWa
   const push = (cx: number, cy: number) => {
     const key = cellKey(cx, cy);
     const bucket = grid.get(key);
-    if (bucket) bucket.push(pw.index);
-    else grid.set(key, [pw.index]);
+    if (bucket) bucket.push(pw);
+    else grid.set(key, [pw]);
   };
 
   if (spanX * spanY <= MAX_WALL_AABB_CELLS) {
@@ -682,33 +679,33 @@ function insertWallIntoGrid(grid: Map<number | string, number[]>, pw: PreparedWa
         if (visited.has(key)) continue;
         visited.add(key);
         const bucket = grid.get(key);
-        if (bucket) bucket.push(pw.index);
-        else grid.set(key, [pw.index]);
+        if (bucket) bucket.push(pw);
+        else grid.set(key, [pw]);
       }
     }
   }
 }
 
 function queryWallCandidates(
-  grid: ReadonlyMap<number | string, readonly number[]>,
+  grid: ReadonlyMap<number | string, readonly PreparedWall[]>,
   x0: number,
   y0: number,
   x1: number,
   y1: number,
   cellSize: number,
-): number[] {
+): PreparedWall[] {
   const dx = x1 - x0;
   const dy = y1 - y0;
   const len = Math.hypot(dx, dy);
-  const seen = new Set<number>();
-  const out: number[] = [];
+  const seen = new Set<PreparedWall>();
+  const out: PreparedWall[] = [];
   const collect = (cx: number, cy: number) => {
     const bucket = grid.get(cellKey(cx, cy));
     if (!bucket) return;
-    for (const idx of bucket) {
-      if (seen.has(idx)) continue;
-      seen.add(idx);
-      out.push(idx);
+    for (const pw of bucket) {
+      if (seen.has(pw)) continue;
+      seen.add(pw);
+      out.push(pw);
     }
   };
   const steps = Math.max(1, Math.ceil(len / (cellSize * 0.5)));
@@ -760,8 +757,10 @@ interface PreparedSpace {
   readonly id: ElementId;
   readonly name: string;
   readonly levelId: string | null;
-  readonly outlines: readonly (readonly Vec2[])[];
-  readonly boxes: readonly { readonly minX: number; readonly minY: number; readonly maxX: number; readonly maxY: number }[];
+  readonly footprints: readonly {
+    readonly outline: readonly Vec2[];
+    readonly box: { readonly minX: number; readonly minY: number; readonly maxX: number; readonly maxY: number };
+  }[];
   readonly ceilingHeightMm?: number;
   readonly exposedFlag: boolean;
   readonly lowerTexts: readonly string[];
@@ -794,20 +793,17 @@ function routingSpaceTraits(area: Space | Room) {
 function prepareSpace(space: Space, elements: Readonly<Record<string, BimElement>>): PreparedSpace | null {
   const outlines = spaceOutlines(elements, space).filter((o) => o.length >= 3);
   if (outlines.length === 0) return null;
-  const boxes = outlines.map((o) => boxOf(o));
   return {
     id: space.id,
     ...routingSpaceTraits(space),
     levelId: space.levelId ?? null,
-    outlines,
-    boxes,
+    footprints: outlines.map((outline) => ({ outline, box: boxOf(outline) })),
     ...(typeof space.ceilingHeightMm === "number" && space.ceilingHeightMm > 0 ? { ceilingHeightMm: space.ceilingHeightMm } : {}),
   };
 }
 
 function prepareRoomFallback(room: Room, levels: LevelLookup): PreparedSpace | null {
   if (room.outline.length < 3) return null;
-  const box = boxOf(room.outline);
   let levelId: string | null = null;
   if (room.placement?.kind === "area") levelId = room.placement.levelId;
   else if (room.partition?.level) {
@@ -819,8 +815,7 @@ function prepareRoomFallback(room: Room, levels: LevelLookup): PreparedSpace | n
     id: room.id,
     ...routingSpaceTraits(room),
     levelId,
-    outlines: [room.outline],
-    boxes: [box],
+    footprints: [{ outline: room.outline, box: boxOf(room.outline) }],
   };
 }
 
@@ -902,13 +897,11 @@ function clipLinearInterval(f0: number, f1: number, lo: number, hi: number, tLo:
 }
 
 function mergedCoverage(spans: readonly (readonly [number, number])[], joinTolerance = EPS): number {
-  if (spans.length === 0) return 0;
-  const sorted = [...spans].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const [first, ...rest] = [...spans].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (!first) return 0;
   let total = 0;
-  let curLo = sorted[0]![0];
-  let curHi = sorted[0]![1];
-  for (let i = 1; i < sorted.length; i++) {
-    const [lo, hi] = sorted[i]!;
+  let [curLo, curHi] = first;
+  for (const [lo, hi] of rest) {
     if (lo <= curHi + joinTolerance) {
       if (hi > curHi) curHi = hi;
     } else {
@@ -1114,16 +1107,16 @@ export function evaluateRoutingZones(model: ModelState, options: EvaluateRouting
       if (domainFilter && !domainFilter.has(seg.domain)) continue;
       if (segIdFilter && !segIdFilter.has(seg.id)) continue;
       const selector = selectorOfSegment(seg, model.elements);
-      const matched: Array<ResolvedRoutingZoneRule & { readonly order: number }> = [];
-      for (let i = 0; i < activeRules.length; i++) {
-        const entry = activeRules[i]!;
+      const matched: ResolvedRoutingZoneRule[] = [];
+      for (const entry of activeRules) {
         const spec = matchRoutingZoneAppliesTo(entry.rule, selector);
         if (spec === null) continue;
-        matched.push({ rule: entry.rule, layer: entry.layer, replaces: entry.replaces, specificity: spec, order: i });
+        matched.push({ rule: entry.rule, layer: entry.layer, replaces: entry.replaces, specificity: spec });
       }
       if (matched.length === 0) continue;
-      matched.sort((a, b) => b.specificity - a.specificity || a.order - b.order);
-      boundSegments.push({ seg, rules: matched.map(({ order: _o, ...r }) => r) });
+      // Equal rules keep their layer order: the sort is stable.
+      matched.sort((a, b) => b.specificity - a.specificity);
+      boundSegments.push({ seg, rules: matched });
     }
 
     if (boundSegments.length === 0) {
@@ -1153,8 +1146,7 @@ export function evaluateRoutingZones(model: ModelState, options: EvaluateRouting
     }
 
     // 1. Uniform 2D spatial grid over active walls.
-    const preparedWalls: PreparedWall[] = [];
-    const wallGrid = new Map<number | string, number[]>();
+    const wallGrid = new Map<number | string, PreparedWall[]>();
     for (const wall of elementsOfKind(model.elements, "wall")) {
       if ("deleted" in wall && (wall as { deleted?: boolean }).deleted) continue;
       const wx = wall.end.x - wall.start.x;
@@ -1168,7 +1160,6 @@ export function evaluateRoutingZones(model: ModelState, options: EvaluateRouting
       const typeEl = elementTypeOf(model.elements, wall);
       const wallName = wall.wallType || typeEl?.name || wall.id;
       const pw: PreparedWall = {
-        index: preparedWalls.length,
         wall,
         name: wallName,
         x0: wall.start.x,
@@ -1192,7 +1183,6 @@ export function evaluateRoutingZones(model: ModelState, options: EvaluateRouting
         tagsLower: null,
         tagsNorm: null,
       };
-      preparedWalls.push(pw);
       if (chaseIds.size && chaseIds.has(wall.id)) chaseWalls.set(wall.id, pw);
       insertWallIntoGrid(wallGrid, pw, halfThickMm + maxWallTol, cellSize);
     }
@@ -1247,7 +1237,7 @@ export function evaluateRoutingZones(model: ModelState, options: EvaluateRouting
         bucket = createPolyBucket();
         spaceBuckets.set(lvlKey, bucket);
       }
-      for (const b of ps.boxes) insertPolyIntoBucket(bucket, ps, b.minX, b.minY, b.maxX, b.maxY, cellSize);
+      for (const { box: b } of ps.footprints) insertPolyIntoBucket(bucket, ps, b.minX, b.minY, b.maxX, b.maxY, cellSize);
     }
     for (const room of elementsOfKind(model.elements, "room")) {
       if ("deleted" in room && (room as { deleted?: boolean }).deleted) continue;
@@ -1259,17 +1249,16 @@ export function evaluateRoutingZones(model: ModelState, options: EvaluateRouting
         bucket = createPolyBucket();
         roomBuckets.set(lvlKey, bucket);
       }
-      for (const b of pr.boxes) insertPolyIntoBucket(bucket, pr, b.minX, b.minY, b.maxX, b.maxY, cellSize);
+      for (const { box: b } of pr.footprints) insertPolyIntoBucket(bucket, pr, b.minX, b.minY, b.maxX, b.maxY, cellSize);
     }
 
     const findEnclosingSpace = (levelId: string, pt: Vec2): PreparedSpace | null => {
       const checkBucket = (map: Map<string, PolyBucket<PreparedSpace>>, key: string): PreparedSpace | null => {
         const candidates = queryPolyBucket(map.get(key), pt, cellSize);
         for (const ps of candidates) {
-          for (let i = 0; i < ps.outlines.length; i++) {
-            const b = ps.boxes[i]!;
+          for (const { outline, box: b } of ps.footprints) {
             if (pt.x < b.minX - EPS || pt.x > b.maxX + EPS || pt.y < b.minY - EPS || pt.y > b.maxY + EPS) continue;
-            if (containsPoint(ps.outlines[i]!, pt)) return ps;
+            if (containsPoint(outline, pt)) return ps;
           }
         }
         return null;
@@ -1327,7 +1316,7 @@ export function evaluateRoutingZones(model: ModelState, options: EvaluateRouting
       const sLen = Math.hypot(seg.end.x - seg.start.x, seg.end.y - seg.start.y);
       const mid: Vec2 = { x: (seg.start.x + seg.end.x) / 2, y: (seg.start.y + seg.end.y) / 2 };
 
-      const candidateWallIndices = queryWallCandidates(wallGrid, seg.start.x, seg.start.y, seg.end.x, seg.end.y, cellSize);
+      const candidateWalls = queryWallCandidates(wallGrid, seg.start.x, seg.start.y, seg.end.x, seg.end.y, cellSize);
       // A run may cross rooms or change elevation. Reuse the same local observations across rules.
       const sampleAt = (pt: Vec2, z: number) => {
         const space = findEnclosingSpace(seg.levelId, pt);
@@ -1362,8 +1351,7 @@ export function evaluateRoutingZones(model: ModelState, options: EvaluateRouting
         // tolerant wall_cavity coverage or count twice under strict face checks.
         const chaseHits: WallContainmentHit[] | undefined = chases && rule.disallowedWallTags?.length ? [] : undefined;
         const faceSpans: [number, number][] | undefined = rule.wallFaceClearanceMm === undefined ? undefined : [];
-        for (const wIdx of candidateWallIndices) {
-          const pw = preparedWalls[wIdx]!;
+        for (const pw of candidateWalls) {
           if (chases && !phasesCoexist(org, pw.wall, seg)) continue;
           const hit = exactEmbed
             ? testSegmentInWall(seg, sLen, z0, z1, pw, 0, 0)
@@ -1420,7 +1408,8 @@ export function evaluateRoutingZones(model: ModelState, options: EvaluateRouting
             (openToStructure && normalizeToken(pat) === "exposed"),
           );
         });
-        if (required.length === 0) continue;
+        const [firstRequired] = required;
+        if (!firstRequired) continue;
 
         // Classify all zones satisfied by this segment.
         const zonesDetected: RoutingZoneKind[] = [];
@@ -1453,7 +1442,7 @@ export function evaluateRoutingZones(model: ModelState, options: EvaluateRouting
         const space = (required.find(({ space: local }) =>
           !(local?.isServiceSpace && rule.allowedZones.includes("service_space")) &&
           !(local?.isShaft && rule.allowedZones.includes("shaft")),
-        ) ?? required[0]!).space;
+        ) ?? firstRequired).space;
         const whereText = space ? ` in "${space.name}"` : "";
         violations.push({
           code: "routing_zone_violation",

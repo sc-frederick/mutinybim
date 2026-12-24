@@ -28,6 +28,7 @@ import { lyingCorners } from "./part-lying";
 import { signedPolygonArea } from "./placement/area-pieces";
 import { MIN_AREA_MM2, outlineProblem, unionRegion } from "./placement/outline-union";
 import { BUILTIN_CONNECTOR_IDS, BUILTIN_SYSTEM_KIND_IDS } from "./services/builtin";
+import { ringNeighbours } from "./sequences";
 import { isRegistryIdShape, REGISTRY_ID_MAX_LENGTH, REGISTRY_ID_PATTERN } from "./ids";
 import { GEOMETRY_PART_MECHANISM_1_FEATURE, partModelSchemaVersion } from "./part-model/schema-3";
 import { PARTS_POSITION_VALUES_FEATURE } from "./part-model/clearance";
@@ -991,8 +992,8 @@ function uncertifiedReach(def: PartTypeDefinition, model: PartModel3, driver: st
   const moves = (dims: readonly Dim[]): boolean => paramsOfDims(def, dims).has(driver);
   const jointOf = new Map(model.joints.map((j) => [j.child, j]));
   const posed = new Map(first.joints.map((j) => [j.id, j]));
-  const min = [...bounds.min];
-  const max = [...bounds.max];
+  const min: [number, number, number] = [...bounds.min];
+  const max: [number, number, number] = [...bounds.max];
   let drawnMagnitude = 0;
   for (const body of first.bodies) {
     const bodyBounds = represented?.get(body.id) ?? body.drawnBounds;
@@ -1001,7 +1002,8 @@ function uncertifiedReach(def: PartTypeDefinition, model: PartModel3, driver: st
     // A point on the axis of each moving joint from this body down to the fixed piece, and each slide's travel. Any point
     // on an axis stays put in the bodies either side of it; the one level with the body's middle keeps the sum small.
     const corners = bodyBounds.flatMap((b) => boxCorners(b)).map((c) => apply(body.transform, c));
-    const mid = [0, 1, 2].map((a) => corners.reduce((t, c) => t + (c[a] ?? 0), 0) / corners.length) as unknown as Vec3;
+    const mean = (a: 0 | 1 | 2) => corners.reduce((t, c) => t + c[a], 0) / corners.length;
+    const mid: Vec3 = [mean(0), mean(1), mean(2)];
     const points: Vec3[] = [];
     let reach = 0;
     for (let j = jointOf.get(body.id), n = 0; j && n <= model.joints.length; j = jointOf.get(j.parent), n++) {
@@ -1021,14 +1023,14 @@ function uncertifiedReach(def: PartTypeDefinition, model: PartModel3, driver: st
     for (let k = 1; k < points.length; k++) reach += dist(points[k - 1] as Vec3, points[k] as Vec3);
     reach += Math.max(...corners.map((c) => dist(c, near)));
     for (const a of [0, 1, 2] as const) {
-      min[a] = Math.min(min[a] ?? Infinity, base[a] - reach);
-      max[a] = Math.max(max[a] ?? -Infinity, base[a] + reach);
+      min[a] = Math.min(min[a], base[a] - reach);
+      max[a] = Math.max(max[a], base[a] + reach);
     }
   }
   const magnitude = Math.max(drawnMagnitude, ...min.map(Math.abs), ...max.map(Math.abs));
   if (!Number.isFinite(Math.fround(magnitude))) return null;
   const pad = 2 * float32Ulp(magnitude);
-  return { min: [min[0]! - pad, min[1]! - pad, min[2]! - pad], max: [max[0]! + pad, max[1]! + pad, max[2]! + pad] };
+  return { min: [min[0] - pad, min[1] - pad, min[2] - pad], max: [max[0] + pad, max[1] + pad, max[2] + pad] };
 }
 
 /** Certification requires bounded joint travel, fixed axes and stops, and a proof for each closure. */
@@ -1844,15 +1846,12 @@ function atMost(ring: readonly [number, number][], max: number): [number, number
     keep.add(out.reduce((a, b) => a[axis] <= b[axis] ? a : b));
     keep.add(out.reduce((a, b) => a[axis] >= b[axis] ? a : b));
   }
-  const area = (i: number) => {
-    if (keep.has(out[i]!)) return Infinity;
-    const [a, b, c] = [out[(i + out.length - 1) % out.length]!, out[i]!, out[(i + 1) % out.length]!];
-    return Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
-  };
   while (out.length > max) {
-    let least = 0;
-    for (let i = 1; i < out.length; i++) if (area(i) < area(least)) least = i;
-    out.splice(least, 1);
+    const corners = ringNeighbours(out).map(([a, b, c], index) => ({
+      index, area: keep.has(b) ? Infinity : Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])),
+    }));
+    const least = corners.reduce((least, corner) => (corner.area < least.area ? corner : least));
+    out.splice(least.index, 1);
   }
   return out;
 }
@@ -1866,7 +1865,12 @@ function planHull(points: readonly Vec2[]): [number, number][] {
   const half = (list: Vec2[]) => {
     const out: Vec2[] = [];
     for (const p of list) {
-      while (out.length >= 2 && turn(out[out.length - 2]!, out[out.length - 1]!, p) <= 0) out.pop();
+      let a = out.at(-2), b = out.at(-1);
+      while (a && b && turn(a, b, p) <= 0) {
+        out.pop();
+        b = a;
+        a = out.at(-2);
+      }
       out.push(p);
     }
     return out.slice(0, -1);

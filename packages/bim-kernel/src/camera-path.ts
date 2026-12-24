@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { consecutivePairs } from "./sequences";
 import { viewAtmosphereSchema, type ViewAtmosphere } from "./view-atmosphere";
 
 /** Supported still image export formats. */
@@ -73,18 +74,18 @@ export const cameraPathSchema = z
   })
   .strict()
   .superRefine((path, ctx) => {
-    for (let i = 1; i < path.keyframes.length; i += 1) {
-      if (path.keyframes[i]!.timeSec < path.keyframes[i - 1]!.timeSec) {
+    for (const [i, [previous, keyframe]] of consecutivePairs(path.keyframes).entries()) {
+      if (keyframe.timeSec < previous.timeSec) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ["keyframes", i, "timeSec"],
+          path: ["keyframes", i + 1, "timeSec"],
           message: "Keyframe timestamps must be non-decreasing.",
         });
       }
     }
-    const last = path.keyframes[path.keyframes.length - 1]!;
-    const first = path.keyframes[0]!;
-    if (last.timeSec <= first.timeSec) {
+    const first = path.keyframes[0];
+    const last = path.keyframes.at(-1);
+    if (first && last && last.timeSec <= first.timeSec) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["keyframes"],
@@ -144,7 +145,9 @@ export function cameraPoseHeightMm(pose: Pick<SampledCameraPose, "eyeMm" | "targ
 /** Total duration of a `CameraPath` in seconds. */
 export function cameraPathDurationSec(path: CameraPath): number {
   if (path.keyframes.length < 2) return 0;
-  return Math.max(0, path.keyframes[path.keyframes.length - 1]!.timeSec - path.keyframes[0]!.timeSec);
+  const first = path.keyframes[0];
+  const last = path.keyframes.at(-1);
+  return first !== undefined && last !== undefined ? Math.max(0, last.timeSec - first.timeSec) : 0;
 }
 
 function applyEasing(u: number, easing: CameraPathEasing | undefined): number {
@@ -235,8 +238,9 @@ function interpolateAtmosphere(
  */
 export function sampleCameraPath(path: CameraPath, timeSec: number): SampledCameraPose {
   const kfs = path.keyframes;
-  const first = kfs[0]!;
-  const last = kfs[kfs.length - 1]!;
+  const first = kfs[0];
+  const last = kfs.at(-1);
+  if (first === undefined || last === undefined) throw new Error("A camera path needs at least one keyframe.");
   const startT = first.timeSec;
   const duration = Math.max(0, last.timeSec - startT);
 
@@ -258,25 +262,32 @@ export function sampleCameraPath(path: CameraPath, timeSec: number): SampledCame
     clamped = Math.max(startT, Math.min(last.timeSec, timeSec));
   }
 
+  // A lone keyframe is a segment onto itself.
+  const [, second = first] = kfs;
   let seg = 0;
-  for (let i = 0; i < kfs.length - 1; i += 1) {
-    if (clamped >= kfs[i]!.timeSec && clamped <= kfs[i + 1]!.timeSec) {
-      seg = i;
+  let k1 = first;
+  let k2 = second;
+  let from = first;
+  for (const [i, to] of kfs.entries()) {
+    if (i === 0) continue;
+    if (clamped >= from.timeSec && clamped <= to.timeSec) {
+      seg = i - 1;
+      k1 = from;
+      k2 = to;
       break;
     }
+    from = to;
   }
 
-  const k1 = kfs[seg]!;
-  const k2 = kfs[Math.min(kfs.length - 1, seg + 1)]!;
   const span = k2.timeSec - k1.timeSec;
   const rawU = span > 1e-6 ? (clamped - k1.timeSec) / span : 0;
   const u = applyEasing(rawU, k1.easing);
 
-  const n = kfs.length;
-  const idx0 = path.loop ? (seg - 1 + n) % n : Math.max(0, seg - 1);
-  const idx3 = path.loop ? (seg + 2) % n : Math.min(n - 1, seg + 2);
-  const k0 = kfs[idx0]!;
-  const k3 = kfs[idx3]!;
+  // Past either end, a loop wraps round and an open path repeats its end keyframe.
+  const before = kfs[seg - 1];
+  const after = kfs[seg + 2];
+  const k0 = before === undefined ? (path.loop ? last : first) : before;
+  const k3 = after === undefined ? (path.loop ? first : last) : after;
 
   const eyeMm = catmullRomPoint(k0.eyeMm, k1.eyeMm, k2.eyeMm, k3.eyeMm, u);
   const targetMm = catmullRomPoint(k0.targetMm, k1.targetMm, k2.targetMm, k3.targetMm, u);
@@ -315,15 +326,15 @@ export function cameraPathFromViews(
     readonly loop?: boolean;
   },
 ): CameraPath | null {
-  const valid = views.filter((v) => v.camera !== undefined);
+  const valid = views.flatMap(({ name, camera, atmosphere }) => (camera !== undefined ? [{ name, camera, atmosphere }] : []));
   if (valid.length < 2) return null;
   const stepSec = Math.max(0.25, opts?.secondsPerSegment ?? 4);
   const fps = Math.min(60, Math.max(10, Math.round(opts?.fps ?? 30)));
   const keyframes: CameraKeyframe[] = valid.map((v, idx) => ({
     timeSec: Number((idx * stepSec).toFixed(3)),
-    eyeMm: v.camera!.eye,
-    targetMm: v.camera!.target,
-    fovDeg: Math.min(110, Math.max(15, v.camera!.fovDeg ?? 45)),
+    eyeMm: v.camera.eye,
+    targetMm: v.camera.target,
+    fovDeg: Math.min(110, Math.max(15, v.camera.fovDeg ?? 45)),
     easing: "ease_in_out",
     label: v.name,
     ...(v.atmosphere ? { atmosphere: v.atmosphere } : {}),

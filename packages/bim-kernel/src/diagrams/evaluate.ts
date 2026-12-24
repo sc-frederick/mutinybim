@@ -25,6 +25,7 @@ import { packNotLoadedMessage } from "../packs/set";
 import { layoutRiser, riserLevels } from "./riser-layout";
 import { diagramLayoutRow, type DiagramGraphLayoutResult, type DiagramLayoutResult, type DiagramLayoutRow, type DiagramPieceRef } from "../layout/diagram-layout-point";
 import { isPackRefusal, type PackRefusal } from "../packs/points";
+import { consecutivePairs } from "../sequences";
 
 /**
  * Evaluate a live diagram: read the graph from the model, lay it out with the
@@ -539,9 +540,7 @@ export function applyTextOffsets(
       const sy = g.points.reduce((a, q) => a + q.y, 0) / g.points.length;
       pt = { x: sx, y: sy };
       if (!g.closed) {
-        for (let k = 0; k + 1 < g.points.length; k++) {
-          pushSeg(g.nodeId, g.points[k]!, g.points[k + 1]!);
-        }
+        for (const [a, b] of consecutivePairs(g.points)) pushSeg(g.nodeId, a, b);
       }
     } else if (g.shape === "component") pt = g.at;
     if (!pt) continue;
@@ -607,6 +606,7 @@ export function applyTextOffsets(
     const builtInLdrIdx = builtInLeaderIdxByTextIdx.get(i);
     const builtInLdr = builtInLdrIdx !== undefined ? items[builtInLdrIdx] : undefined;
     const builtInPts = builtInLdr && builtInLdr.shape === "polyline" && builtInLdr.points.length >= 2 ? builtInLdr.points : null;
+    const builtInEnd = builtInPts?.at(-1);
 
     const baseNodeId = it.nodeId.replace(/:lbl:\d+$/, "");
     const hostSegments = geomSegments.get(it.nodeId) ?? geomSegments.get(baseNodeId);
@@ -627,17 +627,14 @@ export function applyTextOffsets(
     texts.push(textEntry);
     if (!off || !isMoved) {
       // Unmoved callout that already has a built-in layout leader: expose its elbow & anchor for direct dragging.
-      if (builtInPts) {
-        const startPt = builtInPts[0]!;
-        const endPt = builtInPts[builtInPts.length - 1]!;
-        const elbowPt =
-          builtInPts.length >= 3
-            ? builtInPts[Math.floor(builtInPts.length / 2)]!
-            : round({ x: (startPt.x + endPt.x) / 2, y: (startPt.y + endPt.y) / 2 });
+      const startPt = builtInPts?.[0];
+      const middlePt = builtInPts?.[Math.floor(builtInPts.length / 2)];
+      if (builtInPts && startPt !== undefined && middlePt !== undefined && builtInEnd !== undefined) {
+        const elbowPt = builtInPts.length >= 3 ? middlePt : round({ x: (startPt.x + builtInEnd.x) / 2, y: (startPt.y + builtInEnd.y) / 2 });
         textEntry.leader = {
           start: startPt,
           elbow: elbowPt,
-          end: endPt,
+          end: builtInEnd,
           customElbow: false,
           customAnchor: false,
           ...hostConstraint,
@@ -670,9 +667,9 @@ export function applyTextOffsets(
       } else {
         to = round(off.anchor);
       }
-    } else if (builtInPts) {
+    } else if (builtInEnd !== undefined) {
       // Preserve the exact pipe/equipment attachment point from the built-in layout leader.
-      to = round(builtInPts[builtInPts.length - 1]!);
+      to = round(builtInEnd);
     } else if (hostSegments && hostSegments.length > 0) {
       // Snap cleanly to the nearest point along the host pipe segment!
       to = snapPointToSegments(hostSegments, thereCentre) ?? round(anchorFor(it.nodeId, homeCentre));
@@ -702,10 +699,10 @@ export function applyTextOffsets(
   if (replacedBuiltInLeaderIndices.size > 0) {
     const indexMap = new Map<number, number>();
     let write = 0;
-    for (let read = 0; read < items.length; read++) {
+    for (const [read, item] of items.entries()) {
       if (replacedBuiltInLeaderIndices.has(read)) continue;
       indexMap.set(read, write);
-      if (write !== read) items[write] = items[read]!;
+      if (write !== read) items[write] = item;
       write += 1;
     }
     items.length = write;
@@ -987,7 +984,8 @@ function evaluateUncached(elements: Elements, viewId: string, def: DiagramDefini
   const nodeElement = new Map(all.flatMap((n) => (n.elementId ? [[n.id, n.elementId] as const] : [])));
   const nodeCenters = new Map<string, Vec2>();
   for (const ln of layout.nodes) {
-    const pin = hints.pins?.[ln.id] ?? (nodeElement.get(ln.id) ? hints.pins?.[nodeElement.get(ln.id)!] : undefined);
+    const elementId = nodeElement.get(ln.id);
+    const pin = hints.pins?.[ln.id] ?? (elementId ? hints.pins?.[elementId] : undefined);
     nodeCenters.set(ln.id, pin ? shift(ln.center, { x: pin.dx, y: pin.dy }) : ln.center);
   }
   // After the sections (a moved label doesn't stretch its service box), before the 3D boxes and warnings (they follow the text).
