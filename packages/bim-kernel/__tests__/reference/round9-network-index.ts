@@ -1,5 +1,6 @@
 // Round 9's network index (packages/bim-kernel/src/network.ts at 4c169c013, the class and its helpers only;
 // the module-level revision carry and record facts are left out). A/B reference for k10-perf.test.ts only; never imported by src.
+import type { ELEMENT_KINDS } from "../../src/registry/element-kinds";
 import { connectionEndSlots, elementSlots, elementsOfKind, type ElementSlots } from "../../src/store";
 import { asElementId, type BimElement, type Connection, type ConnectorEnd, type ElementId } from "../../src/types";
 import { type NetworkElement } from "@permitzip/bim-pack-mechanical";
@@ -10,7 +11,7 @@ import { treeNetwork, type TreeNetwork, type TreeTotal } from "../../src/tree-ne
  * Each kind has a fixed upstream end and downstream ends; taps hang off their
  * host segment through `hostId` rather than a connection.
  */
-export const DOWNSTREAM_ENDS: Record<BimElement["kind"], readonly ConnectorEnd[]> = {
+export const DOWNSTREAM_ENDS: Record<(typeof ELEMENT_KINDS)[number], readonly ConnectorEnd[]> = {
   equipment: ["out"],
   duct_segment: ["end"],
   tap: ["branch"],
