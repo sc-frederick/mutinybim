@@ -47,6 +47,12 @@ const DEFAULT_MAX_HOLES = 8;
 const MIN_PLAN_SHARE = 0.02;
 
 type Ring = OutlinePoint[];
+type PlanTriangle = readonly [OutlinePoint, OutlinePoint, OutlinePoint];
+
+/** A place where faces meet, in whole mm, numbered in the order the faces name it. */
+interface Corner extends OutlinePoint {
+  readonly i: number;
+}
 
 function signedArea(ring: readonly OutlinePoint[]): number {
   let sum = 0;
@@ -113,76 +119,77 @@ function inside(p: OutlinePoint, edges: readonly Pair<OutlinePoint>[]): boolean 
   return within;
 }
 
+/**
+ * The corners that sit on the edge from `a` to `b`, in order along it. This scan is nearly all the work for a big
+ * floor; written inside `ringsOf` it ran three times slower.
+ */
+function cornersAlong(a: Corner, b: Corner, corners: readonly Corner[]): Corner[] {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const length2 = dx * dx + dy * dy;
+  const on: { t: number; corner: Corner }[] = [];
+  const minX = Math.min(a.x, a.x + dx), maxX = Math.max(a.x, a.x + dx), minY = Math.min(a.y, a.y + dy), maxY = Math.max(a.y, a.y + dy);
+  for (const corner of corners) {
+    if (corner.x < minX || corner.x > maxX || corner.y < minY || corner.y > maxY || corner === a || corner === b) continue;
+    const { x, y } = corner;
+    const cross = dx * (y - a.y) - dy * (x - a.x);
+    // Within half a millimetre of the edge, and strictly between its ends.
+    if (cross * cross > 0.25 * length2) continue;
+    const t = ((x - a.x) * dx + (y - a.y) * dy) / length2;
+    if (t > 0 && t < 1) on.push({ t, corner });
+  }
+  return on.sort((p, q) => p.t - q.t).map(({ corner }) => corner);
+}
+
 /** The unshared edges of one side's faces, chained into rings. Null when they do not close into simple chains. */
-function ringsOf(flat: readonly number[]): Ring[] | null {
+function ringsOf(faces: readonly PlanTriangle[]): Ring[] | null {
   // Corners in whole mm: two faces that meet share a corner exactly after rounding.
-  const xs: number[] = [], ys: number[] = [];
-  const index = new Map<string, number>();
-  const corner = (x: number, y: number): number => {
-    const rx = Math.round(x), ry = Math.round(y);
-    const key = `${rx},${ry}`;
-    let i = index.get(key);
-    if (i === undefined) {
-      i = xs.length;
-      xs.push(rx);
-      ys.push(ry);
-      index.set(key, i);
+  const byPlace = new Map<string, Corner>();
+  const cornerAt = (point: OutlinePoint): Corner => {
+    const x = Math.round(point.x), y = Math.round(point.y);
+    const key = `${x},${y}`;
+    let corner = byPlace.get(key);
+    if (!corner) {
+      corner = { x, y, i: byPlace.size };
+      byPlace.set(key, corner);
     }
-    return i;
+    return corner;
   };
-  const edges: [number, number][] = [];
-  for (let i = 0; i + 5 < flat.length; i += 6) {
-    const a = corner(flat[i]!, flat[i + 1]!), b = corner(flat[i + 2]!, flat[i + 3]!), c = corner(flat[i + 4]!, flat[i + 5]!);
+  const edges: Pair<Corner>[] = [];
+  for (const [p, q, r] of faces) {
+    const a = cornerAt(p), b = cornerAt(q), c = cornerAt(r);
     if (a === b || b === c || a === c) continue;
     edges.push([a, b], [b, c], [c, a]);
   }
   if (!edges.length) return null;
 
   // A face edge that another face's corner sits on is split there, so the two sides cancel piece by piece.
-  const count = xs.length;
-  const parity = new Map<number, boolean>();
-  const toggle = (a: number, b: number): void => {
-    const key = a < b ? a * count + b : b * count + a;
-    if (parity.get(key)) parity.delete(key);
-    else parity.set(key, true);
+  const corners = [...byPlace.values()];
+  const unshared = new Map<number, Pair<Corner>>();
+  const toggle = (a: Corner, b: Corner): void => {
+    const [low, high] = a.i < b.i ? [a, b] : [b, a];
+    const key = low.i * corners.length + high.i;
+    if (!unshared.delete(key)) unshared.set(key, [low, high]);
   };
   for (const [a, b] of edges) {
-    const ax = xs[a]!, ay = ys[a]!, dx = xs[b]! - ax, dy = ys[b]! - ay;
-    const length2 = dx * dx + dy * dy;
-    const on: { t: number; i: number }[] = [];
-    const minX = Math.min(ax, ax + dx), maxX = Math.max(ax, ax + dx), minY = Math.min(ay, ay + dy), maxY = Math.max(ay, ay + dy);
-    for (let i = 0; i < count; i++) {
-      if (i === a || i === b) continue;
-      const px = xs[i]!, py = ys[i]!;
-      if (px < minX || px > maxX || py < minY || py > maxY) continue;
-      const cross = dx * (py - ay) - dy * (px - ax);
-      // Within half a millimetre of the edge, and strictly between its ends.
-      if (cross * cross > 0.25 * length2) continue;
-      const t = ((px - ax) * dx + (py - ay) * dy) / length2;
-      if (t > 0 && t < 1) on.push({ t, i });
-    }
-    if (!on.length) { toggle(a, b); continue; }
-    on.sort((p, q) => p.t - q.t);
     let from = a;
-    for (const { i } of on) { toggle(from, i); from = i; }
+    for (const corner of cornersAlong(a, b, corners)) { toggle(from, corner); from = corner; }
     toggle(from, b);
   }
 
-  const next = new Map<number, number[]>();
-  const link = (from: number, to: number): void => {
+  const next = new Map<Corner, Corner[]>();
+  const link = (from: Corner, to: Corner): void => {
     const list = next.get(from);
     if (list) list.push(to);
     else next.set(from, [to]);
   };
-  for (const key of parity.keys()) {
-    const a = Math.floor(key / count), b = key % count;
+  for (const [a, b] of unshared.values()) {
     link(a, b);
     link(b, a);
   }
-  const neighbours = new Map<number, Pair<number>>();
+  const neighbours = new Map<Corner, Pair<Corner>>();
   for (const [corner, [p, q, another]] of next) {
     // Two rings meeting at one corner cannot be told apart by walking; leave that solid to its box.
-    if (p === undefined || q === undefined || another !== undefined) return null;
+    if (!p || !q || another) return null;
     neighbours.set(corner, [p, q]);
   }
 
@@ -190,10 +197,10 @@ function ringsOf(flat: readonly number[]): Ring[] | null {
   // A corner leaves `neighbours` when a ring takes it.
   for (const start of neighbours.keys()) {
     const ring: Ring = [];
-    let previous = -1, at = start;
+    let previous: Corner | undefined, at = start;
     for (let pair = neighbours.get(at); pair; pair = neighbours.get(at)) {
       neighbours.delete(at);
-      ring.push({ x: xs[at]!, y: ys[at]! });
+      ring.push({ x: at.x, y: at.y });
       const [p, q] = pair;
       const to = p === previous ? q : p;
       previous = at;
@@ -205,8 +212,8 @@ function ringsOf(flat: readonly number[]): Ring[] | null {
   return rings;
 }
 
-function outlineOfSide(flat: readonly number[], faceAreaMm2: number, tolerance: number, maxPoints: number, maxHoles: number): MeshPlanOutline | null {
-  const raw = ringsOf(flat);
+function outlineOfSide(faces: readonly PlanTriangle[], faceAreaMm2: number, tolerance: number, maxPoints: number, maxHoles: number): MeshPlanOutline | null {
+  const raw = ringsOf(faces);
   if (!raw) return null;
   // What the faces cover must be what the rings enclose, or the faces overlap in plan.
   const enclosed = (rings: readonly Ring[]): { outer: Ring; holes: Ring[]; areaMm2: number } | null => {
@@ -258,7 +265,7 @@ export function meshPlanOutline(trianglesMm: ArrayLike<number>, options: MeshPla
   const maxPoints = Math.max(3, options.maxPoints ?? DEFAULT_MAX_POINTS);
   const maxHoles = Math.max(0, options.maxHoles ?? DEFAULT_MAX_HOLES);
   if (!(tolerance >= 0) || !Number.isFinite(tolerance)) return null;
-  const down: number[] = [], up: number[] = [];
+  const down: PlanTriangle[] = [], up: PlanTriangle[] = [];
   let downArea = 0, upArea = 0;
   for (let i = 0; i < n; i += 9) {
     const ax = trianglesMm[i]!, ay = trianglesMm[i + 1]!, az = trianglesMm[i + 2]!;
@@ -269,7 +276,7 @@ export function meshPlanOutline(trianglesMm: ArrayLike<number>, options: MeshPla
     if (!Number.isFinite(length)) return null;
     if (length < 1e-9 || Math.abs(nz) < length * MIN_PLAN_SHARE) continue;
     const side = nz < 0 ? down : up;
-    side.push(ax, ay, ax + ux, ay + uy, ax + vx, ay + vy);
+    side.push([{ x: ax, y: ay }, { x: ax + ux, y: ay + uy }, { x: ax + vx, y: ay + vy }]);
     if (nz < 0) downArea += -nz / 2;
     else upArea += nz / 2;
   }

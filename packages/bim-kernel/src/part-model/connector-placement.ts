@@ -131,13 +131,14 @@ function onExteriorFace(mesh: ReturnType<typeof partMesh>, c: PlacedConnectorFra
   const [dx = 0, dy = 0, dz = 0] = c.direction;
   return someTriple(indices, (ia, ib, ik) => {
     const a = ia * 3, b = ib * 3, k = ik * 3;
-    const ux = v[b]! - v[a]!, uy = v[b + 1]! - v[a + 1]!, uz = v[b + 2]! - v[a + 2]!;
-    const vx = v[k]! - v[a]!, vy = v[k + 1]! - v[a + 1]!, vz = v[k + 2]! - v[a + 2]!;
+    const ax = v[a]!, ay = v[a + 1]!, az = v[a + 2]!;
+    const ux = v[b]! - ax, uy = v[b + 1]! - ay, uz = v[b + 2]! - az;
+    const vx = v[k]! - ax, vy = v[k + 1]! - ay, vz = v[k + 2]! - az;
     const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
     const area2 = nx * nx + ny * ny + nz * nz;
     const facing = nx * dx + ny * dy + nz * dz;
     if (area2 === 0 || facing <= 0 || facing * facing < 1e-8 * area2) return false;
-    const px = x - v[a]!, py = y - v[a + 1]!, pz = z - v[a + 2]!;
+    const px = x - ax, py = y - ay, pz = z - az;
     const distance = nx * px + ny * py + nz * pz;
     if (distance * distance > SLACK_MM * SLACK_MM * area2) return false;
     // Barycentric coordinates of the perpendicular projection onto the face.

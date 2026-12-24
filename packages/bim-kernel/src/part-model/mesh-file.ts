@@ -344,16 +344,13 @@ export function faceTriangles(loops: readonly (readonly Point3[])[]): number[] |
   const sign = (drop === 2 ? nz : drop === 1 ? ny : nx) > 0 ? 1 : -1;
   const want = Math.abs(signedArea2(outer2)) - holes2.reduce((a, h) => a + Math.abs(signedArea2(h)), 0);
   let got = 0;
+  const corners = ring.map((q) => back.get(`${q.x},${q.y}`));
   const lost = someTriple(triangulatePolygon2(ring), (i, j, k) => {
-    let abc: [Vec2, Vec2, Vec2] = [ring[i]!, ring[j]!, ring[k]!];
-    const area = signedArea2(abc);
+    const a = corners[i], b = corners[j], c = corners[k];
+    if (!a || !b || !c) return true;
+    const area = signedArea2([flat(a), flat(b), flat(c)]);
     got += Math.abs(area);
-    if (area * sign < 0) abc = [abc[0], abc[2], abc[1]];
-    for (const q of abc) {
-      const p = back.get(`${q.x},${q.y}`);
-      if (!p) return true;
-      out.push(p.x, p.y, p.z);
-    }
+    for (const p of area * sign < 0 ? [a, c, b] : [a, b, c]) out.push(p.x, p.y, p.z);
     return false;
   });
   if (lost || !(want > 0) || Math.abs(got - want) > want * 1e-6) return null;

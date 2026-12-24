@@ -68,6 +68,14 @@ describe("the plan outline of a solid's faces", () => {
     expect(simpleRingSignedAreaMm2(outline.holes[0]!)).toBe(-4_000_000);
   });
 
+  it("splits one long edge at every corner on it, whatever order the faces come in", () => {
+    const rect = (x0: number, y0: number, x1: number, y1: number) => [x0, y0, 0, x0, y1, 0, x1, y1, 0, x0, y0, 0, x1, y1, 0, x1, y0, 0];
+    const strips = [2000, 0, 3000, 1000].flatMap((y) => rect(2000, y, 4000, y + 1000));
+    const outline = meshPlanOutline([...rect(0, 0, 2000, 4000), ...strips])!;
+    expect(outline.areaMm2).toBe(16_000_000);
+    expect(flat(outline.outline).map(String).sort()).toEqual(["0,0", "0,4000", "4000,0", "4000,4000"]);
+  });
+
   it("joins floor faces that meet part-way along an edge", () => {
     // Two floor pieces: the second's corner (2000, 0)-(2000, 3000) edge ends half-way up the first's side.
     const mesh = [
