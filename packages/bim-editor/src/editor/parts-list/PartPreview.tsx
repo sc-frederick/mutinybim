@@ -1,6 +1,7 @@
 'use client'
 
 import { memo, useEffect, useRef, useState } from 'react'
+import { Vector3 } from 'three'
 import { solidGeometry } from './catalog-view'
 import { materialOf, partMesh, resolveGeometry, resolveConnectors, type PartTypeDefinition } from '@permitzip/bim-kernel'
 import { initPartGeometry } from '../../contracts/bim/part-geometry'
@@ -14,8 +15,12 @@ type DrawTriangle = (a: number, b: number, c: number) => void
 function triangles(def: PartTypeDefinition, emit: (xyz: ArrayLike<number>, visit: (draw: DrawTriangle) => void, material?: string) => void) {
   if (def.model) {
     const mesh = partMesh(def)
+    const face = new Vector3()
     emit(mesh.positions, draw => {
-      for (let i = 0; i < mesh.indices.length; i += 3) draw(mesh.indices[i]!, mesh.indices[i + 1]!, mesh.indices[i + 2]!)
+      for (let i = 0; i < mesh.indices.length; i += 3) {
+        const { x: a, y: b, z: c } = face.fromArray(mesh.indices, i)
+        draw(a, b, c)
+      }
     })
     return
   }
@@ -57,13 +62,14 @@ function renderPartPreview(def: PartTypeDefinition, angle: number, large: boolea
   const vertices: number[] = [], faces: number[] = []
   let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity
   let solid = 0
+  const point = new Vector3()
   triangles(def, (xyz, visit, material) => {
     const index = solid++
     const swatch = materialOf(material ?? String(def.typeValues.material_id ?? ''))
     const rgb = index === selected ? 0x509bff : swatch ? parseInt(swatch.color.slice(1), 16) : 0xa1b6bd
     const start = vertices.length / 3
     for (let i = 0; i < xyz.length; i += 3) {
-      const x = xyz[i]!, y = xyz[i + 1]!, z = xyz[i + 2]!
+      const { x, y, z } = point.fromArray(xyz, i)
       const u = screenX(x,y)
       const v = screenY(x,y,z)
       vertices.push(u, v, 0.866 * (sin * x - cos * y) + side * 0.5 * z)
@@ -77,9 +83,8 @@ function renderPartPreview(def: PartTypeDefinition, angle: number, large: boolea
   const scale = Math.min((W - 24) / (right - left), (H - 24) / (bottom - top))
   if (!faces.length || !Number.isFinite(scale)) throw new Error('No solid geometry')
   for (let i = 0; i < vertices.length; i += 3) {
-    vertices[i] = W / 2 + (vertices[i]! - (left + right) / 2) * scale
-    vertices[i + 1] = H / 2 + (vertices[i + 1]! - (top + bottom) / 2) * scale
-    vertices[i + 2] = vertices[i + 2]! * scale
+    const { x, y, z } = point.fromArray(vertices, i)
+    point.set(W / 2 + (x - (left + right) / 2) * scale, H / 2 + (y - (top + bottom) / 2) * scale, z * scale).toArray(vertices, i)
   }
   drawTriangles(ctx,vertices,faces)
   const pins = def.typeValues.reference_type || large ? resolveConnectors(def).map(({ id, position: [x,y,z] }) => ({
