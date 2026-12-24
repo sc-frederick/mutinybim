@@ -19,18 +19,18 @@ import { canonicalize, sha256HexOf } from "../authorship/canonical";
 import { finish, withReportingSettings, type ExecuteResult } from "../command-core";
 import { TrackedReader } from "../model";
 import { mergedPhaseOrderProblem } from "../organization/phase-order";
+import { storedField } from "../kinds";
 import { currentSchemaVersion, schemaSteps, schemaVersionOf } from "../schema-version/registry";
 import { draftElements } from "../store";
 import { treeNetwork } from "../tree-network";
 import { MAX_VIEW_HIDDEN_ELEMENTS, type DrawingItem, type Viewport } from "../documents";
 import { viewVisibilitySchema } from "../view-visibility";
-import { noteText } from "../annotation/rich-text";
-import { textBlockFor } from "../annotation/text-note";
-import { parseStructuredBlockTable } from "../drawing/table-blocks";
 import { DEFAULT_BRANCH_APPROVALS, readModelSettings, type BimElement, type Connection, type ConnectorRef, type ElementId, type ModelSettings, type ModelState, type ViewElement } from "../types";
 import type { ElementCoverage } from "../responsibility/types";
 import { danglingReferenceConflicts, mergeElementName, resolvedJointConflicts } from "./merge-refs";
 export { mergeElementName } from "./merge-refs";
+import { framesOverlap, isPlacement, mixedScheduleHits, normalizeDocumentName } from "./mixed-schedules";
+export { normalizeDocumentName } from "./mixed-schedules";
 import { identifyMergeConflicts } from "./merge-conflict-summary";
 import { boundedConflict, hasMergeResolutionValue, MODEL_SETTINGS_MERGE_ID, type ConnectionChanges, type ElementAt, type MergeConflict, type MergeConflictKind, type MergeFieldConflict, type MergePart, type MergeResolution, type MergeSideNames, type MergeWrite, type SettingsMergeResult, type ThreeWayMerge } from "./merge-types";
 
@@ -44,13 +44,11 @@ const IGNORED_MERGE_KEYS = new Set(["version", "authoredRev"]);
  */
 function derivedTotalKeysOf(el: BimElement): ReadonlySet<string> {
   const keys = new Set<string>();
-  const rec = el as unknown as Record<string, unknown>;
   for (const total of treeNetwork().totals) {
     const stored = total.stored(el);
     if (stored === undefined) continue;
-    const probe = total.withTotal(el, stored + 1) as unknown as Record<string, unknown>;
-    for (const key of Object.keys(probe)) {
-      if (probe[key] !== rec[key]) keys.add(key);
+    for (const [key, value] of Object.entries(total.withTotal(el, stored + 1))) {
+      if (value !== storedField(el, key)) keys.add(key);
     }
   }
   return keys;
@@ -108,17 +106,17 @@ function sameValue(a: unknown, b: unknown): boolean {
 }
 
 function collectGraphCouplingConflictFields(
-  baseObj: Record<string, unknown>,
-  oursObj: Record<string, unknown>,
-  theirsObj: Record<string, unknown>,
+  base: BimElement,
+  ours: BimElement,
+  theirs: BimElement,
 ): MergeFieldConflict[] {
   let oursChanged = false;
   let theirsChanged = false;
   const touched: MergeFieldConflict[] = [];
   for (const key of GRAPH_COUPLING_MERGE_KEYS) {
-    const bv = key in baseObj ? baseObj[key] : undefined;
-    const ov = key in oursObj ? oursObj[key] : undefined;
-    const tv = key in theirsObj ? theirsObj[key] : undefined;
+    const bv = storedField(base, key);
+    const ov = storedField(ours, key);
+    const tv = storedField(theirs, key);
     const oChanged = !sameValue(bv, ov);
     const tChanged = !sameValue(bv, tv);
     if (oChanged) oursChanged = true;
@@ -235,22 +233,36 @@ function mergeObjectThreeWay(
   return out;
 }
 
-function setFieldAtPath(obj: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> {
-  const parts = path.split(".");
-  if (parts.length === 1) {
-    const next = { ...obj };
-    if (value === undefined) delete next[parts[0]!];
-    else next[parts[0]!] = value;
-    return next;
-  }
-  const [head, ...rest] = parts;
-  const child = isPlainRecord(obj[head!]) ? (obj[head!] as Record<string, unknown>) : {};
-  return { ...obj, [head!]: setFieldAtPath(child, rest.join("."), value) };
+interface FieldEdit {
+  readonly path: string;
+  readonly value: unknown;
 }
 
-function getFieldAtPath(obj: Record<string, unknown> | null, path: string): unknown {
-  if (!obj) return undefined;
-  let cur: unknown = obj;
+/** Three versions of one element merged field by field, then `edits` in order. Neither is checked against the element's kind. */
+function mergeElementThreeWay(
+  base: BimElement, ours: BimElement, theirs: BimElement, conflicts: MergeFieldConflict[],
+  derivedKeys?: ReadonlySet<string>, edits: readonly FieldEdit[] = [],
+): BimElement {
+  let merged = mergeObjectThreeWay({ ...base }, { ...ours }, { ...theirs }, "", conflicts, true, derivedKeys);
+  for (const { path, value } of edits) merged = setFieldAtPath(merged, path, value);
+  return merged as unknown as BimElement;
+}
+
+function setFieldAtPath(obj: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> {
+  const dot = path.indexOf(".");
+  if (dot === -1) {
+    const next = { ...obj };
+    if (value === undefined) delete next[path];
+    else next[path] = value;
+    return next;
+  }
+  const head = path.slice(0, dot);
+  const child = obj[head];
+  return { ...obj, [head]: setFieldAtPath(isPlainRecord(child) ? child : {}, path.slice(dot + 1), value) };
+}
+
+function getFieldAtPath(obj: unknown, path: string): unknown {
+  let cur = obj;
   for (const part of path.split(".")) {
     if (!isPlainRecord(cur)) return undefined;
     cur = cur[part];
@@ -378,11 +390,6 @@ function mergeConnections(
   return { add, remove };
 }
 
-/** Normalized document/view name for semantic duplicate comparison. */
-export function normalizeDocumentName(name: string): string {
-  return name.trim().replace(/\s+/g, " ").toLowerCase();
-}
-
 /** Semantic schedule kind/category key across v1, v2 list, and form schedules. */
 export function scheduleCategoryKey(view: ViewElement): string {
   const props = view.props;
@@ -453,15 +460,6 @@ export function viewportsOverlapOnSheet(a: Viewport, b: Viewport, minOverlapRati
   return framesOverlap(a, b, minOverlapRatio);
 }
 
-function framesOverlap(a: Pick<Viewport, "center" | "size">, b: Pick<Viewport, "center" | "size">, minOverlapRatio: number): boolean {
-  const overlapX = Math.min(a.center.x + a.size.x / 2, b.center.x + b.size.x / 2) - Math.max(a.center.x - a.size.x / 2, b.center.x - b.size.x / 2);
-  const overlapY = Math.min(a.center.y + a.size.y / 2, b.center.y + b.size.y / 2) - Math.max(a.center.y - a.size.y / 2, b.center.y - b.size.y / 2);
-  if (overlapX <= 1 || overlapY <= 1) return false;
-  if (minOverlapRatio <= 0) return true;
-  const minArea = Math.min(Math.max(0, a.size.x) * Math.max(0, a.size.y), Math.max(0, b.size.x) * Math.max(0, b.size.y));
-  return minArea > 0 && (overlapX * overlapY) / minArea >= minOverlapRatio;
-}
-
 /** Find an existing live schedule view semantically duplicated by `candidate`. */
 export function findDuplicateScheduleView(candidate: ViewElement, existingViews: readonly ViewElement[]): ViewElement | null {
   if (candidate.deleted || candidate.viewType !== "schedule") return null;
@@ -517,78 +515,12 @@ export function findDuplicateOrOverlappingViewport(
   return null;
 }
 
-type Placement = DrawingItem | Viewport;
-
-function isPlacement(el: BimElement | null): el is Placement {
-  return !!el && (el.kind === "viewport" || (el.kind === "drawing_item" && (el.shape === "text" || el.shape === "field_block"))) && !el.deleted;
-}
-
-function mixedScheduleTitle(a: Placement, b: Placement, readView: ElementAt): string | null {
-  if (a.kind === b.kind) return null;
-  const item = a.kind === "drawing_item" ? a : b;
-  const vp = a.kind === "viewport" ? a : b;
-  if (item.kind !== "drawing_item" || vp.kind !== "viewport" || item.ownerId !== vp.sheetId) return null;
-  const view = readView(vp.viewId);
-  if (view?.kind !== "view" || view.deleted || view.viewType !== "schedule") return null;
-  if (item.note && (item.note.space !== "paper" || item.note.box.rotation !== 0)) return null;
-  const field = item.shape === "field_block" ? item.block : undefined;
-  // Computed blocks use the template as an editor caption, not as their printed table.
-  if (field?.calc || field?.table) return null;
-  const raw = field?.template ?? (item.note ? noteText(item.note.paragraphs) : item.text ?? "");
-  if (!raw.includes("|")) return null;
-  const table = parseStructuredBlockTable(raw, field?.title);
-  if (!table?.title || !table.rows.length) return null;
-  const title = normalizeDocumentName(table.title);
-  const names = [view.name, view.props?.scheduleV2?.name, view.props?.schedule?.title];
-  if (!title || !names.some((s) => typeof s === "string" && normalizeDocumentName(s) === title)) return null;
-  if (field) {
-    // A field block's final width depends on nearby obstacles. Require its
-    // printed top-left inside the viewport rather than guessing its extent.
-    const p = item.points[0];
-    return p && Math.abs(p.x - vp.center.x) < vp.size.x / 2 - 1 &&
-      Math.abs(p.y - vp.center.y) < vp.size.y / 2 - 1 ? table.title : null;
-  }
-  const block = textBlockFor(item, (p) => p);
-  if (!block) return null;
-  const { width, height } = block.layout;
-  const center = { x: block.origin.x + width / 2, y: block.origin.y + height / 2 };
-  return framesOverlap(vp, { center, size: { x: width, y: height } }, 0.25) ? table.title : null;
-}
-
 /** Compare incoming paper placements with retained Main placements after all
  * writes, including removals. Never report a pair that already overlapped. */
 export function mixedScheduleConflicts(
   existing: Iterable<BimElement>, main: ElementAt, proposed: ElementAt, writes: readonly MergeWrite[],
 ): MergeConflict[] {
-  const bySheet = new Map<ElementId, Placement[]>();
-  const changed = new Set<ElementId>();
-  for (const { elementId, record } of writes) {
-    changed.add(elementId);
-    if (!isPlacement(record)) continue;
-    const sheet = record.kind === "viewport" ? record.sheetId : record.ownerId;
-    const list = bySheet.get(sheet) ?? [];
-    list.push(record);
-    bySheet.set(sheet, list);
-  }
-  if (!bySheet.size) return [];
-  const blocked = new Map<ElementId, MergeConflict>();
-  for (const prior of existing) {
-    if (!isPlacement(prior) || changed.has(prior.id)) continue;
-    const sheet = prior.kind === "viewport" ? prior.sheetId : prior.ownerId;
-    for (const next of bySheet.get(sheet) ?? []) {
-      if (next.kind === prior.kind || blocked.has(next.id)) continue;
-      const title = mixedScheduleTitle(next, prior, proposed);
-      if (!title) continue;
-      const old = main(next.id);
-      if (isPlacement(old) && mixedScheduleTitle(old, prior, main)) continue;
-      blocked.set(next.id, {
-        elementId: next.id, kind: "duplicate_document", duplicateOfElementId: prior.id,
-        words: 'Schedule "' + title + '" on sheet ' + sheet + ' would overlap a legacy table and a native schedule (' +
-          next.id + ' and ' + prior.id + '). Remove the old table or reposition the incoming document.',
-      });
-    }
-  }
-  return [...blocked.values()];
+  return mixedScheduleHits(existing, main, proposed, writes).map((hit) => hit.conflict);
 }
 
 function isNewlyAddedLiveRecord(baseEl: BimElement | null, theirs: BimElement | null): boolean {
@@ -639,9 +571,9 @@ export function threeWayMerge(
 ): ThreeWayMerge {
   const { r: receiving, i: incoming, onI: onIncoming } = sideNames(sides);
   const mainSet: ReadonlySet<ElementId> = changedOnMain instanceof Set ? changedOnMain : new Set(changedOnMain);
-  const writes: MergeWrite[] = [];
+  let writes: MergeWrite[] = [];
   const alreadyOnMain: ElementId[] = [];
-  const autoMerged: ElementId[] = [];
+  let autoMerged: ElementId[] = [];
   const conflicts: MergeConflict[] = [];
   const seen = new Set<ElementId>();
 
@@ -752,10 +684,7 @@ export function threeWayMerge(
       const cmpBase = sameSchema ? baseEl : (normalizeSchemaForMerge(baseEl) ?? baseEl);
       const cmpOurs = sameSchema ? ours : (normalizeSchemaForMerge(ours) ?? ours);
       const cmpTheirs = sameSchema ? theirs : (normalizeSchemaForMerge(theirs) ?? theirs);
-      const baseRec = cmpBase as unknown as Record<string, unknown>;
-      const oursRec = cmpOurs as unknown as Record<string, unknown>;
-      const theirsRec = cmpTheirs as unknown as Record<string, unknown>;
-      const graphFields = collectGraphCouplingConflictFields(baseRec, oursRec, theirsRec);
+      const graphFields = collectGraphCouplingConflictFields(cmpBase, cmpOurs, cmpTheirs);
       if (graphFields.length > 0) {
         conflicts.push({
           elementId: id,
@@ -767,15 +696,7 @@ export function threeWayMerge(
       }
       const fieldConflicts: MergeFieldConflict[] = [];
       const derivedKeys = derivedTotalKeysOf(ours);
-      const mergedRecord = mergeObjectThreeWay(
-        baseRec,
-        oursRec,
-        theirsRec,
-        "",
-        fieldConflicts,
-        true,
-        derivedKeys,
-      ) as unknown as BimElement;
+      const mergedRecord = mergeElementThreeWay(cmpBase, cmpOurs, cmpTheirs, fieldConflicts, derivedKeys);
       if (fieldConflicts.length === 0) {
         if (content(mergedRecord) === content(ours)) {
           alreadyOnMain.push(id);
@@ -802,16 +723,16 @@ export function threeWayMerge(
     if (mixed.length) {
       const blocked = new Set(mixed.map((c) => c.elementId));
       conflicts.push(...mixed);
-      for (let i = writes.length - 1; i >= 0; i--) if (blocked.has(writes[i]!.elementId)) writes.splice(i, 1);
-      for (let i = autoMerged.length - 1; i >= 0; i--) if (blocked.has(autoMerged[i]!)) autoMerged.splice(i, 1);
+      writes = writes.filter((w) => !blocked.has(w.elementId));
+      autoMerged = autoMerged.filter((id) => !blocked.has(id));
     }
   }
   // #1402: a removal one side makes must not strand records the other side still uses.
   const refs = danglingReferenceConflicts({ base, ours: main, changedOnOurs: mainSet, writes, alreadyConflicting: new Set(conflicts.map((c) => c.elementId)), ...(sides ? { sides } : {}) });
   if (refs.conflicts.length > 0) {
     conflicts.push(...refs.conflicts);
-    for (let i = writes.length - 1; i >= 0; i--) if (refs.blocked.has(writes[i]!.elementId)) writes.splice(i, 1);
-    for (let i = autoMerged.length - 1; i >= 0; i--) if (refs.blocked.has(autoMerged[i]!)) autoMerged.splice(i, 1);
+    writes = writes.filter((w) => !refs.blocked.has(w.elementId));
+    autoMerged = autoMerged.filter((id) => !refs.blocked.has(id));
   }
   const merged = connections ? mergeConnections(base, main, connections.branch, connections.main, conflicts, sides) : { add: [], remove: [] };
   return {
@@ -887,9 +808,9 @@ export function resolveMergeConflicts(
     byElement.set(r.elementId, list);
   }
 
-  const writes: MergeWrite[] = [...initial.writes];
+  let writes: MergeWrite[] = [...initial.writes];
   const alreadyOnMain: ElementId[] = [...initial.alreadyOnMain];
-  const autoMerged: ElementId[] = [...(initial.autoMerged ?? [])];
+  let autoMerged: ElementId[] = [...(initial.autoMerged ?? [])];
   const remainingConflicts: MergeConflict[] = [];
 
   for (const conflict of initial.conflicts) {
@@ -945,15 +866,7 @@ export function resolveMergeConflicts(
     }
 
     if (baseEl && ours && theirs && conflict.fields && conflict.fields.length > 0) {
-      const dummy: MergeFieldConflict[] = [];
-      let merged = mergeObjectThreeWay(
-        baseEl as unknown as Record<string, unknown>,
-        ours as unknown as Record<string, unknown>,
-        theirs as unknown as Record<string, unknown>,
-        "",
-        dummy,
-        true,
-      );
+      const edits: FieldEdit[] = [];
       const unresolvedFields: MergeFieldConflict[] = [];
       for (const fc of conflict.fields) {
         const match = resList.find((r) => r.field === fc.path);
@@ -963,22 +876,23 @@ export function resolveMergeConflicts(
         }
         const chosen =
           match.choose === "ours"
-            ? getFieldAtPath(ours as unknown as Record<string, unknown>, fc.path)
+            ? getFieldAtPath(ours, fc.path)
             : match.choose === "theirs"
-              ? getFieldAtPath(theirs as unknown as Record<string, unknown>, fc.path)
+              ? getFieldAtPath(theirs, fc.path)
               : match.value;
-        merged = setFieldAtPath(merged, fc.path, chosen);
+        edits.push({ path: fc.path, value: chosen });
       }
       if (unresolvedFields.length === 0) {
+        const merged = mergeElementThreeWay(baseEl, ours, theirs, [], undefined, edits);
         if (resList.some(r => r.choose === "custom")) {
-          if (!validJointFields(merged)) {
+          if (!validJointFields({ ...merged })) {
             remainingConflicts.push({ ...conflict, words: "Give each connected port a complete elementId and port, then preview again." });
             continue;
           }
           if (merged.kind === "view" && invalidVisibility(merged.props)) continue;
         }
         autoMerged.push(conflict.elementId);
-        writes.push({ elementId: conflict.elementId, record: merged as unknown as BimElement });
+        writes.push({ elementId: conflict.elementId, record: merged });
       } else {
         remainingConflicts.push({ ...conflict, fields: unresolvedFields });
       }
@@ -1021,17 +935,15 @@ export function resolveMergeConflicts(
         : " Keeping the branch copy still creates a duplicate. Choose Main or change the branch document first.";
       remainingConflicts.push({ ...c, words: c.words + still });
     }
-    for (let i = writes.length - 1; i >= 0; i--) {
-      if (blocked.has(writes[i]!.elementId)) writes.splice(i, 1);
-    }
+    writes = writes.filter((w) => !blocked.has(w.elementId));
   }
 
   // A resolution that takes a removal back ("theirs") still can't strand what the receiving side uses (#1402).
   const refs = danglingReferenceConflicts({ base, ours: main, changedOnOurs: changedOnMain, writes, alreadyConflicting: new Set(remainingConflicts.map((c) => c.elementId)), ...(sides ? { sides } : {}) });
   if (refs.conflicts.length > 0) {
     remainingConflicts.push(...refs.conflicts);
-    for (let i = writes.length - 1; i >= 0; i--) if (refs.blocked.has(writes[i]!.elementId)) writes.splice(i, 1);
-    for (let i = autoMerged.length - 1; i >= 0; i--) if (refs.blocked.has(autoMerged[i]!)) autoMerged.splice(i, 1);
+    writes = writes.filter((w) => !refs.blocked.has(w.elementId));
+    autoMerged = autoMerged.filter((id) => !refs.blocked.has(id));
   }
   return {
     writes,

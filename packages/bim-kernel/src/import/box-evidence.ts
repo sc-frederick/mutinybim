@@ -1,3 +1,4 @@
+import { closedEdges } from "../sequences";
 import type { ImportGeometry, ImportPoint } from "./types";
 
 // As in field-evidence, allow only the noise of transforming between frames (mm).
@@ -9,11 +10,11 @@ const SIDES = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [1, 3, 7, 5], [3, 2, 6,
 
 /** A cyclic rotation of one complete outward side. */
 function wholeSide(loop: readonly number[]): boolean {
-  return SIDES.some((corners) => {
-    const start = corners.indexOf(loop[0]!);
-    return start !== -1 && loop.every((v, j) => v === corners[(start + j) % 4]);
-  });
+  return SIDES.some((corners) => corners.some((_, start) => loop.every((v, j) => v === corners[(start + j) % 4])));
 }
+
+/** Each axis (0 x, 1 y, 2 z) with the two across it, right-handed. */
+const AXES = [{ axis: 0, u: 1, v: 2 }, { axis: 1, u: 2, v: 0 }, { axis: 2, u: 0, v: 1 }] as const;
 
 /**
  * Compare all of one uncut solid with the upright box the part would actually store. A volume,
@@ -50,40 +51,48 @@ export function matchesPartBox(geometry: ImportGeometry, origin: ImportPoint, ro
   // A "closed" flag and a correct signed volume can both hide a missing face.
   if (geometry.extrusions.length || evidence.faces.length < 6) return false;
   const edges = new Map<string, Set<string>>();
-  const area = [0, 0, 0, 0, 0, 0];
+  // The area covered on each axis's near side and far side.
+  const near: [number, number, number] = [0, 0, 0], far: [number, number, number] = [0, 0, 0];
   const unit = (v: number, span: number) =>
     Math.abs(v) <= EPS_MM ? 0 : Math.abs(v - span) <= EPS_MM ? 1 : v / span;
+  /** Where a corner is in the box, 0 to 1 along each axis. */
+  const within = (p: ImportPoint): readonly [number, number, number] => {
+    const x = p.x - origin.x, y = p.y - origin.y;
+    return [unit(c * x + s * y + size.x / 2, size.x), unit(c * y - s * x + size.y / 2, size.y), unit(p.z - origin.z, size.z)];
+  };
   for (const face of evidence.faces) {
-    if (face.length !== 3 && face.length !== 4) return false;
-    const points = face.map((p) => {
-      const x = p.x - origin.x, y = p.y - origin.y;
-      return [unit(c * x + s * y + size.x / 2, size.x), unit(c * y - s * x + size.y / 2, size.y), unit(p.z - origin.z, size.z)];
-    });
-    if (points.some((p) => p.some((v) => !(v >= 0 && v <= 1)))) return false;
-    const first = points[0]!;
-    const axis = first.findIndex((v, i) => (v === 0 || v === 1) && points.every((p) => p[i] === v));
-    if (axis < 0) return false;
-    const side = first[axis]!;
-    const u = (axis + 1) % 3, v = (axis + 2) % 3;
-    for (let j = 2; j < points.length; j++) {
-      const a = points[j - 1]!, b = points[j]!;
-      const twice = (a[u]! - first[u]!) * (b[v]! - first[v]!) - (a[v]! - first[v]!) * (b[u]! - first[u]!);
-      const outward = side ? twice : -twice;
-      if (outward <= 0) return false;
-      const index = axis * 2 + side;
-      area[index] = area[index]! + outward / 2;
+    if (face.length > 4) return false;
+    const points = face.map(within);
+    const [first] = points;
+    if (!first || points.length < 3 || points.some((p) => p.some((v) => !(v >= 0 && v <= 1)))) return false;
+    const plane = AXES.find(({ axis }) => (first[axis] === 0 || first[axis] === 1) && points.every((p) => p[axis] === first[axis]));
+    if (!plane) return false;
+    const { axis, u, v } = plane;
+    const isFar = first[axis] === 1, area = isFar ? far : near;
+    // The triangles fanned out from the first corner: none until `a` has moved past it.
+    let a = first;
+    for (const b of points) {
+      if (a !== first) {
+        const twice = (a[u] - first[u]) * (b[v] - first[v]) - (a[v] - first[v]) * (b[u] - first[u]);
+        const outward = isFar ? twice : -twice;
+        if (outward <= 0) return false;
+        area[axis] += outward / 2;
+      }
+      a = b;
     }
-    const keys = points.map((p) => p.join(","));
-    for (const [i, from] of keys.entries()) {
-      const to = keys[(i + 1) % keys.length]!;
+    const start = first.join(",");
+    let from = start;
+    for (let i = 1; i <= points.length; i++) {
+      const to = points[i]?.join(",") ?? start;
       const neighbours = edges.get(from) ?? new Set<string>();
       if (neighbours.has(to)) return false;
       neighbours.add(to);
       edges.set(from, neighbours);
+      from = to;
     }
   }
   for (const [from, targets] of edges) for (const to of targets) if (!edges.get(to)?.has(from)) return false;
-  return area.every((a) => Math.abs(a - 1) <= 1e-9);
+  return [...near, ...far].every((a) => Math.abs(a - 1) <= 1e-9);
 }
 
 /** A box a part can store: the middle of its bottom, its turn about the vertical and its size along that turn. */
@@ -110,8 +119,9 @@ export function boxFromEvidence(geometry: ImportGeometry, hintDeg = 0): Evidence
   const longest = (edges: readonly ImportPoint[]) => edges.reduce<ImportPoint | undefined>((best, e) => (!best || plan(e) > plan(best) ? e : best), undefined);
   if (evidence === "extrusion") {
     const [solid] = geometry.extrusions;
-    if (geometry.unread || geometry.extrusions.length !== 1 || !solid || (solid.base.length !== 4 && solid.base.length !== 5)) return null;
-    const [a, b, c] = solid.base as [ImportPoint, ImportPoint, ImportPoint];
+    if (geometry.unread || geometry.extrusions.length !== 1 || !solid) return null;
+    const [a, b, c, d, closing, ...more] = solid.base;
+    if (!a || !b || !c || !d || more.length) return null;
     const edges = [sub(b, a), sub(c, b), solid.along];
     // Bound the shorter edge’s projection on the longer in the same millimetres as the final face check.
     const square = edges.every((e, i) => edges.every((f, j) => j <= i || Math.abs(dot(e, f)) <= EPS_MM * Math.max(len(e), len(f))));
@@ -120,9 +130,8 @@ export function boxFromEvidence(geometry: ImportGeometry, hintDeg = 0): Evidence
     if (flat.length !== 2 || !edges.some((e) => plan(e) <= EPS_MM)) {
       // Unlike a proposed upright box, this diagnostic never reaches matchesPartBox. A single square corner
       // is also possible on a trapezoid, so prove the opposite edge and the closing point here.
-      const d = solid.base[3]!;
       if (solid.outerBound || solid.circle || solid.holes || solid.topCuts || len(sub(sub(d, a), sub(c, b))) > EPS_MM
-        || (solid.base[4] && len(sub(solid.base[4], a)) > EPS_MM)) return null;
+        || (closing && len(sub(closing, a)) > EPS_MM)) return null;
       return "tilted";
     }
     level = longest(flat);
@@ -132,9 +141,10 @@ export function boxFromEvidence(geometry: ImportGeometry, hintDeg = 0): Evidence
     corners = evidence.faces.flat();
     // A level edge of a side (a face that isn't level): a top or bottom split into triangles has level diagonals too.
     const sides = evidence.faces.filter((face) => Math.max(...face.map((p) => p.z)) - Math.min(...face.map((p) => p.z)) > EPS_MM);
-    level = longest(sides.flatMap((face) => face.map((p, i) => sub(face[(i + 1) % face.length]!, p)).filter((e) => Math.abs(e.z) <= EPS_MM)));
+    level = longest(sides.flatMap((face) => closedEdges(face).map(([p, q]) => sub(q, p)).filter((e) => Math.abs(e.z) <= EPS_MM)));
   }
-  if (!level || plan(level) <= EPS_MM) return null;
+  const [anchor] = corners;
+  if (!anchor || !level || plan(level) <= EPS_MM) return null;
   // The level edge's turn within a quarter (so the edge's direction doesn't matter), moved by quarter turns to the one
   // nearest the hint. Rounded to a billionth of a quarter first, so float noise can't choose between two turns equally
   // near (an edge exactly 45 degrees off the hint): a tie always takes the turn after the hint, counter-clockwise.
@@ -145,7 +155,6 @@ export function boxFromEvidence(geometry: ImportGeometry, hintDeg = 0): Evidence
   const cos = Math.cos(angle), sin = Math.sin(angle);
   const min = { x: Infinity, y: Infinity, z: Infinity }, max = { x: -Infinity, y: -Infinity, z: -Infinity };
   // Rotate local offsets so survey coordinates do not swamp a thin section.
-  const anchor = corners[0]!;
   for (const point of corners) {
     const p = sub(point, anchor);
     const u = cos * p.x + sin * p.y, v = cos * p.y - sin * p.x;

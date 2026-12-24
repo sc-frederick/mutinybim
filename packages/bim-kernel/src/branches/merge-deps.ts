@@ -229,6 +229,17 @@ export function mergeDependencies(records: ReadonlyMap<ElementId, BimElement | n
   return new Map([...deps].map(([id, on]) => [id, [...on]]));
 }
 
+/** One part in the search for groups that must land together (Tarjan's `index` and `lowlink`; index -1 is unvisited). */
+interface PartNode {
+  readonly part: MergePart;
+  /** Its place in the original list. */
+  readonly order: number;
+  dependsOn: readonly PartNode[];
+  index: number;
+  lowlink: number;
+  onStack: boolean;
+}
+
 /**
  * Partition landing parts into atomic `LandingGroup`s via Tarjan's strongly
  * connected components algorithm, emitted in deterministic dependency-first
@@ -245,93 +256,73 @@ export function groupLandingParts(
   parts: readonly MergePart[],
   deps: ReadonlyMap<ElementId, readonly ElementId[]>,
 ): LandingGroup[] {
-  const n = parts.length;
-  if (n === 0) return [];
+  if (parts.length === 0) return [];
 
-  const partOf = new Map<ElementId, number>();
-  parts.forEach((p, i) => p.elementIds.forEach((id) => partOf.set(id, i)));
+  const nodes = parts.map((part, order): PartNode => ({ part, order, dependsOn: [], index: -1, lowlink: 0, onStack: false }));
+  const nodeOf = new Map<ElementId, PartNode>();
+  for (const node of nodes) for (const id of node.part.elementIds) nodeOf.set(id, node);
 
-  const adj: number[][] = Array.from({ length: n }, () => []);
-  for (let i = 0; i < n; i++) {
-    const targets = new Set<number>();
-    for (const id of parts[i]!.elementIds) {
+  for (const node of nodes) {
+    const targets = new Set<PartNode>();
+    for (const id of node.part.elementIds) {
       for (const on of deps.get(id) ?? []) {
-        const j = partOf.get(on);
-        if (j !== undefined && j !== i) targets.add(j);
+        const target = nodeOf.get(on);
+        if (target && target !== node) targets.add(target);
       }
     }
-    adj[i] = [...targets].sort((a, b) => a - b);
+    node.dependsOn = [...targets].sort((a, b) => a.order - b.order);
   }
 
   let nextIndex = 0;
-  const index = new Int32Array(n).fill(-1);
-  const lowlink = new Int32Array(n).fill(0);
-  const onStack = new Uint8Array(n);
-  const stack: number[] = [];
-  const sccs: number[][] = [];
+  const stack: PartNode[] = [];
+  const frames: { readonly node: PartNode; edge: number }[] = [];
+  const sccs: PartNode[][] = [];
+  const enter = (node: PartNode): void => {
+    node.index = nextIndex;
+    node.lowlink = nextIndex;
+    nextIndex += 1;
+    stack.push(node);
+    node.onStack = true;
+    frames.push({ node, edge: 0 });
+  };
 
   // Iterative Tarjan SCC so deep dependency chains never overflow the call stack.
-  for (let start = 0; start < n; start++) {
-    if (index[start] !== -1) continue;
-    const frames: { v: number; edge: number }[] = [{ v: start, edge: 0 }];
-    index[start] = nextIndex;
-    lowlink[start] = nextIndex;
-    nextIndex += 1;
-    stack.push(start);
-    onStack[start] = 1;
-
-    while (frames.length > 0) {
-      const frame = frames[frames.length - 1]!;
-      const neighbors = adj[frame.v]!;
-      if (frame.edge < neighbors.length) {
-        const w = neighbors[frame.edge]!;
+  for (const start of nodes) {
+    if (start.index !== -1) continue;
+    enter(start);
+    for (let frame = frames.at(-1); frame; frame = frames.at(-1)) {
+      const { node } = frame;
+      const next = node.dependsOn[frame.edge];
+      if (next) {
         frame.edge += 1;
-        if (index[w] === -1) {
-          index[w] = nextIndex;
-          lowlink[w] = nextIndex;
-          nextIndex += 1;
-          stack.push(w);
-          onStack[w] = 1;
-          frames.push({ v: w, edge: 0 });
-        } else if (onStack[w] === 1) {
-          if (index[w]! < lowlink[frame.v]!) lowlink[frame.v] = index[w]!;
-        }
-      } else {
-        frames.pop();
-        if (frames.length > 0) {
-          const parent = frames[frames.length - 1]!.v;
-          if (lowlink[frame.v]! < lowlink[parent]!) lowlink[parent] = lowlink[frame.v]!;
-        }
-        if (lowlink[frame.v] === index[frame.v]) {
-          const comp: number[] = [];
-          while (true) {
-            const w = stack.pop()!;
-            onStack[w] = 0;
-            comp.push(w);
-            if (w === frame.v) break;
-          }
-          comp.sort((a, b) => a - b);
-          sccs.push(comp);
-        }
+        if (next.index === -1) enter(next);
+        else if (next.onStack) node.lowlink = Math.min(node.lowlink, next.index);
+        continue;
+      }
+      frames.pop();
+      const parent = frames.at(-1)?.node;
+      if (parent) parent.lowlink = Math.min(parent.lowlink, node.lowlink);
+      if (node.lowlink === node.index) {
+        const comp = stack.splice(stack.lastIndexOf(node));
+        for (const member of comp) member.onStack = false;
+        sccs.push(comp.sort((a, b) => a.order - b.order));
       }
     }
   }
 
-  const isStandaloneSettings = (comp: readonly number[]): boolean => {
-    if (comp.length !== 1) return false;
-    const idx = comp[0]!;
-    return parts[idx]?.discipline === MODEL_SETTINGS_DISCIPLINE && (adj[idx]?.length ?? 0) === 0;
-  };
+  // A part never depends on itself, so a component with no dependencies is one part.
+  const isStandaloneSettings = (comp: readonly PartNode[]): boolean =>
+    comp.every((node) => node.part.discipline === MODEL_SETTINGS_DISCIPLINE && node.dependsOn.length === 0);
 
-  const settingsFirst: number[][] = [];
-  const rest: number[][] = [];
+  const settingsFirst: PartNode[][] = [];
+  const rest: PartNode[][] = [];
   for (const comp of sccs) {
     if (isStandaloneSettings(comp)) settingsFirst.push(comp);
     else rest.push(comp);
   }
 
   return [...settingsFirst, ...rest].map((comp): LandingGroup => {
-    const groupParts = comp.map((idx) => parts[idx]!);
+    const groupParts = comp.map((node) => node.part);
     const seenIds = new Set<ElementId>();
     const elementIds: ElementId[] = [];
     const seenDisc = new Set<string>();

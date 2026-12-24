@@ -1,3 +1,4 @@
+import type { IfcSetRecord } from "../import/kept-sets";
 import type { MeshFileRecord } from "../part-model/mesh-file";
 import type { AddOnElementTypes, ElementKind } from "../types";
 import type { PackSet } from "../packs/set";
@@ -63,8 +64,8 @@ export const ADDON_HOSTED_ELEMENT_KINDS = ["equipment", "duct_segment", "tap", "
 /** Kernel and hosted kinds a library file's recognition rule may name. Other add-on kinds are registered at runtime. */
 export const ELEMENT_KINDS = [...KERNEL_ELEMENT_KINDS, ...ADDON_HOSTED_ELEMENT_KINDS] as const;
 
-/** A mesh file is a record, not an element; its row is in `kinds/records/rows.ts`. */
-type RecordKind = MeshFileRecord["kind"];
+/** Mesh files and kept IFC sets are records, not elements; their rows are in `kinds/records/rows.ts`. */
+type RecordKind = (MeshFileRecord | IfcSetRecord)["kind"];
 type MissingKind = Exclude<ElementKind, (typeof ELEMENT_KINDS)[number] | RecordKind | keyof AddOnElementTypes>;
 /** Fails to compile when the kernel gains an element kind this list lacks. An add-on's kinds are its own to list. */
 const exhaustive: MissingKind extends never ? true : MissingKind = true;

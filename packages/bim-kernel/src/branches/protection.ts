@@ -24,7 +24,8 @@ export interface PullRules {
 export function pullRuleFor(rules: PullRules | undefined, branchId: string | null): PullRule {
   if (!rules) return { reviewerIds: [], minimumApprovals: 0, requireChecks: false, requireResolved: false, blockDirectEdits: false };
   const id = branchId ?? ROOT_LINEAGE_ID;
-  return Object.hasOwn(rules.branches, id) ? rules.branches[id]! : rules.defaults;
+  const named = Object.hasOwn(rules.branches, id) ? rules.branches[id] : undefined;
+  return named === undefined ? rules.defaults : named;
 }
 
 /** Role only. The host must separately verify the session, rights on both

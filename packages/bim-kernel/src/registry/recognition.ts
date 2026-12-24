@@ -1,3 +1,4 @@
+import { storedField } from "../kinds";
 import type { PartCategory } from "../parts";
 import { readonlyElementValues, recordsOfKinds } from "../store";
 import type { BimElement, ElementId, ElementKind, ModelState, ParamValue, PartInstance, PartTypeElement } from "../types";
@@ -47,12 +48,18 @@ interface Compiled {
   readonly needsCoreType: boolean;
 }
 
+/** A rule that tests the element. */
+interface ConditionalRule {
+  readonly slot: number;
+  readonly test: Test;
+}
+
 /** Pre-grouped rules for one element kind or part category: separates unconditional hits from conditional predicates and tracks whether `system` or `coreType` lookups are ever needed for this bucket. */
 interface RulePlan {
   readonly unconditionalSlots: readonly number[];
   /** Non-negative when `unconditionalSlots.length === 1`, `-1` otherwise (fast path for the common 1:1 kind→class case). */
   readonly singleUnconditionalSlot: number;
-  readonly conditional: readonly Compiled[];
+  readonly conditional: readonly ConditionalRule[];
   readonly needsSystem: boolean;
   readonly needsCoreType: boolean;
 }
@@ -102,7 +109,7 @@ const recognizers = new WeakMap<Registry, Recognizer>();
 
 function buildRulePlan(list: readonly Compiled[], allowCoreType: boolean): RulePlan {
   const unconditionalSlots: number[] = [];
-  const conditional: Compiled[] = [];
+  const conditional: ConditionalRule[] = [];
   let needsSystem = false;
   let needsCoreType = false;
   for (let i = 0; i < list.length; i++) {
@@ -111,7 +118,7 @@ function buildRulePlan(list: readonly Compiled[], allowCoreType: boolean): RuleP
     if (c.test === null) {
       unconditionalSlots.push(c.slot);
     } else {
-      conditional.push(c);
+      conditional.push({ slot: c.slot, test: c.test });
       if (c.needsSystem) needsSystem = true;
       if (allowCoreType && c.needsCoreType) needsCoreType = true;
     }
@@ -255,20 +262,14 @@ function systemIn(elements: ModelState["elements"], el: BimElement): BimElement 
 }
 
 function compileConditions(conditions: readonly RecognitionCondition[]): Test | null {
-  if (conditions.length === 0) return null;
-  if (conditions.length === 1) {
-    const only = conditions[0];
-    return only ? compileCondition(only) : null;
-  }
   const tests = conditions.map(compileCondition);
-  if (tests.length === 2) {
-    const t0 = tests[0]!;
-    const t1 = tests[1]!;
-    return (el, type, system, coreType) => t0(el, type, system, coreType) && t1(el, type, system, coreType);
-  }
+  const [first, second, ...rest] = tests;
+  if (!first) return null;
+  if (!second) return first;
+  if (rest.length === 0) return (el, type, system, coreType) => first(el, type, system, coreType) && second(el, type, system, coreType);
   return (el, type, system, coreType) => {
-    for (let i = 0; i < tests.length; i++) {
-      if (!tests[i]!(el, type, system, coreType)) return false;
+    for (const test of tests) {
+      if (!test(el, type, system, coreType)) return false;
     }
     return true;
   };
@@ -356,7 +357,7 @@ function compileRead(path: string): (el: BimElement, type: PartTypeElement | und
   if (path.startsWith(SYSTEM_PATH)) {
     const key = path.slice(SYSTEM_PATH.length);
     if (!(key in Object.prototype)) {
-      return (_el, _type, system) => (system ? asScalar((system as unknown as Readonly<Record<string, unknown>>)[key]) : undefined);
+      return (_el, _type, system) => (system ? asScalar(storedField(system, key)) : undefined);
     }
     return (_el, _type, system) => (system ? asScalar(property(system, key)) : undefined);
   }
@@ -382,21 +383,23 @@ function compileRead(path: string): (el: BimElement, type: PartTypeElement | und
     };
   }
   if (!(path in Object.prototype)) {
-    return (el) => asScalar((el as unknown as Readonly<Record<string, unknown>>)[path]);
+    return (el) => asScalar(storedField(el, path));
   }
   return (el) => asScalar(property(el, path));
 }
 
 function property(el: BimElement, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(el, key) ? (el as unknown as Readonly<Record<string, unknown>>)[key] : undefined;
+  return Object.prototype.hasOwnProperty.call(el, key) ? storedField(el, key) : undefined;
 }
+
+type Positions = Int32Array | readonly number[];
 
 /** One cold pass: per class, the positions in `all` of the elements it recognizes directly, ascending. */
 interface ColdPass {
   /** Per explicitly named class, the element kinds that name it. */
   readonly explicitKinds: ReadonlyMap<ClassId, ReadonlySet<ElementKind>>;
   readonly all: readonly BimElement[];
-  readonly direct: ReadonlyMap<ClassId, ArrayLike<number>>;
+  readonly direct: ReadonlyMap<ClassId, Positions>;
 }
 
 /**
@@ -443,7 +446,7 @@ function coldPass(recognizer: Recognizer, elements: ModelState["elements"]): Col
   let lastCatPlan: RulePlan | undefined;
 
   const recordSlot = (at: number, s: number, extraStart: number): void => {
-    const first = firstSlot[at]!;
+    const first = firstSlot[at];
     if (first === -1) {
       firstSlot[at] = s;
       counts[s] = counts[s]! + 1;
@@ -513,28 +516,21 @@ function coldPass(recognizer: Recognizer, elements: ModelState["elements"]): Col
     const coreType = needCore ? coreTypeIn(elements, el) : undefined;
 
     if (catPlan !== undefined) {
-      const u = catPlan.unconditionalSlots;
-      for (let i = 0; i < u.length; i++) recordSlot(at, u[i]!, extraStart);
-      const cond = catPlan.conditional;
-      for (let i = 0; i < cond.length; i++) {
-        const c = cond[i]!;
-        if (c.test!(el, type, system, coreType)) recordSlot(at, c.slot, extraStart);
+      for (const s of catPlan.unconditionalSlots) recordSlot(at, s, extraStart);
+      for (const c of catPlan.conditional) {
+        if (c.test(el, type, system, coreType)) recordSlot(at, c.slot, extraStart);
       }
     }
 
     if (kindPlan !== undefined) {
-      const u = kindPlan.unconditionalSlots;
-      for (let i = 0; i < u.length; i++) recordSlot(at, u[i]!, extraStart);
-      const cond = kindPlan.conditional;
-      for (let i = 0; i < cond.length; i++) {
-        const c = cond[i]!;
-        if (c.test!(el, type, system, coreType)) recordSlot(at, c.slot, extraStart);
+      for (const s of kindPlan.unconditionalSlots) recordSlot(at, s, extraStart);
+      for (const c of kindPlan.conditional) {
+        if (c.test(el, type, system, coreType)) recordSlot(at, c.slot, extraStart);
       }
     }
 
     if (hasAnyKind) {
-      for (let i = 0; i < anyKind.length; i++) {
-        const c = anyKind[i]!;
+      for (const c of anyKind) {
         if (c.test === null || c.test(el, type, system, coreType)) recordSlot(at, c.slot, extraStart);
       }
     }
@@ -555,28 +551,28 @@ function coldPass(recognizer: Recognizer, elements: ModelState["elements"]): Col
   }
 
   // Pack every class's ascending positions into one flat Int32Array (zero JS-array doubling, unscanned by GC).
-  const offsets = new Int32Array(slotCount);
+  // Class `s` has the positions from `offsets[s]` up to `offsets[s + 1]`.
+  const offsets = new Int32Array(slotCount + 1);
   let totalHits = 0;
-  for (let s = 0; s < slotCount; s++) {
-    offsets[s] = totalHits;
-    totalHits += counts[s]!;
+  for (const [s, count] of counts.entries()) {
+    totalHits += count;
+    offsets[s + 1] = totalHits;
   }
   const flat = new Int32Array(totalHits);
   const cursor = offsets.slice();
   const extraLen = extraAt.length;
+  const firstSlots = firstSlot.subarray(0, len);
   if (extraLen === 0) {
-    for (let at = 0; at < len; at++) {
-      const s = firstSlot[at]!;
+    firstSlots.forEach((s, at) => {
       if (s >= 0) {
         const pos = cursor[s]!;
         flat[pos] = at;
         cursor[s] = pos + 1;
       }
-    }
+    });
   } else {
     let ei = 0;
-    for (let at = 0; at < len; at++) {
-      const s = firstSlot[at]!;
+    firstSlots.forEach((s, at) => {
       if (s >= 0) {
         const pos = cursor[s]!;
         flat[pos] = at;
@@ -589,17 +585,13 @@ function coldPass(recognizer: Recognizer, elements: ModelState["elements"]): Col
         cursor[es] = pos + 1;
         ei++;
       }
-    }
+    });
   }
 
-  const direct = new Map<ClassId, ArrayLike<number>>();
-  const slotIds = recognizer.slotIds;
-  for (let s = 0; s < slotCount; s++) {
-    const count = counts[s]!;
-    if (count > 0) {
-      const start = offsets[s]!;
-      direct.set(slotIds[s]!, flat.subarray(start, start + count));
-    }
+  const direct = new Map<ClassId, Positions>();
+  for (const [s, id] of recognizer.slotIds.entries()) {
+    const positions = flat.subarray(offsets[s], offsets[s + 1]);
+    if (positions.length > 0) direct.set(id, positions);
   }
   for (const [cls, list] of extraDirect) direct.set(cls, list);
   return { all, direct, explicitKinds };
@@ -670,33 +662,30 @@ class RecordClassIndex implements ClassIndex {
   }
 
   private fromCold(cold: ColdPass, classes: readonly ClassId[]): BimElement[] {
-    const lists: ArrayLike<number>[] = [];
-    for (let i = 0; i < classes.length; i++) {
-      const l = cold.direct.get(classes[i]!);
+    const lists: Positions[] = [];
+    for (const cls of classes) {
+      const l = cold.direct.get(cls);
       if (l !== undefined && l.length > 0) lists.push(l);
     }
-    if (lists.length === 0) return [];
-    if (lists.length === 1) {
-      const pos = lists[0]!;
+    const [pos, second] = lists;
+    if (!pos) return [];
+    if (!second) {
       const out = new Array<BimElement>(pos.length);
       let n = 0;
-      for (let i = 0; i < pos.length; i++) {
-        const el = cold.all[pos[i]!];
+      for (const at of pos) {
+        const el = cold.all[at];
         if (el !== undefined) out[n++] = el;
       }
       if (n !== out.length) out.length = n;
       return out;
     }
     const seen = new Set<number>();
-    for (let i = 0; i < lists.length; i++) {
-      const l = lists[i]!;
-      for (let j = 0; j < l.length; j++) seen.add(l[j]!);
-    }
+    for (const l of lists) for (const at of l) seen.add(at);
     const positions = [...seen].sort((a, b) => a - b);
     const out = new Array<BimElement>(positions.length);
     let n = 0;
-    for (let i = 0; i < positions.length; i++) {
-      const el = cold.all[positions[i]!];
+    for (const at of positions) {
+      const el = cold.all[at];
       if (el !== undefined) out[n++] = el;
     }
     if (n !== out.length) out.length = n;
@@ -785,8 +774,7 @@ function holdIndex(elements: ModelState["elements"], registry: Registry, index: 
     // Prune collected registry refs opportunistically so `refs` never grows unboundedly.
     const refs = held.refs;
     let write = 0;
-    for (let i = 0; i < refs.length; i++) {
-      const ref = refs[i]!;
+    for (const ref of refs) {
       if (ref.deref() !== undefined) refs[write++] = ref;
     }
     refs.length = write;
@@ -822,8 +810,7 @@ export function carryClassIndexes(from: ModelState["elements"], to: ModelState["
   const target = indexesByRecord.get(to);
   const refs = held.refs;
   let write = 0;
-  for (let i = 0; i < refs.length; i++) {
-    const ref = refs[i]!;
+  for (const ref of refs) {
     const registry = ref.deref();
     if (registry === undefined) continue;
     refs[write++] = ref;

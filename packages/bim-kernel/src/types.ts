@@ -8,6 +8,7 @@ import { readStoredPackPins } from "./packs/pin";
  */
 import type { ConnectorDisposition, PartTypeDefinition } from "./parts";
 import type { ClearanceOverrides } from "./part-model/clearance";
+import type { IfcSetRecord } from "./import/kept-sets";
 import type { MeshFileRecord } from "./part-model/mesh-file";
 import type { PartHost } from "./spatial";
 import type { PortRef, RunElement } from "./routing/types";
@@ -726,7 +727,7 @@ export type OrganizationElement = OrganizationElementRecord;
 /** The engineers' spaces, zones and the PDF / CAD pages they trace over (spaces/types.ts). */
 export type SpatialDesignElement = Space | Zone | DrawingUnderlay | SpaceSeparator;
 
-export type BimElement = AddOnElement | BuildingElement | DocumentElement | PartElement | RunElement | OrganizationElement | SiteElement | ServiceLink | ServiceCatalogElement | LoadPointElement | SpatialDesignElement | Question | GraphElement | ConstructionStageElement | ReferencePlane | MeshFileRecord;
+export type BimElement = AddOnElement | BuildingElement | DocumentElement | PartElement | RunElement | OrganizationElement | SiteElement | ServiceLink | ServiceCatalogElement | LoadPointElement | SpatialDesignElement | Question | GraphElement | ConstructionStageElement | ReferencePlane | MeshFileRecord | IfcSetRecord;
 export type ElementKind = BimElement["kind"];
 
 /** The connector end names stored models have used since round 1. */

@@ -14,9 +14,12 @@ import {
   projectMaterialEntrySchema,
   projectMaterialRecordId,
   projectMaterials,
+  type ProjectLayerSetEntry,
+  type ProjectMaterialEntry,
 } from "../materials/project";
 import { fineLengthText, type UnitSystem } from "../display-units";
 import { allMaterials, materialIn, materialLayerSetCatalogue, resolveElementMaterial } from "../materials/registry";
+import { storedField } from "../kinds";
 import { GLOBAL_PARTITION } from "../partition";
 import { KNOWN_MATERIAL_LAYER_FUNCTIONS, type BimElement, type ElementId, type MaterialLayer, type ParamValue } from "../types";
 import { MaterialLookNotes, importedLook, namedLookKey, sameLook, type ImportMaterial } from "./material-look";
@@ -86,8 +89,7 @@ function withMaterial(own: BimElement, id: string): BimElement {
 }
 
 function thicknessOf(el: BimElement): number | null {
-  const r = el as unknown as { readonly thickness?: unknown; readonly thicknessMm?: unknown };
-  const t = el.kind === "wall" || el.kind === "slab" ? r.thickness : r.thicknessMm;
+  const t = el.kind === "wall" || el.kind === "slab" ? el.thickness : storedField(el, "thicknessMm");
   return typeof t === "number" && Number.isFinite(t) && t > 0 ? t : null;
 }
 
@@ -329,7 +331,7 @@ export class ImportLayerPlanner {
       if (has && !sameLook(has, look)) this.lookNotes.add("kept", name);
     } else {
       id = this.freeId(slug(name, "imported_material"), "material");
-      const entry = { type: PROJECT_MATERIAL_ENTRY_TYPE, id, name, ...look };
+      const entry: ProjectMaterialEntry = { type: PROJECT_MATERIAL_ENTRY_TYPE, id, name, ...look };
       projectMaterialEntrySchema.parse(entry);
       this.ctx.push(catalogRecord(projectMaterialRecordId(id), entry));
       if (m.lookUnclear) this.lookNotes.add("unclear", name);
@@ -353,7 +355,7 @@ export class ImportLayerPlanner {
     if (m.sharedName && m.material !== null) this.lookNotes.add("shared", m.material);
     if (!id) {
       id = this.freeId(slug(name, "imported_material"), "material");
-      const entry = { type: PROJECT_MATERIAL_ENTRY_TYPE, id, name, ...look };
+      const entry: ProjectMaterialEntry = { type: PROJECT_MATERIAL_ENTRY_TYPE, id, name, ...look };
       projectMaterialEntrySchema.parse(entry);
       this.ctx.push(catalogRecord(projectMaterialRecordId(id), entry));
       if (m.opacity === 0) this.lookNotes.add("invisible", name);
@@ -375,10 +377,11 @@ export class ImportLayerPlanner {
     // The plan only appends records. Visit each one once across all material lookups.
     const out = this.existingMaterials;
     const records = this.ctx.records();
-    while (this.indexedRecords < records.length) {
-      const r = records[this.indexedRecords++]!;
+    const added = records.slice(this.indexedRecords);
+    this.indexedRecords = records.length;
+    for (const r of added) {
       if (r.kind !== "service_catalog") continue;
-      const entry = r.entry as unknown as Readonly<Record<string, unknown>>;
+      const { entry } = r;
       if (entry.type === PROJECT_MATERIAL_ENTRY_TYPE && typeof entry.name === "string" && typeof entry.id === "string" && entry.name !== UNNAMED_MATERIAL) {
         const def = materialDefOfEntry(entry);
         if (def) indexMaterial(out, entry.name.trim().toLowerCase(), def);
@@ -428,7 +431,7 @@ export class ImportLayerPlanner {
     if (!id) {
       const name = (layers.name ?? (product.typeName?.trim() ? `${product.typeName.trim()} layers` : "Imported layer set")).slice(0, 120);
       id = this.freeId(slug(name, "imported_layers"), "set");
-      const entry = { type: PROJECT_LAYER_SET_ENTRY_TYPE, id, name, layers: native };
+      const entry: ProjectLayerSetEntry = { type: PROJECT_LAYER_SET_ENTRY_TYPE, id, name, layers: native };
       if (!projectLayerSetEntrySchema.safeParse(entry).success) return { why: "unread" };
       this.ctx.push(catalogRecord(projectLayerSetRecordId(id), entry));
     }
@@ -437,6 +440,6 @@ export class ImportLayerPlanner {
   }
 }
 
-function catalogRecord(id: ElementId, entry: object): ServiceCatalogElement {
-  return { id, version: 0, authoredRev: {}, partition: GLOBAL_PARTITION, kind: "service_catalog", trade: "general", entry } as unknown as ServiceCatalogElement;
+function catalogRecord(id: ElementId, entry: ProjectMaterialEntry | ProjectLayerSetEntry): ServiceCatalogElement {
+  return { id, version: 0, authoredRev: {}, partition: GLOBAL_PARTITION, kind: "service_catalog", trade: "general", entry };
 }
