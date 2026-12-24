@@ -539,136 +539,14 @@
       "count": 84
     }
   },
-  "packages/bim-pack-electrical/src/annotation/circuit-graphics.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 82
-    }
-  },
-  "packages/bim-pack-electrical/src/calc/aggregation-rules.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-electrical/src/catalog/demand-profiles.ts": {
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
-  "packages/bim-pack-electrical/src/connections/wall-face-device-copy.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-electrical/src/diagrams/controls-diagram.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-pack-electrical/src/fields/feeder-cell.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 8
-    }
-  },
-  "packages/bim-pack-electrical/src/library/device-products.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-electrical/src/lint/electrical.ts": {
-    "permitzip-mutinybim-lint-rules/no-silent-catch": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-electrical/src/lint/photometrics.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-electrical/src/measure.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 9
-    }
-  },
-  "packages/bim-pack-electrical/src/photometrics/calc.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 29
-    }
-  },
-  "packages/bim-pack-electrical/src/photometrics/daylight.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-electrical/src/photometrics/exterior.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 6
-    },
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
   "packages/bim-pack-electrical/src/photometrics/ies-parser.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 43
-    }
-  },
-  "packages/bim-pack-electrical/src/photometrics/materials.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 7
     }
   },
-  "packages/bim-pack-electrical/src/photometrics/occlusion.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 8
-    }
-  },
-  "packages/bim-pack-electrical/src/photometrics/parameters.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-electrical/src/photometrics/plan-overlay.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
-  "packages/bim-pack-electrical/src/photometrics/radiance-export.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
   "packages/bim-pack-electrical/src/photometrics/radiosity.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 32
-    }
-  },
-  "packages/bim-pack-electrical/src/photometrics/stairs.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-electrical/src/photometrics/standards.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
-  "packages/bim-pack-electrical/src/schedules/distribution-forms.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-pack-electrical/src/script-reads.ts": {
-    "no-restricted-syntax": {
-      "count": 1
+      "count": 11
     }
   },
   "packages/bim-script-runner/src/build.ts": {

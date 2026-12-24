@@ -17,6 +17,7 @@ import {
   type Wall,
   materialStatesSurface,
 } from "@permitzip/bim-kernel";
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
 import { collectLuminaires, collectModelSpaces, emitsNormalLight } from "./calc";
 import { isGlazingMaterial, materialReflectance, materialTransmittance } from "./materials";
 import { DEFAULT_BATTERY_90MIN_DERATE } from "./parameters";
@@ -33,6 +34,16 @@ import type { DaylightSkyModel } from "./daylight";
  */
 
 const M_PER_MM = 0.001;
+
+/** What this export reads from a stored `architecture.roof`, a kind Architecture owns. */
+interface RoofRecord {
+  readonly kind: "architecture.roof";
+  readonly levelId?: string;
+  readonly outline?: readonly Vec2[];
+  readonly baseOffsetMm?: number;
+}
+
+const isRoofRecord = (record: { readonly kind: string }): record is RoofRecord => record.kind === "architecture.roof";
 
 export interface RadianceExportOptions {
   /** Sky model for `sky.rad` `!gensky` header (default `"cie_overcast"`). */
@@ -243,8 +254,7 @@ export function exportRadianceScene(
       ]);
     } else {
       let cursor = 0;
-      for (let oi = 0; oi < ops.length; oi++) {
-        const o = ops[oi]!;
+      for (const [oi, o] of ops.entries()) {
         if (o.s0 > cursor + 10) {
           geometryRad += emitPolygon(wallMat, `wall_${wall.id}_seg${oi}`, [
             ptAt(cursor, z0),
@@ -310,21 +320,15 @@ export function exportRadianceScene(
     );
   }
   for (const el of Object.values(model.elements)) {
-    const raw = el as unknown as {
-      kind?: string;
-      id?: string;
-      levelId?: string;
-      outline?: readonly Vec2[];
-      baseOffsetMm?: number;
-    };
-    if (raw.kind !== "architecture.roof" || !Array.isArray(raw.outline) || raw.outline.length < 3) continue;
+    const raw: { readonly kind: string } = el;
+    if (!isRoofRecord(raw) || !Array.isArray(raw.outline) || raw.outline.length < 3) continue;
     slabCount++;
     const baseZ = (raw.levelId ? levels.get(raw.levelId) : undefined) ?? resolveBaseZ(el, levels, sortedLevels);
     const zTop = baseZ + (typeof raw.baseOffsetMm === "number" ? raw.baseOffsetMm : 0);
     const mat = registerMaterial(resolveElementMaterial(model, el) ?? null, "default_roof", 0.25);
     geometryRad += emitPolygon(
       mat,
-      `roof_${raw.id ?? el.id}`,
+      `roof_${el.id}`,
       [...raw.outline].reverse().map((p) => [p.x, p.y, zTop] as const),
     );
   }
@@ -358,9 +362,7 @@ export function exportRadianceScene(
       [cx + hw, cy + hd],
       [cx - hw, cy + hd],
     ];
-    for (let f = 0; f < 4; f++) {
-      const a = corners[f]!;
-      const b = corners[(f + 1) % 4]!;
+    for (const [f, [a, b]] of closedEdges(corners).entries()) {
       geometryRad += emitPolygon(mat, `col_${col.id}_f${f}`, [
         [a[0], a[1], z0],
         [b[0], b[1], z0],

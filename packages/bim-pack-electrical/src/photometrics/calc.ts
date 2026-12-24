@@ -21,6 +21,7 @@ import {
   type Wall,
   spaceRoleOf,
 } from "@permitzip/bim-kernel";
+import { closedEdges, isNonEmpty, type Pair } from "@permitzip/bim-kernel/sequences";
 import { DEG, sampleCandelaDirection, sampleTiltFactor } from "./ies-parser";
 import {
   deriveSpaceReflectances,
@@ -449,11 +450,7 @@ function round3(n: number): number {
 
 function polygonPerimeterMm(outline: readonly Vec2[]): number {
   let p = 0;
-  for (let i = 0; i < outline.length; i++) {
-    const a = outline[i]!;
-    const b = outline[(i + 1) % outline.length]!;
-    p += Math.hypot(b.x - a.x, b.y - a.y);
-  }
+  for (const [a, b] of closedEdges(outline)) p += Math.hypot(b.x - a.x, b.y - a.y);
   return p;
 }
 
@@ -481,11 +478,9 @@ function distToSegment(px: number, py: number, ax: number, ay: number, bx: numbe
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
-function distToPolygonEdges(px: number, py: number, outline: readonly Vec2[]): number {
+function distToEdges(px: number, py: number, edges: readonly Pair<Vec2>[]): number {
   let best = Infinity;
-  for (let i = 0; i < outline.length; i++) {
-    const a = outline[i]!;
-    const b = outline[(i + 1) % outline.length]!;
+  for (const [a, b] of edges) {
     const d = distToSegment(px, py, a.x, a.y, b.x, b.y);
     if (d < best) best = d;
   }
@@ -498,10 +493,9 @@ function bufferPolyline(polyline: readonly Vec2[], widthMm: number): Vec2[] {
   const half = Math.max(150, widthMm * 0.5);
   const left: Vec2[] = [];
   const right: Vec2[] = [];
-  for (let i = 0; i < polyline.length; i++) {
-    const prev = polyline[Math.max(0, i - 1)]!;
-    const curr = polyline[i]!;
-    const next = polyline[Math.min(polyline.length - 1, i + 1)]!;
+  for (const [i, curr] of polyline.entries()) {
+    const prev = polyline[i - 1] ?? curr;
+    const next = polyline[i + 1] ?? curr;
     let dx = next.x - prev.x;
     let dy = next.y - prev.y;
     const len = Math.hypot(dx, dy);
@@ -602,8 +596,8 @@ function spaceOutline(model: ModelState, space: Space): readonly Vec2[] | null {
   if (space.bounds.kind === "outline" || space.bounds.kind === "bounded") {
     return space.bounds.outline.length >= 3 ? space.bounds.outline : null;
   }
-  if (space.bounds.kind === "rooms" && space.bounds.roomIds.length > 0) {
-    const first = model.elements[space.bounds.roomIds[0]!];
+  if (space.bounds.kind === "rooms" && isNonEmpty(space.bounds.roomIds)) {
+    const first = model.elements[space.bounds.roomIds[0]];
     if (first?.kind === "room" && first.outline.length >= 3) return first.outline;
   }
   return null;
@@ -1029,12 +1023,23 @@ function computeInterReflectanceFc(
   return Math.max(0, eReflected);
 }
 
+interface SampledPoint {
+  readonly xMm: number;
+  readonly yMm: number;
+  readonly col: number;
+  readonly row: number;
+  /** Direct light in fc, kept between the direct pass and the reflected one: electric light, or egress light at first. */
+  directFc: number;
+  /** The second direct figure: daylight, or egress light after 90 minutes. */
+  secondaryFc: number;
+}
+
 interface SampledGrid {
   readonly gridCols: number;
   readonly gridRows: number;
   readonly originXMm: number;
   readonly originYMm: number;
-  readonly points: readonly { readonly xMm: number; readonly yMm: number; readonly col: number; readonly row: number }[];
+  readonly points: readonly SampledPoint[];
 }
 
 /** Generate an evenly spaced interior grid of points inside `outline` (with small edge inset so points never sit inside wall thickness). */
@@ -1049,14 +1054,15 @@ function buildPolygonGrid(outline: readonly Vec2[], spacingMm: number): SampledG
   const gridCols = Math.max(1, Math.ceil(widthMm / spacingMm));
   const gridRows = Math.max(1, Math.ceil(heightMm / spacingMm));
 
-  const points: { xMm: number; yMm: number; col: number; row: number }[] = [];
+  const edges = closedEdges(outline);
+  const points: SampledPoint[] = [];
   for (let row = 0; row < gridRows; row++) {
     const y = originYMm + row * spacingMm;
     for (let col = 0; col < gridCols; col++) {
       const x = originXMm + col * spacingMm;
       if (!pointInPolygon2D(x, y, outline)) continue;
-      if (distToPolygonEdges(x, y, outline) < wallInsetMm && widthMm > 600 && heightMm > 600) continue;
-      points.push({ xMm: x, yMm: y, col, row });
+      if (distToEdges(x, y, edges) < wallInsetMm && widthMm > 600 && heightMm > 600) continue;
+      points.push({ xMm: x, yMm: y, col, row, directFc: 0, secondaryFc: 0 });
     }
   }
 
@@ -1070,7 +1076,7 @@ function buildPolygonGrid(outline: readonly Vec2[], spacingMm: number): SampledG
     }
     const cx = sx / outline.length;
     const cy = sy / outline.length;
-    points.push({ xMm: cx, yMm: cy, col: 0, row: 0 });
+    points.push({ xMm: cx, yMm: cy, col: 0, row: 0, directFc: 0, secondaryFc: 0 });
   }
 
   return { gridCols, gridRows, originXMm, originYMm, points };
@@ -1167,9 +1173,7 @@ function buildTaskSurfaceGrid(surface: ExtractedTaskSurface): readonly SampledPo
   const cellSizeMm = Math.min(dx, dy) * 0.94;
 
   // Reconstruct center & axes from surface outline corners [c0(minX,minY), c1(maxX,minY), c2(maxX,maxY), c3(minX,maxY)]
-  const c0 = surface.outline[0]!;
-  const c1 = surface.outline[1]!;
-  const c3 = surface.outline[3]!;
+  const [c0, c1, , c3] = surface.outline;
   const ux = (c1.x - c0.x) / Math.max(1, surface.widthMm);
   const uy = (c1.y - c0.y) / Math.max(1, surface.widthMm);
   const vx = (c3.x - c0.x) / Math.max(1, surface.depthMm);
@@ -1393,16 +1397,14 @@ export function evaluateNormalPhotometrics(
       let ptsMaxX = -Infinity;
       let ptsMinY = Infinity;
       let ptsMaxY = -Infinity;
-      for (let i = 0; i < evalPts.length; i++) {
-        const pt = evalPts[i]!;
+      for (const pt of evalPts) {
         if (pt.xMm < ptsMinX) ptsMinX = pt.xMm;
         if (pt.xMm > ptsMaxX) ptsMaxX = pt.xMm;
         if (pt.yMm < ptsMinY) ptsMinY = pt.yMm;
         if (pt.yMm > ptsMaxY) ptsMaxY = pt.yMm;
       }
       const visible: PlacedLuminaire[] = [];
-      for (let li = 0; li < candidates.length; li++) {
-        const lum = candidates[li]!;
+      for (const lum of candidates) {
         if (!occlusion.isBoxOccludedFromPoint(ptsMinX, ptsMaxX, ptsMinY, ptsMaxY, evalZMm, evalZMm, lum.xMm, lum.yMm, lum.zMm)) {
           visible.push(lum);
         }
@@ -1410,26 +1412,19 @@ export function evaluateNormalPhotometrics(
       directCandidates = visible;
     }
 
-    const directElectricValues = new Float64Array(evalPts.length);
-    const directDaylightValues = skyDome ? new Float64Array(evalPts.length) : null;
     let directSum = 0;
     let daylightSum = 0;
-    for (let i = 0; i < evalPts.length; i++) {
-      const pt = evalPts[i]!;
+    for (const pt of evalPts) {
       let elecFc = 0;
-      for (let li = 0; li < directCandidates.length; li++) {
-        const lum = directCandidates[li]!;
+      for (const lum of directCandidates) {
         const fc = directIlluminanceFromLuminaire(lum, pt.xMm, pt.yMm, evalZMm, 1, occlusion, rayOpts);
         if (lum.photo.inferredProfile && fc > 0) inferred.add(lum.id);
         elecFc += fc;
       }
-      directElectricValues[i] = elecFc;
-      let dlFc = 0;
-      if (skyDome && directDaylightValues) {
-        dlFc = evaluateDaylightAtPoint(skyDome, pt.xMm, pt.yMm, evalZMm, 0, 0, 1, occlusion, rayOpts);
-        directDaylightValues[i] = dlFc;
-        daylightSum += dlFc;
-      }
+      const dlFc = skyDome ? evaluateDaylightAtPoint(skyDome, pt.xMm, pt.yMm, evalZMm, 0, 0, 1, occlusion, rayOpts) : 0;
+      pt.directFc = elecFc;
+      pt.secondaryFc = dlFc;
+      daylightSum += dlFc;
       directSum += elecFc + dlFc;
     }
     const directAvg = evalPts.length > 0 ? directSum / evalPts.length : 0;
@@ -1511,10 +1506,8 @@ export function evaluateNormalPhotometrics(
     let failingPoints = 0;
     const spaceGridPoints: PhotometricGridPoint[] = [];
 
-    for (let i = 0; i < evalPts.length; i++) {
-      const pt = evalPts[i]!;
-      const elecFc = directElectricValues[i]!;
-      const dlFc = directDaylightValues ? directDaylightValues[i]! : 0;
+    for (const pt of evalPts) {
+      const { directFc: elecFc, secondaryFc: dlFc } = pt;
       const directFc = elecFc + dlFc;
       const pointIndirectFc = radiosityField
         ? radiosityField.gatherIndirectFc(pt.xMm, pt.yMm, evalZMm, 0, 0, 1, occlusion, rayOpts)
@@ -1661,8 +1654,8 @@ export function evaluateNormalPhotometrics(
       const pts: PhotometricGridPoint[] = [];
       for (const pt of samplePts) {
         let directFc = 0;
-        for (let li = 0; li < candidates.length; li++) {
-          directFc += directIlluminanceFromLuminaire(candidates[li]!, pt.xMm, pt.yMm, pt.zMm, 1, occlusion, surfRayOpts);
+        for (const lum of candidates) {
+          directFc += directIlluminanceFromLuminaire(lum, pt.xMm, pt.yMm, pt.zMm, 1, occlusion, surfRayOpts);
         }
         const dlFc = skyDome ? evaluateDaylightAtPoint(skyDome, pt.xMm, pt.yMm, pt.zMm, 0, 0, 1, occlusion, surfRayOpts) : 0;
         const surfReflectedFc = hostSpace
@@ -1754,8 +1747,8 @@ export function evaluateNormalPhotometrics(
       const pts: PhotometricGridPoint[] = [];
       for (const pt of stairGrid.points) {
         let directFc = 0;
-        for (let li = 0; li < candidates.length; li++) {
-          directFc += directIlluminanceFromLuminaire(candidates[li]!, pt.xMm, pt.yMm, pt.zMm, 1, occlusion, rayOpts);
+        for (const lum of candidates) {
+          directFc += directIlluminanceFromLuminaire(lum, pt.xMm, pt.yMm, pt.zMm, 1, occlusion, rayOpts);
         }
         sumFc += directFc;
         if (directFc < minFc) minFc = directFc;
@@ -2053,11 +2046,12 @@ export function evaluateEgressPhotometrics(
     const grid = buildPolygonGrid(poly.outline, spacingMm);
     const candidates = candidateLuminairesForPolygon(emergencyLuminaires, poly, evalZMm);
 
+    const edges = closedEdges(poly.outline);
     const insideFixtures = candidates.filter((lum) => {
       if (lum.levelId !== poly.levelId) return false;
       if (pointInPolygon2D(lum.xMm, lum.yMm, poly.outline)) return true;
       // Exterior wall packs sit on the exterior wall face right beside the exit discharge pad
-      return poly.egressKind === "exit_discharge" && distToPolygonEdges(lum.xMm, lum.yMm, poly.outline) < 1200;
+      return poly.egressKind === "exit_discharge" && distToEdges(lum.xMm, lum.yMm, edges) < 1200;
     });
 
     // Filter out floor points strictly inside solid floor-standing cabinets/islands/columns (not walkable egress floor)
@@ -2071,16 +2065,14 @@ export function evaluateEgressPhotometrics(
       let ptsMaxX = -Infinity;
       let ptsMinY = Infinity;
       let ptsMaxY = -Infinity;
-      for (let i = 0; i < evalPts.length; i++) {
-        const pt = evalPts[i]!;
+      for (const pt of evalPts) {
         if (pt.xMm < ptsMinX) ptsMinX = pt.xMm;
         if (pt.xMm > ptsMaxX) ptsMaxX = pt.xMm;
         if (pt.yMm < ptsMinY) ptsMinY = pt.yMm;
         if (pt.yMm > ptsMaxY) ptsMaxY = pt.yMm;
       }
       const visible: PlacedLuminaire[] = [];
-      for (let li = 0; li < candidates.length; li++) {
-        const lum = candidates[li]!;
+      for (const lum of candidates) {
         if (!occlusion.isBoxOccludedFromPoint(ptsMinX, ptsMaxX, ptsMinY, ptsMaxY, evalZMm, evalZMm, lum.xMm, lum.yMm, lum.zMm)) {
           visible.push(lum);
         }
@@ -2089,28 +2081,24 @@ export function evaluateEgressPhotometrics(
     }
 
     const contributors = new Set<PlacedLuminaire>();
-    const directInit = new Float64Array(evalPts.length);
-    const direct90 = new Float64Array(evalPts.length);
     let sumDirectInit = 0;
     let sumDirect90 = 0;
 
-    for (let i = 0; i < evalPts.length; i++) {
-      const pt = evalPts[i]!;
-      let fcInit = 0;
-      let fc90 = 0;
-      for (let li = 0; li < visibleCandidates.length; li++) {
-        const lum = visibleCandidates[li]!;
+    for (const pt of evalPts) {
+      let directInit = 0;
+      let direct90 = 0;
+      for (const lum of visibleCandidates) {
         const eInit = directIlluminanceFromLuminaire(lum, pt.xMm, pt.yMm, evalZMm, lum.photo.emergencyScale, occlusion, rayOpts);
         if (eInit > 0) {
           contributors.add(lum);
-          fcInit += eInit;
-          fc90 += eInit * lum.photo.endOfDischargeFactor;
+          directInit += eInit;
+          direct90 += eInit * lum.photo.endOfDischargeFactor;
         }
       }
-      directInit[i] = fcInit;
-      direct90[i] = fc90;
-      sumDirectInit += fcInit;
-      sumDirect90 += fc90;
+      pt.directFc = directInit;
+      pt.secondaryFc = direct90;
+      sumDirectInit += directInit;
+      sumDirect90 += direct90;
     }
 
     const avgDirectInit = evalPts.length > 0 ? sumDirectInit / evalPts.length : 0;
@@ -2138,10 +2126,10 @@ export function evaluateEgressPhotometrics(
     let failingPoints = 0;
     const pathGridPoints: PhotometricGridPoint[] = [];
 
-    for (let i = 0; i < evalPts.length; i++) {
-      const pt = evalPts[i]!;
-      const fcInit = directInit[i]! + reflInit;
-      const fc90 = direct90[i]! + refl90;
+    for (const pt of evalPts) {
+      const { directFc: directInit, secondaryFc: direct90 } = pt;
+      const fcInit = directInit + reflInit;
+      const fc90 = direct90 + refl90;
       sumInit += fcInit;
       sum90 += fc90;
       if (fcInit < minInit) minInit = fcInit;
@@ -2157,7 +2145,7 @@ export function evaluateEgressPhotometrics(
         col: pt.col,
         row: pt.row,
         fc: round2(fcInit),
-        directFc: round2(directInit[i]!),
+        directFc: round2(directInit),
         fc90Min: round2(fc90),
         fail: pointFail,
         surfaceKind: "workplane",
@@ -2267,8 +2255,7 @@ export function evaluateEgressPhotometrics(
       for (const pt of stairGrid.points) {
         let fcInit = 0;
         let fc90 = 0;
-        for (let li = 0; li < candidates.length; li++) {
-          const lum = candidates[li]!;
+        for (const lum of candidates) {
           const eInit = directIlluminanceFromLuminaire(lum, pt.xMm, pt.yMm, pt.zMm, lum.photo.emergencyScale, occlusion, rayOpts);
           if (eInit > 0) {
             contributors.add(lum);

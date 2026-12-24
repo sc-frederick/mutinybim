@@ -15,15 +15,18 @@ import {
   sceneToSvg,
   DEFAULT_SETTINGS,
   evaluateFormSchedule,
+  elementsOfKind,
   executeCommand,
   withUpgradePolicy,
   type Command,
   type ModelState,
+  type Primitive,
   type Revision,
 } from "@permitzip/bim-kernel";
 import { PackSet, runPackCalc, runPackLint } from "@permitzip/bim-pack";
 import {
   ELECTRICAL_PACK,
+  PHOTOMETRIC_GRID_ROW,
   PHOTOMETRIC_FORM_ROWS,
   builtinIesProfile,
   evaluateExteriorSitePhotometrics,
@@ -186,6 +189,22 @@ describe("Phase 3 (#318) Exterior Site Photometrics (Electrical Pack)", () => {
     expect(schedule.grid.rows.map((row) => row.at(-1))).toEqual(["NOT CHECKED", "NOT CHECKED"]);
     const svg = sceneToSvg(buildSheetSceneFor(model, "sheet-site", { projectName: "Site Test" }));
     expect(svg).toContain("EXTERIOR SITE PHOTOMETRICS - NOT CHECKED");
+  });
+
+  test("a stored contour setting that isn't a list still draws the plan", () => {
+    const model = exteriorLightingModel(80, 30);
+    const [view] = elementsOfKind(runCmds(model, [
+      { type: "create_view", viewId: "v-site", name: "Site Lighting", viewType: "floor_plan", props: { level: "Level 1", scale: 120, discipline: "electrical" } },
+    ]).elements, "view");
+    if (!view) throw new Error("Missing plan");
+    const draw = (contourLevels: unknown) => {
+      const prims: Primitive[] = [];
+      PHOTOMETRIC_GRID_ROW.draw({ model, view, scale: 120, shown: new Map(), prims, toPaper: (p) => ({ x: p.x / 120, y: p.y / 120 }), window: { min: { x: -100, y: -100 }, max: { x: 600, y: 600 } } }, { photometricsMode: "site", contourLevels });
+      return prims;
+    };
+    expect(draw([1, 5]).length).toBeGreaterThan(draw([]).length);
+    expect(draw(10)).toEqual(draw([]));
+    expect(draw("15")).toEqual(draw(["1", "5"]));
   });
 
   test("a zone covered by a slab cannot pass, even with a sampled parcel and another passing zone", () => {

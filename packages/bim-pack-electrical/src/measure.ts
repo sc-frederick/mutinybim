@@ -1,6 +1,8 @@
 import { catalogElementId, linkAdapterId, type BimElement, type ConductorSet, type MeasureRuleDef, type PartInstance, type ServiceLink } from "@permitzip/bim-kernel";
+import { last } from "@permitzip/bim-kernel/sequences";
 import { NEC_EDITIONS } from "@permitzip/bim-calc";
 import { necRulesFor } from "./calc/aggregation-rules";
+import { cheapest } from "./cheapest";
 import { linkConstruction } from "./catalog/feeder-types";
 import { electricalConnectorOf } from "./connections/systems";
 
@@ -59,50 +61,32 @@ export function geometricRunLengthM(elements: Elements, link: ServiceLink): numb
   if (!srcPt) return null;
 
   const seen = new Set<string>();
-  const members: Array<{ readonly id: string; readonly pt: Point3 }> = [];
+  const members: Array<{ readonly id: string; readonly pt: Point3; distMm: number }> = [];
   for (const m of link.members) {
     if (seen.has(m.elementId)) continue;
     seen.add(m.elementId);
     const el = elements[m.elementId];
     if (el?.kind !== "part") continue;
     const pt = partWorld3Mm(elements, el);
-    if (pt) members.push({ id: m.elementId, pt });
+    if (pt) members.push({ id: m.elementId, pt, distMm: manhattan3Mm(srcPt, pt) });
   }
-  if (members.length === 0) return null;
   members.sort((a, b) => a.id.localeCompare(b.id));
 
-  let homeIdx = 0;
-  let homeDist = manhattan3Mm(srcPt, members[0]!.pt);
-  for (let i = 1; i < members.length; i++) {
-    const d = manhattan3Mm(srcPt, members[i]!.pt);
-    if (d < homeDist) {
-      homeDist = d;
-      homeIdx = i;
-    }
-  }
+  // `distMm` is the distance to the source until the home run is chosen, then to the nearest member already joined.
+  const remaining = new Set(members);
+  const nearest = () => cheapest(remaining, (m) => m.distMm);
+  const home = nearest();
+  if (!home) return null;
+  remaining.delete(home);
+  for (const m of remaining) m.distMm = manhattan3Mm(home.pt, m.pt);
 
-  let totalMm = homeDist;
-  const home = members[homeIdx]!;
-  const remaining = members.filter((_, i) => i !== homeIdx);
-  if (remaining.length > 0) {
-    const bestDist = remaining.map((m) => manhattan3Mm(home.pt, m.pt));
-    while (remaining.length > 0) {
-      let bi = 0;
-      let bd = bestDist[0]!;
-      for (let i = 1; i < remaining.length; i++) {
-        const d = bestDist[i]!;
-        if (d < bd) {
-          bd = d;
-          bi = i;
-        }
-      }
-      const next = remaining.splice(bi, 1)[0]!;
-      bestDist.splice(bi, 1);
-      totalMm += bd;
-      for (let i = 0; i < remaining.length; i++) {
-        const d = manhattan3Mm(next.pt, remaining[i]!.pt);
-        if (d < bestDist[i]!) bestDist[i] = d;
-      }
+  let totalMm = home.distMm;
+  for (let next = nearest(); next; next = nearest()) {
+    remaining.delete(next);
+    totalMm += next.distMm;
+    for (const m of remaining) {
+      const d = manhattan3Mm(next.pt, m.pt);
+      if (d < m.distMm) m.distMm = d;
     }
   }
   return totalMm > 0 ? totalMm / MM_PER_M : null;
@@ -131,7 +115,7 @@ function effectiveConductors(elements: Elements, link: ServiceLink): ConductorSe
   const ratingA = link.electrical?.ratingA;
   if (ratingA === undefined || !Number.isFinite(ratingA) || ratingA <= 0) return null;
   // The newest edition's standard rules, by id: the list also holds occupancy variants and profiles.
-  const min = necRulesFor(NEC_EDITIONS[NEC_EDITIONS.length - 1]!).conductorsFor?.(ratingA, "cu");
+  const min = necRulesFor(last(NEC_EDITIONS)).conductorsFor?.(ratingA, "cu");
   if (!min) return null;
   const poles = hots(elements, link);
   return {

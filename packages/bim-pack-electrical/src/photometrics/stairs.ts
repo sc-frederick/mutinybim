@@ -1,4 +1,6 @@
 import { elementsOfKind, nextStoryLevel, type Level, type ModelState, type Vec2 } from "@permitzip/bim-kernel";
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
+import { isStairRecord } from "./stair-record";
 
 /**
  * Exact 3D multi-flight stair geometry extraction for photometrics & egress.
@@ -65,11 +67,7 @@ function add2(p: Vec2, v: Vec2, k = 1): Vec2 {
 
 function quadArea(poly: readonly Vec2[]): number {
   let a = 0;
-  for (let i = 0; i < poly.length; i++) {
-    const p = poly[i]!;
-    const q = poly[(i + 1) % poly.length]!;
-    a += p.x * q.y - q.x * p.y;
-  }
+  for (const [p, q] of closedEdges(poly)) a += p.x * q.y - q.x * p.y;
   return Math.abs(a) * 0.5;
 }
 
@@ -130,28 +128,9 @@ export function extractStairs3D(model: ModelState): readonly ResolvedStair3D[] {
 
   const stairs: ResolvedStair3D[] = [];
 
-  for (const el of Object.values(model.elements)) {
-    const raw = el as unknown as {
-      readonly id: string;
-      readonly kind: string;
-      readonly deleted?: boolean;
-      readonly name?: string;
-      readonly levelId?: string;
-      readonly topLevelId?: string;
-      readonly start?: Vec2;
-      readonly end?: Vec2;
-      readonly widthMm?: number;
-      readonly risers?: number;
-      readonly flight1Risers?: number;
-      readonly form?: string;
-      readonly turn?: string;
-      readonly landingDepthMm?: number;
-      readonly wellGapMm?: number;
-      readonly values?: Readonly<Record<string, unknown>>;
-      readonly placement?: { readonly levelId?: string; readonly start?: Vec2; readonly end?: Vec2 };
-      readonly size?: { readonly widthMm?: number };
-    };
-    if (!raw || raw.kind !== "architecture.stair" || raw.deleted) continue;
+  const records: readonly { readonly kind: string }[] = Object.values(model.elements);
+  for (const raw of records) {
+    if (!raw || !isStairRecord(raw) || raw.deleted) continue;
 
     const start = raw.start ?? raw.placement?.start;
     const end = raw.end ?? raw.placement?.end;

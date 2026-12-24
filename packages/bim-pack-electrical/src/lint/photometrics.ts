@@ -2,6 +2,7 @@ import { elementsOfKind, findLevelByName, type BimElement, type ElementKind, typ
 import type { RuleContext, RuleDef } from "@permitzip/bim-lint";
 import { egressGridUse, evaluateEgressPhotometrics, evaluateNormalPhotometrics, photometricOccupancyHint } from "../photometrics/calc";
 import { evaluateExteriorSitePhotometrics } from "../photometrics/exterior";
+import { isStairRecord, type StairRecord } from "../photometrics/stair-record";
 import { isEgressSpace } from "../photometrics/standards";
 
 /**
@@ -79,17 +80,12 @@ function levelIdOfSpatial(model: ModelState, el: Space | Room): string | null {
   return levels[0]?.id ?? null;
 }
 
-function stairLevelIds(model: ModelState, el: BimElement): { readonly baseId: string | null; readonly topId: string | null } {
-  const raw = el as unknown as {
-    readonly levelId?: string;
-    readonly topLevelId?: string;
-    readonly placement?: { readonly levelId?: string };
-  };
+function stairLevelIds(model: ModelState, stair: StairRecord): { readonly baseId: string | null; readonly topId: string | null } {
   const levels = [...elementsOfKind(model.elements, "level")].sort((a, b) => a.elevationMm - b.elevationMm);
-  const baseId = raw.levelId ?? raw.placement?.levelId ?? levels[0]?.id ?? null;
+  const baseId = stair.levelId ?? stair.placement?.levelId ?? levels[0]?.id ?? null;
   const baseLvl = baseId ? levels.find((l) => l.id === baseId) : undefined;
   const topId =
-    raw.topLevelId ??
+    stair.topLevelId ??
     (baseLvl ? levels.find((l) => l.elevationMm > baseLvl.elevationMm + 500)?.id ?? null : null);
   return { baseId, topId };
 }
@@ -156,8 +152,9 @@ export const PHOTOMETRIC_LINT_RULES: readonly RuleDef[] = [
       const litLevels = levelsWithLightingFixtures(ctx.model);
       if (litLevels.size === 0) return;
 
-      if (String(el.kind) === "architecture.stair") {
-        const { baseId, topId } = stairLevelIds(ctx.model, el);
+      const record: { readonly kind: string } = el;
+      if (isStairRecord(record)) {
+        const { baseId, topId } = stairLevelIds(ctx.model, record);
         if (!baseId || (!litLevels.has(baseId) && (!topId || !litLevels.has(topId)))) return;
         const res = evaluateEgressPhotometrics(ctx.model, { level: baseId, gridSpacingFt: 2, workplaneHeightIn: 0 });
         const path = res.paths.find((p) => p.pathId === `egress_stair:${el.id}`);
@@ -239,7 +236,7 @@ export const PHOTOMETRIC_LINT_RULES: readonly RuleDef[] = [
       if (litLevels.size === 0) return;
       const res = evaluateExteriorSitePhotometrics(ctx.model, { gridSpacingFt: 10, propertyLineSpacingFt: 10, maxPropertyLineFc: 0.5 });
       if (res.totalExteriorLuminaires === 0 || res.spillViolations === 0) return;
-      const worst = res.propertyLinePoints.reduce((acc, p) => (p.fc > acc.fc ? p : acc), res.propertyLinePoints[0]!);
+      const worst = res.propertyLinePoints.reduce((acc, p) => (p.fc > acc.fc ? p : acc));
       ctx.emit({
         rule: "electrical.site_spill_light",
         severity: "warning",

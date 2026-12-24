@@ -41,6 +41,11 @@ const water: DemandProfile = {
   unlisted: { rule: "refuse", key: "unlisted", label: "Unlisted", cite },
 };
 
+it("refuses a factor above 1 that doesn't belong on a load-by-count row, rather than dropping it unseen", () => {
+  const rows = [{ minUnits: 1, base: 8_000, factor: 5 }];
+  expect(validateDemandProfile(power({ kind: "value_by_count", rows }))).toEqual([expect.stringContaining("the factor at 1 units must be between 0 and 1")]);
+});
+
 describe("a profile in any measure", () => {
   it("turns fixture units into a flow on a curve, at every level from its own total", () => {
     const branch = [load("flush_tank", 2.5, 2), load("lavatory", 1, 5)];

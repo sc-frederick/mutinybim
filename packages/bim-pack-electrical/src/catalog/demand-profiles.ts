@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { DEMAND_RULE_MAX_DEPTH, NEC_EDITIONS, derivedDemandProfileProblems, isDerivedDemandProfile, validateDemandProfile, type DemandProfile, type StoredDemandProfile } from "@permitzip/bim-calc";
+import { DEMAND_RULE_MAX_DEPTH, NEC_EDITIONS, derivedDemandProfileProblems, isDerivedDemandProfile, validateDemandProfile, type StoredDemandProfile } from "@permitzip/bim-calc";
+import { isWholeProfile } from "../calc/inline-profile";
 import { hasRegisteredElectricalRules } from "../fields/rule-sets";
 import { catalogEntryOf, catalogRecords, type BimElement, type CatalogEntryTypeRow, type ModelState } from "@permitzip/bim-kernel";
 
@@ -20,11 +21,13 @@ import { catalogEntryOf, catalogRecords, type BimElement, type CatalogEntryTypeR
 const text = (max: number) => z.string().trim().max(max);
 const key = (max: number) => z.string().trim().min(1).max(max);
 
+const isStoredProfile = (profile: Readonly<Record<string, unknown>>): profile is Readonly<Record<string, unknown>> & StoredDemandProfile =>
+  typeof profile.base === "string" ? derivedDemandProfileProblems(profile).length === 0 : isWholeProfile(profile);
+
 // A plain record at run time (so the tool list can describe it), read as a stored profile once it has passed the checks below.
 const storedProfile = z
   .record(z.string(), z.unknown())
   .superRefine((profile, ctx) => {
-    const stored = profile as unknown as StoredDemandProfile;
     if (typeof profile.id !== "string" || profile.id.trim() === "") {
       ctx.addIssue({ code: "custom", message: "the profile needs an id" });
       return;
@@ -33,8 +36,9 @@ const storedProfile = z
       for (const problem of derivedDemandProfileProblems(profile)) ctx.addIssue({ code: "custom", message: problem });
       return;
     }
-    for (const problem of validateDemandProfile(stored as DemandProfile)) ctx.addIssue({ code: "custom", message: problem });
-  }) as unknown as z.ZodType<StoredDemandProfile>;
+    for (const problem of validateDemandProfile(profile)) ctx.addIssue({ code: "custom", message: problem });
+  })
+  .refine(isStoredProfile, { when: ({ issues }) => issues.length === 0 });
 
 export const demandProfileEntrySchema = z
   .object({

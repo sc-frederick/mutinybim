@@ -217,6 +217,15 @@ TILT=NONE
   });
 });
 
+it.each([
+  ["", "IES file is empty"],
+  ["IESNA:LM-63-2002\n[TEST] A", "Missing required TILT= directive in IES LM-63 file"],
+  ["IESNA:LM-63-2002\nTILT=\n1 1000 1", "TILT= directive has no value in IES LM-63 file"],
+  ["TILT=NONE\n1 1000 1", "Unexpected end of IES numeric table reading"],
+])("says why an incomplete IES file can't be read (%j)", (text, reason) => {
+  expect(() => parseIesFile(text)).toThrow(reason);
+});
+
 describe("Point-by-point inverse-square physics, 3D wall occlusion & inter-reflectance", () => {
   it("matches exact hand-computed E = (I(theta,phi) * LLF * cos^3(theta)) / h^2 and blocks light bleed through opaque walls", () => {
     // Pure constant-candela 1000 cd downward hemisphere IES file for exact analytical verification
