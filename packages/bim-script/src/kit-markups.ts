@@ -23,6 +23,7 @@ import {
   type Sheet,
   type Vec2,
 } from "@permitzip/bim-kernel";
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
 import { measureIn, type Measure } from "@permitzip/bim-units";
 import { ScriptRunError, type ScriptContext } from "./context";
 import { MAX_MARKUP_CROP_IDS, MAX_SCRIPT_RENDERS, type ScriptRenderRequest } from "./output";
@@ -100,10 +101,11 @@ function paddedRegion(
 
 function samplePoints<T>(points: readonly T[], maxCount: number): readonly T[] {
   if (points.length <= maxCount) return points;
-  const out: T[] = [];
   const step = (points.length - 1) / (maxCount - 1);
+  const out: T[] = [];
   for (let i = 0; i < maxCount; i++) {
-    out.push(points[Math.round(i * step)]!);
+    const index = Math.round(i * step);
+    out.push(...points.slice(index, index + 1));
   }
   return out;
 }
@@ -350,9 +352,7 @@ function buildCloudPoints(min: Vec2, max: Vec2, scallopMm = 8): Vec2[] {
     { x: x0, y: y1 },
   ];
   const pts: Vec2[] = [];
-  for (let e = 0; e < 4; e++) {
-    const a = corners[e]!;
-    const b = corners[(e + 1) % 4]!;
+  for (const [a, b] of closedEdges(corners)) {
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const edgeLen = Math.hypot(dx, dy);

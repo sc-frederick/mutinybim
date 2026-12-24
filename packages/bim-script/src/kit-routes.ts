@@ -38,7 +38,9 @@ import {
   type RouteReviewInput,
   type SystemLinePattern,
   type SystemLineWeight,
+  type Vec2,
 } from "@permitzip/bim-kernel";
+import { consecutivePairs } from "@permitzip/bim-kernel/sequences";
 import { measureIn, type Measure } from "@permitzip/bim-units";
 import { ScriptRunError, type ScriptContext } from "./context";
 import { levelOf } from "./levels";
@@ -290,30 +292,29 @@ function conduitOdMm(ctx: ScriptContext, size: RunSize): number {
 /** `pts` offset `by` mm to the left of travel, square to each leg, mitred at the turns. */
 function offsetPolyline(pts: readonly { x: number; y: number }[], by: number): { x: number; y: number }[] {
   if (Math.abs(by) < 1e-9) return pts.map((p) => ({ ...p }));
-  const dirs: { x: number; y: number }[] = [];
-  for (let i = 0; i + 1 < pts.length; i++) {
-    const a = pts[i]!;
-    const b = pts[i + 1]!;
+  const legs = consecutivePairs(pts).map(([a, b], i) => {
     const l = Math.hypot(b.x - a.x, b.y - a.y);
     if (l < 1e-6) throw new ScriptRunError(`Duct bank points ${i + 1} and ${i + 2} are the same point.`);
-    dirs.push({ x: (b.x - a.x) / l, y: (b.y - a.y) / l });
-  }
-  const left = (d: { x: number; y: number }) => ({ x: -d.y, y: d.x });
-  return pts.map((p, i) => {
-    const before = dirs[i - 1];
-    const after = dirs[i];
-    if (!before || !after) {
-      const n = left((before ?? after)!);
-      return { x: p.x + n.x * by, y: p.y + n.y * by };
-    }
-    const n1 = left(before);
-    const n2 = left(after);
-    const m = { x: n1.x + n2.x, y: n1.y + n2.y };
-    const ml = Math.hypot(m.x, m.y);
-    if (ml < 1e-6) throw new ScriptRunError(`The duct bank doubles back at point ${i + 1}.`);
-    const cos = (m.x * n1.x + m.y * n1.y) / ml;
-    return { x: p.x + (m.x / ml) * (by / cos), y: p.y + (m.y / ml) * (by / cos) };
+    return { a, b, left: { x: -((b.y - a.y) / l), y: (b.x - a.x) / l } };
   });
+  const square = (p: Vec2, n: Vec2) => ({ x: p.x + n.x * by, y: p.y + n.y * by });
+  const out: { x: number; y: number }[] = [];
+  let before: (typeof legs)[number] | undefined;
+  for (const [i, leg] of legs.entries()) {
+    const { a: p, left: n2 } = leg;
+    if (!before) out.push(square(p, n2));
+    else {
+      const n1 = before.left;
+      const m = { x: n1.x + n2.x, y: n1.y + n2.y };
+      const ml = Math.hypot(m.x, m.y);
+      if (ml < 1e-6) throw new ScriptRunError(`The duct bank doubles back at point ${i + 1}.`);
+      const cos = (m.x * n1.x + m.y * n1.y) / ml;
+      out.push({ x: p.x + (m.x / ml) * (by / cos), y: p.y + (m.y / ml) * (by / cos) });
+    }
+    before = leg;
+  }
+  if (before) out.push(square(before.b, before.left));
+  return out;
 }
 
 function levelHeightMm(ctx: ScriptContext, levelId: string): number {
@@ -911,13 +912,14 @@ export const routes = {
    */
   moveRiser(ctx: ScriptContext, spec: MoveRiserSpec): MovedRiser {
     assertKnownOptions(spec, MOVE_RISER_OPTIONS, "routes.moveRiser");
-    if ((spec.to === undefined) === (spec.by === undefined)) throw new ScriptRunError("routes.moveRiser needs `to` (where the riser goes) or `by` (how far), one of the two.");
+    const plan = spec.to ?? spec.by;
+    if (!plan || (spec.to !== undefined && spec.by !== undefined)) throw new ScriptRunError("routes.moveRiser needs `to` (where the riser goes) or `by` (how far), one of the two.");
     const collected = riserSeed(ctx, spec.riser, "routes.moveRiser");
     const at = collected.position ?? { x: 0, y: 0 };
     const round = (v: number) => Math.round(v * 1000) / 1000;
     const delta = spec.to
-      ? { x: round(mm(spec.to.x, "to.x") - at.x), y: round(mm(spec.to.y, "to.y") - at.y) }
-      : { x: mm(spec.by!.x, "by.x"), y: mm(spec.by!.y, "by.y") };
+      ? { x: round(mm(plan.x, "to.x") - at.x), y: round(mm(plan.y, "to.y") - at.y) }
+      : { x: mm(plan.x, "by.x"), y: mm(plan.y, "by.y") };
     if (Math.hypot(delta.x, delta.y) < 0.001) return { ...collected, movedIds: [], delta: { x: 0, y: 0 } };
     ctx.edit({ type: "move_elements", ids: [...collected.elementIds], delta });
     return { ...collected, movedIds: collected.elementIds, delta };

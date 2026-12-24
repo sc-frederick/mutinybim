@@ -112,6 +112,7 @@ import {
   type VisualAssetDef,
   type VisualAssetFilter,
 } from "@permitzip/bim-kernel";
+import { isNonEmpty } from "@permitzip/bim-kernel/sequences";
 import {
   exportGlb,
   type ExportDetail,
@@ -1782,7 +1783,7 @@ function createRenderingKit(ctx: ScriptContext): RenderingKit {
     if (registered && !isProjectAssetRef(registered.id) && registered.id.toLowerCase() === id.toLowerCase()) {
       throw new ScriptRunError(`rendering.defineMaterial: ${id} is an add-on's material; pick another id.`);
     }
-    ctx.edit({ type: "save_catalog_entry", entry } as unknown as Command);
+    ctx.edit({ type: "save_catalog_entry", entry });
     return id;
   }
 
@@ -1815,7 +1816,7 @@ function createRenderingKit(ctx: ScriptContext): RenderingKit {
     };
     const parsed = projectLayerSetEntrySchema.safeParse(entry);
     if (!parsed.success) throw new ScriptRunError(`${helper} ${id}: ${firstIssue(parsed.error)}.`);
-    ctx.edit({ type: "save_catalog_entry", entry } as unknown as Command);
+    ctx.edit({ type: "save_catalog_entry", entry });
     return id;
   }
 
@@ -2606,9 +2607,10 @@ function createRenderingKit(ctx: ScriptContext): RenderingKit {
     assertKnownOptions(spec, FLYTHROUGH_OPTIONS, caller);
     const cleanName = typeof spec.name === "string" ? spec.name.trim() : "";
     if (!cleanName) throw new ScriptRunError(`${caller} requires a non-empty name.`);
-    if (!Array.isArray(spec.shots) || spec.shots.length < 2) {
+    if (!isReadonlyArray(spec.shots) || !isNonEmpty(spec.shots) || spec.shots.length < 2) {
       throw new ScriptRunError(`${caller} needs at least two shots: the camera moves from one to the next.`);
     }
+    const [opening, ...later] = spec.shots;
     const viewAtmosphere = spec.atmosphere !== undefined ? parseViewAtmosphereInput({ atmosphere: spec.atmosphere }, caller) : undefined;
 
     const plan = onWorking(ctx, caller, (model) => {
@@ -2617,7 +2619,7 @@ function createRenderingKit(ctx: ScriptContext): RenderingKit {
         throw new ScriptRunError(`${caller}: "${spec.id}" is not a 3D view, so it can't hold a flythrough. Pick another id.`);
       }
       let timeSec = 0;
-      const shots: FlythroughShot[] = spec.shots.map((shot, idx) => {
+      const toShot = (shot: FlythroughShotInput, idx: number): FlythroughShot => {
         const where = `${caller} shots[${idx}]`;
         if (!shot || typeof shot !== "object") throw new ScriptRunError(`${where} must be an object.`);
         assertKnownOptions(shot, FLYTHROUGH_SHOT_OPTIONS, where);
@@ -2667,8 +2669,10 @@ function createRenderingKit(ctx: ScriptContext): RenderingKit {
           ...(shot.holdSec !== undefined ? { holdSec: shot.holdSec } : {}),
           ...(shot.caption !== undefined ? { caption: shot.caption } : {}),
         };
-      });
-      return { shots, existing: existing && !existing.deleted ? existing : undefined };
+      };
+      const first = toShot(opening, 0);
+      const shots = [first, ...later.map((shot, i) => toShot(shot, i + 1))];
+      return { first, shots, existing: existing && !existing.deleted ? existing : undefined };
     });
 
     const titleCards = (spec.titleCards ?? []).map((card, idx) => {
@@ -2697,7 +2701,7 @@ function createRenderingKit(ctx: ScriptContext): RenderingKit {
     const flythrough: Flythrough = parsed.data;
 
     // The view opens on the first shot, so the browser and a sheet show the opening frame.
-    const first = flythrough.shots[0]!;
+    const { first } = plan;
     const dist = Math.hypot(first.targetMm.x - first.eyeMm.x, first.targetMm.y - first.eyeMm.y, first.targetMm.z - first.eyeMm.z);
     const camera: View3dCamera = {
       eye: first.eyeMm,
@@ -2706,7 +2710,8 @@ function createRenderingKit(ctx: ScriptContext): RenderingKit {
       fovDeg: first.fovDeg,
       orthoHeightMm: Math.min(MAX_CAMERA_MM, Math.max(1000, Math.round(cameraPoseHeightMm(first)))),
     };
-    const lookAtmosphere = viewAtmosphere ?? first.atmosphere;
+    // The check above trims the sky's address in the saved shots; the view gets it trimmed too.
+    const lookAtmosphere = viewAtmosphere ?? (first.atmosphere && viewAtmosphereSchema.parse(first.atmosphere));
 
     if (plan.existing) {
       const viewId = plan.existing.id;
@@ -2743,10 +2748,12 @@ function createRenderingKit(ctx: ScriptContext): RenderingKit {
   function flythroughs(): readonly SavedFlythroughInfo[] {
     return onWorking(ctx, "rendering.flythroughs", (model) =>
       elementsOfKind(model.elements, "view")
-        .filter((v) => !v.deleted && v.viewType === "three_d" && v.props?.flythrough)
-        .sort((a, b) => a.name.localeCompare(b.name))
-        .map((v) => {
-          const f = v.props!.flythrough!;
+        .flatMap((v) => {
+          const f = !v.deleted && v.viewType === "three_d" && v.props?.flythrough;
+          return f ? [{ v, f }] : [];
+        })
+        .sort((a, b) => a.v.name.localeCompare(b.v.name))
+        .map(({ v, f }) => {
           return {
             id: v.id,
             name: v.name,
@@ -2866,7 +2873,7 @@ function createRenderingKit(ctx: ScriptContext): RenderingKit {
         yMm: p.yMm,
         elevationMm: p.elevationMm,
       })),
-    } as unknown as Command);
+    });
     return { surfaceId, pointCount: sampled.points.length };
   }
 
@@ -2879,9 +2886,8 @@ function createRenderingKit(ctx: ScriptContext): RenderingKit {
     if (spec.uri.length > SITE_IMAGERY_MAX_URI_CHARS) {
       throw new ScriptRunError(`${caller}: the data URI is ${spec.uri.length} characters; at most ${SITE_IMAGERY_MAX_URI_CHARS} (about 145 KB) sync with the model. Crop or recompress it, or host it at an https URL.`);
     }
-    if ((spec.boundsWgs84 === undefined) === (spec.boundsProjected === undefined)) {
-      throw new ScriptRunError(`${caller}: give exactly one of boundsWgs84 (north-up lat/lon box) or boundsProjected (grid-north-up box in the site CRS).`);
-    }
+    const giveOne = `${caller}: give exactly one of boundsWgs84 (north-up lat/lon box) or boundsProjected (grid-north-up box in the site CRS).`;
+    if ((spec.boundsWgs84 === undefined) === (spec.boundsProjected === undefined)) throw new ScriptRunError(giveOne);
     const credit = {
       opacity: spec.opacity,
       attribution: spec.attribution,
@@ -2894,8 +2900,8 @@ function createRenderingKit(ctx: ScriptContext): RenderingKit {
       const b = spec.boundsWgs84;
       if (!(b.north > b.south) || !(b.east > b.west)) throw new ScriptRunError(`${caller}: boundsWgs84 needs north > south and east > west.`);
       drape = buildSiteImageryDrapeFromGeoBounds(spec.uri, b, resolveGeoOrigin(spec.origin, caller), credit);
-    } else {
-      const b = spec.boundsProjected!;
+    } else if (spec.boundsProjected) {
+      const b = spec.boundsProjected;
       if (!(b.maxEasting > b.minEasting) || !(b.maxNorthing > b.minNorthing)) {
         throw new ScriptRunError(`${caller}: boundsProjected needs maxEasting > minEasting and maxNorthing > minNorthing.`);
       }
@@ -2911,7 +2917,7 @@ function createRenderingKit(ctx: ScriptContext): RenderingKit {
         throw new ScriptRunError(`${caller}: boundsProjected is ${Math.round(offKm)} km from the model's shared coordinates. Set the project origin's shared coordinates, or pass projectedOrigin: { easting, northing } (the CRS coordinates of model 0,0).`);
       }
       drape = buildSiteImageryDrapeFromProjectedBounds(spec.uri, { ...b, unit }, frame, credit);
-    }
+    } else throw new ScriptRunError(giveOne);
     // Only the drape changes; surrounding massing, scatter and decals stay as they are.
     ctx.edit({ type: "set_site_visual_context", imageryDrape: drape });
     return drape;

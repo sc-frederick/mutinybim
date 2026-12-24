@@ -14,7 +14,7 @@ import {
   type ModelState,
   type Revision,
 } from "@permitzip/bim-kernel";
-import { defineScript, markups, runScript, sliceModel } from "../src/index";
+import { defineScript, markups, runScript, sliceModel, type ScriptContext } from "../src/index";
 
 const FEATURES = [SHEET_MARKUPS_FEATURE] as const;
 
@@ -154,5 +154,27 @@ describe("bim-script WS-6 rich review markups & executable revisions", () => {
     expect(updatedCallout?.markup?.revisionStatus).toBe("accepted");
     expect(updatedCallout?.markup?.revision?.appliedAtRevision).toBe(2);
     expect(updatedCallout?.markup?.status).toBe("addressed");
+  });
+
+  it("sends a focused sheet render through the script's own ctx.render", async () => {
+    const run = (wrap: (render: ScriptContext["render"]) => ScriptContext["render"]) => {
+      const script = defineScript({
+        kind: "layout",
+        reads: { kinds: ["sheet", "viewport", "view", "drawing_item"] },
+        parameters: {},
+        run(ctx) {
+          markups.cloud(ctx, "P-101", { id: "mk-cloud", min: { x: 260, y: 180 }, max: { x: 340, y: 240 } });
+          ctx.render = wrap(ctx.render);
+          markups.renderSheet(ctx, "P-101", { focusMarkupIds: ["mk-cloud"] });
+          markups.cloud(ctx, "P-101", { id: "mk-later", min: { x: 100, y: 100 }, max: { x: 140, y: 140 } });
+        },
+      });
+      return runScript(script, { slice: sliceModel(makeSheetModel(), script.manifest.reads, [], FEATURES), values: {}, scriptHash: "ws6-markups-render" });
+    };
+    const labelled = await run((render) => (request) => render({ ...request, label: "REVIEW" }));
+    expect(labelled).toMatchObject({ renders: [{ kind: "sheet", targetId: "sheet-1", label: "REVIEW", regionMm: expect.anything() }] });
+    const declined = await run(() => () => {});
+    expect(declined).toMatchObject({ kind: "edits" });
+    expect(declined).not.toHaveProperty("renders.0");
   });
 });

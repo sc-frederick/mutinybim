@@ -1718,8 +1718,12 @@ export function resolveSymbol(def: PartTypeDefinition, values: Readonly<Record<s
 }
 
 export function resolveConnectors(def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>> = {}): ResolvedConnector[] {
+  return def.connectors.map((c) => resolveConnector(def, c, values));
+}
+
+export function resolveConnector(def: PartTypeDefinition, c: PartTypeDefinition["connectors"][number], values: Readonly<Record<string, ParamValue>> = {}): ResolvedConnector {
   const r = (d: Dim | undefined) => (d === undefined ? undefined : resolveDim(def, values, d));
-  return def.connectors.map((c) => ({
+  return {
     id: c.id,
     label: c.label,
     domain: c.domain,
@@ -1742,7 +1746,7 @@ export function resolveConnectors(def: PartTypeDefinition, values: Readonly<Reco
     ...(c.intake !== undefined ? { intake: c.intake } : {}),
     ...(c.values !== undefined ? { values: c.values } : {}),
     ...(c.endType !== undefined ? { endType: c.endType } : {}),
-  }));
+  };
 }
 
 export interface LocalBox {

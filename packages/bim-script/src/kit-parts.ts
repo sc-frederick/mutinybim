@@ -75,7 +75,7 @@ import {
   DEHUMIDIFICATION_SETPOINT_PARAM,
   HVAC_HEATING_TYPES,
   HVAC_RATING_PARAMS,
-  HVAC_RATING_PARAM_DEFS,
+  HVAC_RATING_DEFS,
   SELECTION_BASIS_PARAM_DEFS,
   buildCoolingCapacityTables,
   coolingModeTables,
@@ -263,8 +263,9 @@ function pieceAlong(from: PiecePoint, to: PiecePoint, section: readonly (readonl
   const along = (p: readonly [number, number, number], f: readonly [number, number, number]) => p[0] * f[0] + p[1] * f[1] + p[2] * f[2];
   const sectionPoints = corners.map(([u, v]) => {
     if (!frame) return { x: round(a[0] + u), y: round(a[1] + v) };
-    const p = [0, 1, 2].map((i) => a[i]! + frame.y[i]! * u + frame.z[i]! * v) as unknown as [number, number, number];
-    return { x: round(along(p, frame.y)), y: round(along(p, frame.z)) };
+    const { y, z } = frame;
+    const p = [a[0] + y[0] * u + z[0] * v, a[1] + y[1] * u + z[1] * v, a[2] + y[2] * u + z[2] * v] as const;
+    return { x: round(along(p, y)), y: round(along(p, z)) };
   });
   // Check the actual stored coordinates. A tiny edge can disappear when rounded to 0.001 mm.
   const ring = simplePrismRing(sectionPoints);
@@ -659,7 +660,8 @@ export interface HvacRatings {
   /** The economizer returns to minimum outdoor air above this outdoor enthalpy, Btu/lb. */
   readonly economizerHighLimitBtuLb?: number;
 }
-const HVAC_RATING_KEYS: Readonly<Record<Exclude<keyof HvacRatings, "heating" | "economizer">, string>> = {
+type HvacRatingParam = keyof typeof HVAC_RATING_DEFS;
+const HVAC_RATING_KEYS: Readonly<Record<Exclude<keyof HvacRatings, "heating" | "economizer">, HvacRatingParam>> = {
   coolingBtuh: HVAC_RATING_PARAMS.coolingCapacityBtuh,
   heatingBtuh: HVAC_RATING_PARAMS.heatingCapacityBtuh,
   supplementalHeatKw: HVAC_RATING_PARAMS.supplementalHeatKw,
@@ -1415,17 +1417,16 @@ export class PartBuilder {
     if (!(HVAC_HEATING_TYPES as readonly string[]).includes(ratings.heating)) {
       throw new PartBuildError(`hvacRatings: heating is one of ${HVAC_HEATING_TYPES.join(", ")} (got ${describeInvalidValue(ratings.heating)}).`);
     }
-    const def = (name: string) => HVAC_RATING_PARAM_DEFS.find((d) => d.name === name)!;
-    const heating = def(HVAC_RATING_PARAMS.heatingType);
-    this.param(heating.name, { kind: "choice", label: heating.label, choices: heating.choices, value: ratings.heating });
+    const heating = HVAC_RATING_DEFS[HVAC_RATING_PARAMS.heatingType];
+    this.param(HVAC_RATING_PARAMS.heatingType, { kind: "choice", label: heating.label, choices: heating.choices, value: ratings.heating });
     if (ratings.economizer !== undefined) {
       if (typeof ratings.economizer !== "boolean") throw new PartBuildError("hvacRatings: economizer must be true or false.");
-      this.#sharedParam(HVAC_RATING_PARAMS.economizer, { kind: "boolean", label: def(HVAC_RATING_PARAMS.economizer).label, value: ratings.economizer });
+      this.#sharedParam(HVAC_RATING_PARAMS.economizer, { kind: "boolean", label: HVAC_RATING_DEFS[HVAC_RATING_PARAMS.economizer].label, value: ratings.economizer });
     }
-    for (const [key, name] of Object.entries(HVAC_RATING_KEYS) as [Exclude<keyof HvacRatings, "heating" | "economizer">, string][]) {
+    for (const [key, name] of Object.entries(HVAC_RATING_KEYS) as [Exclude<keyof HvacRatings, "heating" | "economizer">, HvacRatingParam][]) {
       const v = ratings[key];
       if (v === undefined) continue;
-      const d = def(name);
+      const d = HVAC_RATING_DEFS[name];
       const zero = key === "supplementalHeatKw" || key === "heatingOutdoorAirCfm";
       if (typeof v !== "number" || !Number.isFinite(v) || (zero ? v < 0 : v <= 0) || (d.max !== undefined && v > d.max)) {
         throw new PartBuildError(`hvacRatings: ${key} is a positive number${zero ? ", or 0 for none" : ""}${d.max !== undefined ? ` up to ${d.max}` : ""} (got ${describeInvalidValue(v)}).`);

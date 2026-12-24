@@ -21,7 +21,7 @@ import {
   partConnectionTypeName,
   partNode,
   resolveDim,
-  resolveConnectors,
+  resolveConnector,
   runFacePlacement,
   runInsulationSchema,
   runLoadTree,
@@ -1753,8 +1753,9 @@ export const mechanical = {
           for (const id of stretch.segmentIds) appliedIds.add(id);
         } catch (err) {
           if (spec.strict === true || !(err instanceof ScriptRunError)) throw err;
-          if (stretch.segmentIds.length === 1) {
-            skipped.push({ segmentId: stretch.segmentIds[0]!, reason: err.message });
+          const [only, ...others] = stretch.segmentIds;
+          if (only !== undefined && others.length === 0) {
+            skipped.push({ segmentId: only, reason: err.message });
             continue;
           }
           // Fall back to resizing resizable segments individually while skipping unresizable short stubs.
@@ -1842,8 +1843,9 @@ export const mechanical = {
     const hasBuilding = detailRec?.building !== null && detailRec?.building !== undefined;
 
     let pressure: AirBalanceResult["pressure"];
-    if (spec.system) {
-      const sysId = onWorking(ctx, "mechanical.airBalance:system", (m) => resolveDuctSystem(m, spec.system!).id);
+    const { system } = spec;
+    if (system) {
+      const sysId = onWorking(ctx, "mechanical.airBalance:system", (m) => resolveDuctSystem(m, system).id);
       const espRes = ctx.calc({
         calc: "mech.duct_system_pressure",
         inputs: { system_id: sysId },
@@ -1907,12 +1909,13 @@ export const mechanical = {
       }
       const pinned = m.elements[spec.typeId];
       const def = pinned?.kind === "part_type" ? pinned.definition : builtinPartType(spec.typeId)?.definition;
-      if (def?.category !== "air_terminal" || def.connectors.length !== 1) {
+      const [declared, ...others] = def?.connectors ?? [];
+      if (def?.category !== "air_terminal" || !declared || others.length > 0) {
         throw new ScriptRunError("Choose an air terminal with a single duct connector, or define one with parts.part and terminalParams first.");
       }
       const atMm = resolveStationMm(seg, spec, "mechanical.mountRegister", unitSystemOf(m));
-      const connector = resolveConnectors(def, spec.values)[0]!;
-      const pose = runFacePlacement(seg, atMm, spec.face, connector, def.connectors[0]?.widthAxis);
+      const connector = resolveConnector(def, declared, spec.values);
+      const pose = runFacePlacement(seg, atMm, spec.face, connector, declared.widthAxis);
       if ("refused" in pose) throw new ScriptRunError(pose.refused);
       const place: Command = {
         type: "place_part", partId: id, typeId: spec.typeId, levelId: seg.levelId, ...pose,

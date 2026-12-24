@@ -86,12 +86,12 @@ export type PartParameterReview = {
 interface DeclaredRow { readonly def: ParamDef; readonly binding: Binding }
 interface Definitions { readonly typeParams: readonly ParamDef[]; readonly instanceParams: readonly ParamDef[] }
 
-function declaredByName(definition: Definitions): Map<string, DeclaredRow[]> {
-  const out = new Map<string, DeclaredRow[]>();
+function declaredByName(definition: Definitions): Map<string, [DeclaredRow, ...DeclaredRow[]]> {
+  const out = new Map<string, [DeclaredRow, ...DeclaredRow[]]>();
   const add = (def: ParamDef, binding: Binding): void => {
-    const rows = out.get(def.name) ?? [];
-    rows.push({ def, binding });
-    out.set(def.name, rows);
+    const rows = out.get(def.name);
+    if (rows) rows.push({ def, binding });
+    else out.set(def.name, [{ def, binding }]);
   };
   for (const def of definition.typeParams) add(def, "type");
   for (const def of definition.instanceParams) add(def, "instance");
@@ -162,7 +162,7 @@ export function previewParameterDefinitions(ctx: ScriptContext, spec: PartParame
     const byStatus: Record<ReviewStatus, PartParameterReviewRow[]> = { added: [], unchanged: [], conflicting: [] };
     for (const [name, proposed] of [...candidates].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
       const before = existing.get(name) ?? [];
-      const next = proposed[0]!;
+      const next = proposed[0];
       const fields = before[0] && before.length === 1 && proposed.length === 1 ? changed(before[0], next) : [];
       const reason = proposed.length > 1 ? "duplicate_source_key" : before.length > 1 ? "duplicate_target_key" : fields.length ? "different_definition" : undefined;
       const status = reason ? "conflicting" : before.length ? "unchanged" : "added";
@@ -170,7 +170,7 @@ export function previewParameterDefinitions(ctx: ScriptContext, spec: PartParame
       if (byStatus[status].length >= MAX_ROWS) continue;
       const nativeKey = parameterOfParamDef(next.def, next.binding).key;
       const sameLabelOtherKeys = [...existing].flatMap(([other, rows]) =>
-        other !== name && rows.some((p) => proposed.some((n) => n.def.label === p.def.label)) ? [parameterOfParamDef(rows[0]!.def, rows[0]!.binding).key] : [],
+        other !== name && rows.some((p) => proposed.some((n) => n.def.label === p.def.label)) ? [parameterOfParamDef(rows[0].def, rows[0].binding).key] : [],
       ).sort().slice(0, MAX_DIAGNOSTICS);
       byStatus[status].push({
         name, fieldKey: nativeKey, status, ...(reason ? { reason } : {}), changedFields: fields,

@@ -629,6 +629,14 @@ export interface CleanoutProposalSpot {
   readonly reason: string;
 }
 
+/** Where a ghost sits along its run. Another add-on's ghost may only name the room it is in. */
+function runSpotOf(g: GhostPlacement): { readonly segmentId: string; readonly atMm: number } {
+  return {
+    segmentId: "segmentId" in g && typeof g.segmentId === "string" ? g.segmentId : g.roomId,
+    atMm: "atMm" in g && typeof g.atMm === "number" ? g.atMm : 0,
+  };
+}
+
 export interface ProposeCleanoutsResult {
   readonly ghosts: readonly GhostPlacement[];
   readonly spots: readonly CleanoutProposalSpot[];
@@ -1706,8 +1714,8 @@ export const plumbing = {
             const resStretch = tryBatch(stretch.items, `s${stretchIdx}`);
             if (resStretch.ok) continue;
             const stretchErrMsg = resStretch.reason;
-            if (stretch.items.length === 1) {
-              const only = stretch.items[0]!;
+            const [only, ...others] = stretch.items;
+            if (only && others.length === 0) {
               skipped.push({ segmentId: only.segmentId, reason: stretchErrMsg });
               issues.push({ severity: "warning", message: `Skipped ${only.label} (${only.segmentId}): ${stretchErrMsg}`, elementIds: [only.segmentId] });
               continue;
@@ -1958,17 +1966,13 @@ export const plumbing = {
       ...(spacingFt !== undefined ? { options: { spacingFt } } : {}),
     });
 
-    const spots: CleanoutProposalSpot[] = answer.ghosts.map((g) => {
-      const rec = g as unknown as Record<string, unknown>;
-      return {
-        key: g.key,
-        segmentId: typeof rec.segmentId === "string" ? rec.segmentId : g.roomId,
-        atMm: typeof rec.atMm === "number" ? rec.atMm : 0,
-        spot: typeof rec.spot === "string" ? rec.spot : "spacing",
-        typeId: g.typeId,
-        reason: g.reason,
-      };
-    });
+    const spots: CleanoutProposalSpot[] = answer.ghosts.map((g) => ({
+      key: g.key,
+      ...runSpotOf(g),
+      spot: "spot" in g && typeof g.spot === "string" ? g.spot : "spacing",
+      typeId: g.typeId,
+      reason: g.reason,
+    }));
 
     const placedIds: string[] = [];
     const applyNotes: string[] = [...answer.notes];
@@ -1976,23 +1980,13 @@ export const plumbing = {
 
     if (spec.apply === true && answer.ghosts.length > 0) {
       // Apply from far end back per segment so earlier cuts don't shift later station coordinates.
-      const ordered = [...answer.ghosts].sort((a, b) => {
-        const ra = a as unknown as Record<string, unknown>;
-        const rb = b as unknown as Record<string, unknown>;
-        const segA = typeof ra.segmentId === "string" ? ra.segmentId : a.roomId;
-        const segB = typeof rb.segmentId === "string" ? rb.segmentId : b.roomId;
-        if (segA !== segB) return segA.localeCompare(segB);
-        const atA = typeof ra.atMm === "number" ? ra.atMm : 0;
-        const atB = typeof rb.atMm === "number" ? rb.atMm : 0;
-        return atB - atA;
-      });
+      const ordered = answer.ghosts
+        .map((g) => ({ g, ...runSpotOf(g) }))
+        .sort((a, b) => (a.segmentId !== b.segmentId ? a.segmentId.localeCompare(b.segmentId) : b.atMm - a.atMm));
 
       const prefix = spec.idPrefix ?? ctx.id("co");
-      for (const [idx, g] of ordered.entries()) {
-        const rec = g as unknown as Record<string, unknown>;
-        const segId = typeof rec.segmentId === "string" ? rec.segmentId : g.roomId;
-        const atMm = typeof rec.atMm === "number" ? rec.atMm : 0;
-        const partType = rec.partType as PartTypeDefinition | undefined;
+      for (const [idx, { g, segmentId: segId, atMm }] of ordered.entries()) {
+        const partType = "partType" in g ? (g.partType as PartTypeDefinition | undefined) : undefined;
         const itemPrefix = `${prefix}-${idx + 1}`;
         // Skip if an existing cleanout (or one placed earlier in this loop) is already within 600 mm clearance.
         const overlapCheck = onWorking(ctx, "plumbing.proposeCleanouts:clearance", (m) => {

@@ -948,13 +948,13 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         fuel_gas: "IFGC",
       });
       const jurisdiction = request.jurisdiction ?? adoptions.jurisdiction ?? undefined;
-      const toAdoption = (a: (typeof adoptions.byDomain)[string] | undefined) =>
-        a ? { codeName: a.codeName, edition: a.edition, status: a.status, ...(a.instrument ? { instrument: a.instrument } : {}) } : undefined;
-      const plumbingAdopt = toAdoption(adoptions.byDomain.plumbing);
-      const fuelGasAdopt = toAdoption(adoptions.byDomain.fuel_gas);
-      const electrical = adoptions.byDomain.electrical;
+      const toAdoption = (a: NonNullable<(typeof adoptions.byDomain)[string]>) =>
+        ({ codeName: a.codeName, edition: a.edition, status: a.status, ...(a.instrument ? { instrument: a.instrument } : {}) });
+      const { plumbing, fuel_gas: fuelGas, electrical } = adoptions.byDomain;
+      const plumbingAdopt = plumbing && toAdoption(plumbing);
+      const fuelGasAdopt = fuelGas && toAdoption(fuelGas);
       const electricalAdopt = electrical
-        ? { ...toAdoption(electrical)!, ...(adoptions.jurisdiction ? { jurisdiction: adoptions.jurisdiction } : {}) }
+        ? { ...toAdoption(electrical), ...(adoptions.jurisdiction ? { jurisdiction: adoptions.jurisdiction } : {}) }
         : undefined;
       let modelKey: string | undefined;
       if (readsModel) {
@@ -1193,7 +1193,8 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         if (steps.length === queuedAt) return;
         const regionMm = crop();
         // If the target disappeared, keep the requested extent instead of exposing the full sheet.
-        if (regionMm) renders[index] = { ...renders[index]!, regionMm };
+        const queued = renders[index];
+        if (regionMm && queued) renders[index] = { ...queued, regionMm };
       });
     },
     recordBranchAction(action) {

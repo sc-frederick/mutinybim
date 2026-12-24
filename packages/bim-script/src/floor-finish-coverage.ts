@@ -6,7 +6,7 @@ import {
 } from "@permitzip/bim-kernel";
 import { activePackSet } from "@permitzip/bim-kernel/packs";
 import { measure, measureIn, type Measure } from "@permitzip/bim-units";
-import type { ScriptContext } from "./context";
+import { ScriptRunError, type ScriptContext } from "./context";
 import type { PlanPoint } from "./kit-building";
 import { knownOptionKeys } from "./option-keys";
 import { sliceHoldsAll, type ModelSlice } from "./slice";
@@ -58,7 +58,11 @@ function saved(model: ModelState, id: string): BimElement | undefined {
 function cutProblem(model: ModelState, slice: ModelSlice, host: BimElement): string | undefined {
   const kinds = activePackSet().items(HOST_VOID_POINT).filter(row => row.hostKinds.includes(host.kind)).map(row => row.kind);
   if (kinds.some(kind => !sliceHoldsAll(slice, kind))) return "Read all registered cutter kinds or use reads.all to check for hosted cuts.";
-  if (kinds.length && hostedIds(model.elements, host.id).some(id => kinds.includes(model.elements[id]!.kind))) {
+  if (kinds.length && hostedIds(model.elements, host.id).some(id => {
+    const cut = model.elements[id];
+    if (!cut) throw new ScriptRunError(`checks.floorFinishCoverage: ${host.id} hosts ${id}, but the model has no record with that id.`);
+    return kinds.includes(cut.kind);
+  })) {
     return `A hosted cut may change ${host.id}. Only openings in the saved polygon are supported.`;
   }
   return undefined;
@@ -88,9 +92,9 @@ function targetSurface(model: ModelState, slice: ModelSlice, target: FloorFinish
     return { ...p, outline: el.outline };
   }
   // Older native rooms only carry a level name. A fuzzy or partial match is unsafe.
-  const levels = elementsOfKind(model.elements, "level").filter(l => l.name === el.partition?.level);
-  if (levels.length !== 1) return "The room's level is missing or ambiguous. Supply a zone on a known level.";
-  return { levelId: levels[0]!.id, offsetMm: 0, outline: el.outline };
+  const [level, ...others] = elementsOfKind(model.elements, "level").filter(l => l.name === el.partition?.level);
+  if (!level || others.length > 0) return "The room's level is missing or ambiguous. Supply a zone on a known level.";
+  return { levelId: level.id, offsetMm: 0, outline: el.outline };
 }
 
 function finishSurface(model: ModelState, slice: ModelSlice, id: string): Surface | string {

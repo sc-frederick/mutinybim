@@ -49,8 +49,7 @@ export function readCampusDisciplineHandoff(ctx: ScriptContext, input: CampusDis
   const { source } = footprint;
   if (input.expected && (input.expected.modelId !== source.modelId || input.expected.revision !== source.revision)) return refusal("The saved campus changed. Review discipline scope again.");
   const buildings = [];
-  for (const scope of footprint.footprints) {
-    const b = buildingRows.find((r) => r.buildingId === scope.buildingId)!;
+  for (const scope of footprint.footprints) for (const b of buildingRows.filter((r) => r.buildingId === scope.buildingId)) {
     const levels = new Map<string, Level>();
     for (const id of b.levelIds) {
       const level = ctx.model.find(id);

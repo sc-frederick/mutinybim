@@ -113,6 +113,7 @@ import {
   wallStationOf,
   ZERO_TOTALS,
   type AnalyticalSurface,
+  type Vec2,
   type AssemblyThermalSummary,
   type AssetDesignBasis,
   type Ceiling,
@@ -153,6 +154,7 @@ import {
   type WallGapRepairPreview,
 } from "@permitzip/bim-kernel";
 import { activePackSet } from "@permitzip/bim-kernel/packs";
+import { closedEdges, isNonEmpty, last, type NonEmpty } from "@permitzip/bim-kernel/sequences";
 import {
   DOOR_OPERATION_KEY, DOOR_POCKET_KEY, POCKET_OPERATIONS, newCasedOpeningValues, GLAZED_LEAF_KEY, GLAZING_DIVIDERS_KEY,
   BOTTOM_RAIL_KEY, bottomRailMm, bottomRailProblem, doorBottomRailMm, doorBottomRailProblem, encodeGlazingDividers,
@@ -601,7 +603,8 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 function offsetMmOf(given: unknown, what: string): number | undefined {
   if (given === undefined) return undefined;
   if (!isRecord(given) || typeof given.kind !== "string" || typeof given.value !== "number") throw new ScriptRunError(`${what} is a length (units.in(-2), units.mm(150)); ${said(given)} isn't one.`);
-  return mm(given as unknown as Measure, what);
+  if (given.kind !== "length") throw new Error(`${what} is a length; the value given is a ${given.kind}.`);
+  return mm({ kind: given.kind, value: given.value }, what);
 }
 
 function surfaceTo(given: unknown): SurfaceBindingFields["to"] | null {
@@ -2189,10 +2192,9 @@ export const building = {
     // A counter-clockwise outline edge as the stored edge it is: a clockwise outline is walked backwards.
     const stored = (e: number): number => (reversed ? (((n - 2 - e) % n) + n) % n : e);
     const read = readSlabEdgeThickenings(slab, onWorkingIfAny(ctx, unitSystemOf) ?? "imperial");
-    const rows = slab.outline.map((from, edge) => {
-      const to = slab.outline[(edge + 1) % n]!;
-      return { edge, from: { x: from.x, y: from.y }, to: { x: to.x, y: to.y }, length: len(Math.hypot(to.x - from.x, to.y - from.y)) };
-    });
+    const rows = closedEdges(slab.outline).map(([from, to], edge) => (
+      { edge, from: { x: from.x, y: from.y }, to: { x: to.x, y: to.y }, length: len(Math.hypot(to.x - from.x, to.y - from.y)) }
+    ));
     const rings = measuredPlanRings(slab);
     const slabVolume = rings ? (rings.netAreaMm2 * slab.thickness) / 1e9 : 0;
     const thickenings: SlabEdgesRead["thickenings"][number][] = (slab.edgeThickenings ?? []).map((t) => {
@@ -2490,20 +2492,20 @@ export const building = {
     const given = spec.points && spec.points.length >= 2 ? spec.points.map((p, i) => planMm(p, `Railing point ${i + 1}`)) : null;
     if (spec.closed === true && !given) throw new Error("building.railing: closed: true needs points, the corners of the loop in order");
     const poly = given ? railingPathForDrawing(given, spec.closed) : null;
-    const start = poly ? poly[0]! : spec.from ? planMm(spec.from, "Railing start") : null;
+    const start = poly ? poly[0] : spec.from ? planMm(spec.from, "Railing start") : null;
     const end = poly ? railingPlacementEnd(poly) : spec.to ? planMm(spec.to, "Railing end") : null;
     if (!start || !end) {
       throw new Error("building.railing requires either { from, to } or { points } with at least 2 points");
     }
     const closed = poly !== null && railingPathClosed(poly);
-    const corners = poly ? (closed ? poly.slice(0, -1) : poly) : null;
-    if (corners && corners.length > RAILING_PATH_MAX_POINTS) throw new ScriptRunError(`building.railing: the path has ${corners.length} points; give at most ${RAILING_PATH_MAX_POINTS}.`);
+    const corners = poly ? (closed ? poly.slice(0, -1) : poly) : [];
+    if (corners.length > RAILING_PATH_MAX_POINTS) throw new ScriptRunError(`building.railing: the path has ${corners.length} points; give at most ${RAILING_PATH_MAX_POINTS}.`);
     // A path through more than two points goes as plan geometry (a polyline placement) wherever the model server takes
     // it; an older one takes it as text in a value, which holds at most 400 characters.
-    const asPolyline = corners !== null && poly!.length > 2 && hasSliceFeature(ctx, ELEMENTS_CREATE_POLYLINE_FEATURE);
+    const asPolyline = poly !== null && poly.length > 2 && hasSliceFeature(ctx, ELEMENTS_CREATE_POLYLINE_FEATURE);
     const pathText = !asPolyline && poly && poly.length > 2 ? encodeRailingPath(poly) : null;
     if (pathText !== null && pathText.length > PARAM_TEXT_DEFAULT_MAX) {
-      throw new ScriptRunError(`building.railing: the model server this model is open on is an older version that takes a railing's path as text of at most ${PARAM_TEXT_DEFAULT_MAX} characters, and this path of ${corners!.length} points needs ${pathText.length}. Try again once the server is updated.`);
+      throw new ScriptRunError(`building.railing: the model server this model is open on is an older version that takes a railing's path as text of at most ${PARAM_TEXT_DEFAULT_MAX} characters, and this path of ${corners.length} points needs ${pathText.length}. Try again once the server is updated.`);
     }
     const heightMm = spec.height !== undefined ? mm(spec.height, "Railing height") : undefined;
     const postSpacingMm = spec.postSpacing !== undefined ? mm(spec.postSpacing, "Railing post spacing") : undefined;
@@ -2524,7 +2526,7 @@ export const building = {
       elementId: spec.id ?? ctx.id("railing"),
       levelId: levelOf(ctx, spec.level),
       kind: "architecture.railing",
-      placement: asPolyline ? { kind: "polyline", points: [...corners!], ...(closed ? { closed: true } : {}) } : { kind: "line", start, end },
+      placement: asPolyline ? { kind: "polyline", points: [...corners], ...(closed ? { closed: true } : {}) } : { kind: "line", start, end },
       ...(heightMm !== undefined ? { size: { heightMm } } : {}),
       ...(Object.keys(mergedValues).length > 0 ? { values: mergedValues } : {}),
     };
@@ -2571,14 +2573,16 @@ export const building = {
     },
   ): string {
     assertKnownOptions(spec, SWEEP_OPTIONS, "sweep");
-    if (!isReadonlyArray(spec.points) || spec.points.length < 2) throw new ScriptRunError("building.sweep: give points, at least two plan points along the path.");
+    if (!isReadonlyArray(spec.points) || !isNonEmpty(spec.points) || spec.points.length < 2) throw new ScriptRunError("building.sweep: give points, at least two plan points along the path.");
     if (!isReadonlyArray(spec.section) || spec.section.length < 3) throw new ScriptRunError("building.sweep: give section, at least three corners (x out from the path, y up), or use building.trimProfile.");
-    let path = spec.points.map((p, i) => planMm(p, `Sweep point ${i + 1}`));
-    const last = path[path.length - 1]!;
-    const repeated = path.length > 2 && Math.abs(path[0]!.x - last.x) < 0.05 && Math.abs(path[0]!.y - last.y) < 0.05;
+    const [firstPoint, ...morePoints] = spec.points;
+    const start = planMm(firstPoint, "Sweep point 1");
+    const drawn: NonEmpty<Vec2> = [start, ...morePoints.map((p, i) => planMm(p, `Sweep point ${i + 2}`))];
+    const end = last(drawn);
+    const repeated = drawn.length > 2 && Math.abs(start.x - end.x) < 0.05 && Math.abs(start.y - end.y) < 0.05;
     if (spec.closed === false && repeated) throw new ScriptRunError("building.sweep: the last point is the first, which closes the loop. Remove the last point or pass closed: true.");
     const closed = spec.closed === true || repeated;
-    if (closed && !repeated) path = [...path, path[0]!];
+    const path = closed && !repeated ? [...drawn, start] : drawn;
     if (closed && path.length < 4) throw new ScriptRunError("building.sweep: a closed sweep needs at least three different corners.");
     const side = spec.side ?? "left";
     if (!["left", "right", "outside", "inside"].includes(side)) throw new ScriptRunError(`building.sweep: side is "left", "right", "outside" or "inside", not "${String(side)}".`);
@@ -2588,7 +2592,7 @@ export const building = {
     const mirror = side === "right" || (side === "outside" && ccw) || (side === "inside" && closed && !ccw);
     const section = spec.section.map((p, i) => planMm(p, `Section corner ${i + 1}`)).map((p) => (mirror ? { x: -p.x, y: p.y } : p));
     const baseMm = spec.base !== undefined ? mm(spec.base, "Sweep base") : 0;
-    const corners = closed ? path.slice(0, -1) : path;
+    const corners: NonEmpty<Vec2> = closed && repeated ? [start, ...drawn.slice(1, -1)] : drawn;
     if (corners.length > SWEEP_PATH_MAX_POINTS) throw new ScriptRunError(`building.sweep: the path has ${corners.length} points; give at most ${SWEEP_PATH_MAX_POINTS}.`);
     // A path through more than two points goes as plan geometry (a polyline placement) wherever the model server takes
     // it; an older one takes it as text in a value, which holds at most 400 characters.
@@ -2614,8 +2618,8 @@ export const building = {
       levelId: levelOf(ctx, spec.level),
       kind: "architecture.sweep",
       placement: asPolyline
-        ? { kind: "polyline", points: corners, ...(closed ? { closed: true } : {}) }
-        : { kind: "line", start: path[0]!, end: closed ? path[path.length - 2]! : path[path.length - 1]! },
+        ? { kind: "polyline", points: [...corners], ...(closed ? { closed: true } : {}) }
+        : { kind: "line", start, end: last(corners) },
       values: {
         ...(pathText !== null ? { "architecture.sweep_path": pathText } : {}),
         "architecture.sweep_section": sectionText,
@@ -2816,7 +2820,7 @@ export const building = {
     ctx.edit({
       type: "struct.create_column_head_contact", id, columnId: spec.columnId, targetId: spec.targetId,
       ...(spec.clearance !== undefined && { clearanceMm: mm(spec.clearance, "Column head clearance") }),
-    } as unknown as Command);
+    });
     return id;
   },
   /** A structural beam from `from` to `to` (top aligned to `level` + optional `baseOffset`), with optional rectangular `width`/`depth`, AISC `section` or precast concrete `section` (`12DT30`, field-topped `12DT34+3`, `IT32/20`, `L32/20`, `RB36/24`, `SP72/8`; a double tee's `width` is its flange width), `grade`, `elasticModulus` (E), `camber`, and `mark`; returns its id. An unknown section is refused; a wide flange the catalogue lacks is given with its own dimensions (`WideFlangeSpec`). A sloped beam (a parking ramp's double tee): `startOffset` and `endOffset`, each end's top above the level (ends plumb, depth vertical, at most 45°). Its own section (an angle, a lintel, an I from a file): `outline`, across its line (x to its left looking from `from` to `to`, y up, its top placed on the line); it sets the width and depth. */
@@ -3625,15 +3629,14 @@ export const building = {
         const classId = "classId" in el && typeof el.classId === "string" ? el.classId : "";
         const category: AnalyticalSurface["category"] =
           forKind === "wall" ? "exterior_wall" : forKind === "ceiling" ? "ceiling" : forKind === "slab" && !classId.includes("roof") ? "floor_ground" : "roof";
-        const probe = {
+        const resolved = resolveSurfaceThermalAssembly(model, {
           id: `inspect:${el.id}`,
           category,
           sourceElementId: el.id,
           ...(materialLayerSetId ? { materialLayerSetId } : {}),
           ...(uValue.parsedNumericSi !== undefined ? { uValue } : {}),
           ...(rValue.parsedNumericSi !== undefined ? { rValue } : {}),
-        } as unknown as AnalyticalSurface;
-        const resolved = resolveSurfaceThermalAssembly(model, probe);
+        });
         if (resolved.layerSetIssue && !resolved.layerSetMissing) incompleteFields.push(resolved.layerSetIssue);
         const source: NonNullable<AssemblyThermalInspection["effective"]>["source"] =
           resolved.thermalMassMode === "default"
@@ -3977,7 +3980,8 @@ export const building = {
       if (typeof vals["architecture.door_handing"] === "string") {
         const h = vals["architecture.door_handing"].toUpperCase();
         const flipSwing: Readonly<Record<string, string>> = { LH: "LHR", LHR: "LH", RH: "RHR", RHR: "RH" };
-        if (flipSwing[h]) patch["architecture.door_handing"] = flipSwing[h]!;
+        const flipped = flipSwing[h];
+        if (flipped) patch["architecture.door_handing"] = flipped;
       }
     }
     if (which === "hinge" || which === "both") {
@@ -3988,7 +3992,8 @@ export const building = {
       const curH = typeof patch["architecture.door_handing"] === "string" ? patch["architecture.door_handing"] : typeof vals["architecture.door_handing"] === "string" ? vals["architecture.door_handing"].toUpperCase() : undefined;
       if (curH) {
         const flipHinge: Readonly<Record<string, string>> = { LH: "RH", RH: "LH", LHR: "RHR", RHR: "LHR" };
-        if (flipHinge[curH]) patch["architecture.door_handing"] = flipHinge[curH]!;
+        const flipped = flipHinge[curH];
+        if (flipped) patch["architecture.door_handing"] = flipped;
       }
     }
     ctx.edit({ type: "set_element_values", elementIds: [doorId], values: patch });
