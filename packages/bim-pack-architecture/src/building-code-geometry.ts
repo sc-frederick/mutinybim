@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { inspectPlanRings, elementsOfKind, flatSlabTopOffsetMm, openingSillMm, recordsOfKinds, slabIsSloped, type BimElement, type ModelState, type Slab, type Vec2 } from "@permitzip/bim-kernel";
 import { elementShape, loftConvex, pointInPolygon, prismConvex, verticalSpan, type Aabb, type BodyRecord, type Convex, type P3 } from "@permitzip/bim-lint";
-import { asStair, stairGeometry, stairLayout, STAIR_KIND, type StairLayout, type StairRecord } from "./kinds";
+import { asStair, stairGeometry, stairLayout, STAIR_KIND, type BuiltStairLayout, type StairLayout, type StairRecord } from "./kinds";
 import { asRailing, railingSpec, RAILING_KIND } from "./railing";
+import { isTracked, type TrackedScene } from "./building-code-unread";
 
 /**
  * The model as the building-code checks read it: solids they can probe with
@@ -133,7 +134,7 @@ export function levelsOf(elements: Elements): CodeLevel[] {
 }
 
 /** A stair's resolved flights and landings, or null when it has nowhere to rise to. */
-export function resolvedStair(elements: Elements, stair: StairRecord): { readonly layout: StairLayout; readonly topLevelId: string } | null {
+export function resolvedStair(elements: Elements, stair: StairRecord): { readonly layout: BuiltStairLayout; readonly topLevelId: string } | null {
   const geometry = stairGeometry(stair, elements);
   const base = elements[stair.levelId];
   if (!geometry || base?.kind !== "level" || !(stair.widthMm > 0) || !(geometry.runMm > 0)) return null;
@@ -227,64 +228,80 @@ function addOnSolids(elements: Elements): PlanGrid {
   return grid;
 }
 
-function sceneOf(model: ModelState, kernelNear: (box: Aabb) => readonly CodeSolid[]): CodeScene {
+function sceneOf(model: ModelState, unread: Map<string, unknown>, unplaced: readonly CodeSolid[], kernelNear: (box: Aabb) => readonly CodeSolid[]): TrackedScene {
   const levels = levelsOf(model.elements);
   const extras = addOnSolids(model.elements);
   return {
     model,
     levels,
     gradeMm: levels[0]?.elevationMm ?? 0,
+    unread,
+    unplaced,
+    doubts: new Map(),
     near: (box) => [...kernelNear(box), ...extras.query(box)],
   };
 }
 
 /** The whole model as a scene, for a script's read. */
-export function modelScene(model: ModelState): CodeScene {
+export function modelScene(model: ModelState): TrackedScene {
   const elements = model.elements;
   const holes = wallHoles(elements);
   const levelZ = new Map<string, number>();
   for (const l of levelsOf(elements)) levelZ.set(l.name.trim().toLowerCase(), l.elevationMm);
   const grid = new PlanGrid();
+  const unread = new Map<string, unknown>();
+  const unplaced: CodeSolid[] = [];
   for (const el of recordsOfKinds(elements, SHAPED_KINDS)) {
     let shape;
     try {
       shape = elementShape(elements, el, (name) => levelZ.get(name.trim().toLowerCase()) ?? null);
-    } catch {
-      shape = null;
+    } catch (err) {
+      // not skipped: a check that looks for this kind of body asks for it and reports it as unread
+      unplaced.push({ id: el.id, kind: el.kind, box: ANYWHERE, pieces: piecesReader(el.id, () => { throw err; }, unread) });
+      continue;
     }
     if (!shape) continue;
-    const pieces = shape.pieces;
-    let cached: readonly Convex[] | null = null;
-    grid.add(withHoles({ id: el.id, kind: el.kind, box: shape.box, pieces: () => (cached ??= safePieces(pieces)) }, el, holes));
+    grid.add(withHoles({ id: el.id, kind: el.kind, box: shape.box, pieces: piecesReader(el.id, shape.pieces, unread) }, el, holes));
   }
-  return sceneOf(model, (box) => grid.query(box));
+  return sceneOf(model, unread, unplaced, (box) => grid.query(box));
 }
 
 /** A lint run's scene: the engine's own index for kernel bodies and linked obstacles. */
-export function lintScene(model: ModelState, obstaclesNear: (box: Aabb) => readonly BodyRecord[]): CodeScene {
+export function lintScene(model: ModelState, obstaclesNear: (box: Aabb) => readonly BodyRecord[]): TrackedScene {
   const elements = model.elements;
   let holes: Map<string, WallHole[]> | null = null;
   const solids = new Map<string, CodeSolid>();
-  return sceneOf(model, (box) => obstaclesNear(box).flatMap((b): CodeSolid[] => {
+  const unread = new Map<string, unknown>();
+  return sceneOf(model, unread, [], (box) => obstaclesNear(box).flatMap((b): CodeSolid[] => {
     const id = b.elementId ?? (b.linked ? `linked:${b.linked.globalId}` : b.key);
     const known = solids.get(id);
     if (known) return [known];
     const el = b.elementId ? elements[b.elementId] : undefined;
     const kind = el?.kind ?? b.linkedKind ?? "other";
-    let cached: readonly Convex[] | null = null;
-    const base: CodeSolid = { id, kind, box: b.box, pieces: () => (cached ??= safePieces(() => b.pieces())) };
+    const base: CodeSolid = { id, kind, box: b.box, pieces: piecesReader(id, () => b.pieces(), unread) };
     const solid = el?.kind === "wall" ? withHoles(base, el, (holes ??= wallHoles(elements))) : base;
     solids.set(id, solid);
     return [solid];
   }));
 }
 
-function safePieces(read: () => readonly Convex[]): readonly Convex[] {
-  try {
-    return read();
-  } catch {
-    return [];
-  }
+const ANYWHERE: Aabb = { min: { x: -Infinity, y: -Infinity, z: -Infinity }, max: { x: Infinity, y: Infinity, z: Infinity } };
+const NO_PIECES: readonly Convex[] = [];
+
+/** Reads a solid's pieces once. When they can't be built it has none, and every ask lists it in `unread`. */
+function piecesReader(id: string, read: () => readonly Convex[], unread: Map<string, unknown>): () => readonly Convex[] {
+  let pieces: readonly Convex[] | undefined;
+  let failed: { readonly err: unknown } | undefined;
+  return () => {
+    try {
+      if (!failed) return (pieces ??= read());
+    } catch (err) {
+      // not skipped: it goes in `unread` below, and the check reports it as not checked
+      failed = { err };
+    }
+    unread.set(id, failed.err);
+    return NO_PIECES;
+  };
 }
 
 /** Where a vertical line at (x, y) passes through a solid, as intervals (a wall's opening splits its span). */
@@ -325,6 +342,8 @@ export function spansAt(scene: CodeScene, x: number, y: number, zMin: number, zM
       out.push({ solid, lo: s.lo, hi: s.hi });
     }
   }
+  // A body with no known place may stand here too, so ask for it: that notes it as unread.
+  if (isTracked(scene)) for (const solid of scene.unplaced) if (!keep || keep(solid)) solid.pieces();
   return out;
 }
 

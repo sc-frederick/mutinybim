@@ -65,16 +65,20 @@ export interface PullData {
   readonly checks: PullChecks | null;
 }
 
+type LoggedPullEvent = PullData["events"][number];
+interface ChangedPull extends PullData { readonly events: [LoggedPullEvent, ...LoggedPullEvent[]] }
+
 type Heads = Pick<PullEvent, "branchHead" | "mainHead">;
 
 /** Append, never rewrite, the actor and both exact revisions at the time of
  * the action. The proposal ID may change on refresh. The discussion ID cannot. */
-export function changedPull(pull: PullData, by: PullAuthor, heads: Heads, kind: string, body: string, threadId?: string): PullData {
+export function changedPull(pull: PullData, by: PullAuthor, heads: Heads, kind: string, body: string, threadId?: string): ChangedPull {
   const event = {
     id: randomUUID(), ...by, kind, body, ...(threadId ? { threadId } : {}), createdAt: new Date().toISOString(),
     branchHead: heads.branchHead, mainHead: heads.mainHead,
   };
-  return { ...pull, version: pull.version + 1, events: [...pull.events, event] };
+  const [first, ...later] = pull.events;
+  return { ...pull, version: pull.version + 1, events: first ? [first, ...later, event] : [event] };
 }
 
 export function anchoredAt(anchor: PullAnchor, model: ModelState): PullAnchor {

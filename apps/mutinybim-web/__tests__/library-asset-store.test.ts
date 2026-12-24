@@ -342,6 +342,76 @@ describe("createLibraryAssetStore", () => {
     ).rejects.toThrow(LibraryValidationError);
   });
 
+  test("refuses stored geometry and textures it can't read, naming the entry", async () => {
+    const library = createLibraryAssetStore({ store: memoryObjectStore(), repo: createInMemoryLibraryAssetRepository() });
+    const chair = (metadata: Record<string, unknown>) => library.saveVisualAsset({
+      id: "chair", scope: "personal", ownerUserId: "user-1", name: "Chair", domain: "architecture", category: "furniture",
+      uri: "https://cdn.example.com/chair.glb", metadata,
+    });
+    const paint = (textures: Record<string, unknown>) => library.saveMaterial({
+      id: "paint", scope: "personal", ownerUserId: "user-1", name: "Paint", category: "paint", baseColor: "#d6d1c4", pattern: "solid", metadata: { textures },
+    });
+    await expect(chair({ offsetMm: [1, 2] })).rejects.toThrow("visual asset chair offsetMm must be three finite numbers");
+    await expect(chair({ offsetMm: [1, "2", 3] })).rejects.toThrow("visual asset chair offsetMm must be three finite numbers");
+    await expect(chair({ boundsMm: { widthMm: 1, depthMm: 1 } })).rejects.toThrow("visual asset chair boundsMm width/depth/height must be positive finite numbers");
+    await expect(paint({ albedo: 5 })).rejects.toThrow("material paint textures.albedo must be an https://, relative /..., or base64 data:image URI");
+    await expect(paint({ normalScale: "1" })).rejects.toThrow("material paint textures.normalScale must be in [0, 4]");
+    expect(toVisualAssetDef(await chair({ offsetMm: [1, 2, 3] })).offsetMm).toEqual([1, 2, 3]);
+  });
+
+  test("a list leaves out stored entries it can't read, names them and keeps the rest in order", async () => {
+    const repo = createInMemoryLibraryAssetRepository();
+    const library = createLibraryAssetStore({ store: memoryObjectStore(), repo });
+    const chair = await library.saveVisualAsset({
+      id: "chair", scope: "personal", ownerUserId: "user-1", name: "Chair", domain: "architecture", category: "furniture", uri: "https://cdn.example.com/chair.glb",
+    });
+    const paint = await library.saveMaterial({
+      id: "paint", scope: "personal", ownerUserId: "user-1", name: "Paint", category: "paint", baseColor: "#d6d1c4", pattern: "solid",
+    });
+    const server = createServer((req, res) => {
+      library.handleNodeRequest(req, res, { actorUserId: "user-1", authorizeWrite: async () => ({ ok: true }) }).catch(() => {
+        res.statusCode = 500;
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const list = async (kind: string) => {
+      const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/library/${kind}`);
+      return { status: res.status, body: await res.json() };
+    };
+    try {
+      const whole = await list("assets");
+      expect(whole.body).toEqual({ assets: [expect.objectContaining({ id: "chair" })] });
+      const bad = [
+        { ...chair, id: "stool", name: "Stool", metadata: { offsetMm: [1, 2] } },
+        { ...chair, id: "bench", name: "Bench", metadata: { boundsMm: { widthMm: -1, depthMm: 1, heightMm: 1 } } },
+      ];
+      for (const row of bad) await repo.saveVisualAsset(row, null);
+      await repo.saveVisualAsset({ ...chair, id: "table", name: "Table" }, null);
+      await repo.saveMaterial({ ...paint, id: "tile", name: "Tile", metadata: { textures: { albedo: 5 } } }, null);
+      const assets = await list("assets");
+      expect(assets.status).toBe(200);
+      expect(assets.body.assets.map((a: { id: string }) => a.id).sort()).toEqual(["chair", "table"]);
+      expect(assets.body.warning).toMatch(/^2 visual assets could not be read and are left out: (Stool, Bench|Bench, Stool)\.$/);
+      expect(await list("materials")).toMatchObject({ status: 200, body: { materials: [{ id: "paint" }], warning: "1 material could not be read and is left out: Tile." } });
+      expect((await repo.getVisualAsset("stool"))?.metadata).toEqual({ offsetMm: [1, 2] });
+      // Rows the page would refuse, as a hand-edited catalog file can hold them. One of them used to cost it the whole list.
+      const odd = [{ name: 5 }, { name: "Lamp", metadata: null }, { name: "Rug", tags: [3] }, { name: "Vase", category: 7 }];
+      for (const [i, fields] of odd.entries()) await repo.saveVisualAsset({ ...chair, id: `odd-${i}`, ...fields } as never, null);
+      await repo.saveMaterial({ ...paint, id: "grout", name: "Grout", metadata: null } as never, null);
+      const rest = await list("assets");
+      expect(rest.status).toBe(200);
+      expect(rest.body.assets.map((a: { id: string }) => a.id).sort()).toEqual(["chair", "table"]);
+      expect(rest.body.warning).toMatch(/^6 visual assets could not be read/);
+      for (const name of ["odd-0", "Lamp", "Rug", "Vase"]) expect(rest.body.warning).toContain(name);
+      expect((await list("materials")).body.warning).toMatch(/^2 materials could not be read.*Grout/);
+      jest.spyOn(repo, "listVisualAssets").mockRejectedValueOnce(new Error("store is down"));
+      expect((await list("assets")).status).toBe(500);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
   test("increments download counts and persists across JSON-file repository restarts", async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "mutinybim-library-test-"));
     const repoFile = path.join(tmpDir, "library-catalog.json");

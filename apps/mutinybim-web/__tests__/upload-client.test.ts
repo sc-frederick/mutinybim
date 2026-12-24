@@ -1,6 +1,6 @@
 /** @jest-environment node */
 // SPDX-License-Identifier: Apache-2.0
-import { uploadFile } from "../client/upload";
+import { listDrawings, uploadFile } from "../client/upload";
 
 const file = new File(["hello"], "notes.pdf");
 const id = "48821acc-23ca-4db4-980f-336972cc63ab";
@@ -83,4 +83,17 @@ test("a mismatched commit receipt triggers the conditional cancel", async () => 
     .mockResolvedValueOnce(Response.json({ cancelled: true }));
   await expect(uploadFile("demo", file, new AbortController().signal)).rejects.toThrow();
   expect(post.mock.calls.map(call => call[0])).toEqual([base, base + "/" + id + "/commit", base + "/" + id + "/cancel"]);
+});
+
+test("the drawing list reads every page, keeps drawings a sheet can hold and refuses a page it can't read", async () => {
+  const stored = (id: string, more = {}) => ({ id, name: id + ".pdf", category: "drawing", sizeBytes: 150 * 1024 ** 2, ...more });
+  const get = jest.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ more: true, files: [stored("a"), stored("photo", { category: "image" }), stored("huge", { sizeBytes: 150 * 1024 ** 2 + 1 })] }))
+    .mockResolvedValueOnce(Response.json({ more: false, files: [stored("b"), stored("a")] }));
+  expect((await listDrawings("a/b")).map(d => d.id)).toEqual(["a", "b"]);
+  expect(get.mock.calls.map(call => call[0])).toEqual(["/api/models/a%2Fb/uploads?page=0", "/api/models/a%2Fb/uploads?page=1"]);
+  get.mockResolvedValueOnce(Response.json({ files: [] }));
+  await expect(listDrawings("demo")).rejects.toThrow();
+  get.mockResolvedValueOnce(new Response(null, { status: 500 }));
+  await expect(listDrawings("demo")).rejects.toThrow("Unable to list model drawings.");
 });

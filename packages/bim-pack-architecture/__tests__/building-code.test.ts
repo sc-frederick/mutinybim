@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @jest-environment node */
-import { DEFAULT_SETTINGS, executeCommand, withUpgradePolicy, type Command, type ModelState, type Revision, type Vec2 } from "@permitzip/bim-kernel";
+import { DEFAULT_SETTINGS, executeCommand, withUpgradePolicy, type BimElement, type Command, type ModelState, type Revision, type Vec2 } from "@permitzip/bim-kernel";
 import { PackSet, withPackSet } from "@permitzip/bim-kernel/packs";
-import { LintEngine, readLintConfig, ruleParamDefaults } from "@permitzip/bim-lint";
+import { isNotChecked, LintEngine, readLintConfig, ruleParamDefaults, type RuleContext } from "@permitzip/bim-lint";
 import {
   ARCHITECTURE_PACK, BUILDING_CODE_CHECKS, BUILDING_CODE_RULES, BUILDING_CODE_UNVERIFIED_RULE, GARAGE_CLEAR_HEIGHT_RULE, GARAGE_OPENNESS_RULE, GARAGE_VEHICLE_BARRIER_RULE, GUARD_HEIGHT_RULE,
-  STAIR_FLIGHT_RISE_RULE, STAIR_HEADROOM_RULE, STAIR_RISER_TREAD_RULE, STAIR_WIDTH_RULE, reviewBuildingCode, type CodeCheckItem, type CodeParams,
+  STAIR_FLIGHT_RISE_RULE, STAIR_HEADROOM_RULE, STAIR_RISER_TREAD_RULE, STAIR_WIDTH_RULE, lintScene, modelScene, reviewBuildingCode, type CodeCheckItem, type CodeParams,
 } from "../src";
+import { vehicleDeckGroups } from "../src/building-code";
 
 const IN = 25.4;
 const FT = 304.8;
@@ -256,4 +257,95 @@ describe("IBC 2021 406 parking garages and 1015 guards", () => {
       expect(lint(null, info, override)).toEqual([expect.objectContaining({ subject: `${GUARD_HEIGHT_RULE} slab edge 1 unverified` })]);
     }
   });
+});
+
+describe("a body that can't be built", () => {
+  const without = (model: ModelState, id: string, field: string): ModelState => {
+    const { [field]: _gone, ...rest } = model.elements[id] as BimElement & Record<string, unknown>;
+    return { ...model, elements: { ...model.elements, [id]: rest as unknown as BimElement } };
+  };
+  const deck = build([
+    level("L1", 0), level("L2", 12), slab("deck", "L1", rect(0, 0, 40, 40), 8, "parking"), slab("office", "L1", rect(100, 0, 140, 40), 8),
+    wall("side", "L1", [0, 0], [40, 0], 42), beam("low", "L2", [0, 20], [40, 20], 72), beam("high", "L2", [0, 30], [40, 30], 12),
+  ]);
+  const unread = (id: string) => expect.stringContaining(`not checked against ${id}, whose body couldn't be built`);
+
+  it("stays out of a review of checks it can't affect", () => {
+    const wallGone = without(deck, "side", "end");
+    for (const rules of [[GARAGE_CLEAR_HEIGHT_RULE], [STAIR_WIDTH_RULE]]) expect(review(wallGone, rules)).toEqual(review(deck, rules));
+    const beamGone = without(deck, "low", "end");
+    expect(review(beamGone, [GARAGE_CLEAR_HEIGHT_RULE]).map((i) => i.elementIds[0])).toEqual(["deck"]);
+  });
+
+  it("turns the passes it leaves open into unverified ones, and keeps a violation", () => {
+    // Without the 6 ft deep beam, the shallow one passes. That is no pass.
+    expect(review(without(deck, "low", "end"), [GARAGE_CLEAR_HEIGHT_RULE])).toEqual([
+      expect.objectContaining({ status: "unverified", subject: "deck", message: unread("low") }),
+    ]);
+    expect(review(without(deck, "high", "end"), [GARAGE_CLEAR_HEIGHT_RULE])).toEqual([
+      expect.objectContaining({ status: "fail", elementIds: ["deck", "low"] }),
+    ]);
+    const edges = review(without(deck, "side", "end"), [GARAGE_VEHICLE_BARRIER_RULE]);
+    expect(edges.every((i) => i.status !== "pass")).toBe(true);
+  });
+
+  it("doesn't pass a deck with no point left to measure from while a beam has no known place", () => {
+    // Every corner point falls in a hole, and the first grid point is past the deck.
+    const side = 7000 / FT, near = 30 / FT, far = 110 / FT;
+    const holes = [near, side - far].flatMap((x) => [near, side - far].map((y) => rect(x, y, x + far - near, y + far - near)));
+    const model = build([level("L1", 0), level("L2", 12), slab("deck", "L1", rect(0, 0, side, side), 8, "parking", holes), beam("low", "L2", [0, 10], [side, 10], 72)]);
+    const params = { [GARAGE_CLEAR_HEIGHT_RULE]: { sample_spacing_ft: 50 } };
+    expect(review(without(model, "low", "end"), [GARAGE_CLEAR_HEIGHT_RULE], params)).toEqual([
+      expect.objectContaining({ status: "unverified", values: { points: 0 }, message: unread("low") }),
+    ]);
+  });
+
+  const lintWith = (rules: readonly string[], model: ModelState, bad: { readonly id: string; readonly kind?: string }, pieces: () => never[]) => {
+    const emit = jest.fn(), memo = new Map<string, unknown>();
+    const box = { min: { x: 0, y: 0, z: 0 }, max: { x: 40 * FT, y: 40 * FT, z: 30 * FT } };
+    withPackSet(packs, () => {
+      for (const id of rules) {
+        const rule = BUILDING_CODE_RULES.find((r) => r.id === id)!;
+        const ctx = {
+          model, config: readLintConfig({ ruleset: "issue" }), params: ruleParamDefaults(rule), emit,
+          once: <T>(key: string, compute: () => T) => {
+            if (!memo.has(key)) memo.set(key, compute());
+            return memo.get(key) as T;
+          },
+          obstaclesNear: () => [{ elementId: bad.id, key: bad.id, box, pieces }],
+        } as unknown as RuleContext;
+        for (const el of Object.values(model.elements)) if (el.kind === "slab") rule.run(ctx, el);
+      }
+    });
+    return emit.mock.calls.map(([finding]) => finding);
+  };
+  const crash = () => { throw new Error("bad joint"); };
+
+  it.each([[[GARAGE_CLEAR_HEIGHT_RULE, BUILDING_CODE_UNVERIFIED_RULE]], [[BUILDING_CODE_UNVERIFIED_RULE, GARAGE_CLEAR_HEIGHT_RULE]]])("is one not-checked finding on the deck it was measured for, whichever rule runs first: %j", (rules) => {
+    const about = (findings: { rule: string; subject: string }[]) => findings.filter((f) => f.rule === GARAGE_CLEAR_HEIGHT_RULE || f.subject.startsWith(GARAGE_CLEAR_HEIGHT_RULE));
+    const findings = about(lintWith(rules, deck, { id: "low" }, crash));
+    expect(findings).toEqual([expect.objectContaining({ elementIds: ["deck"], message: unread("low") })]);
+    expect(findings.every(isNotChecked)).toBe(true);
+    expect(about(lintWith(rules, deck, { id: "low" }, () => []))).toEqual([]);
+  });
+
+  it("reaches every deck of a tier that shares one measurement", () => {
+    const pair = build([level("L1", 0), level("L2", 12), slab("a", "L1", rect(0, 0, 40, 40), 8, "parking"), slab("b", "L1", rect(41, 0, 80, 40), 8, "parking"), beam("low", "L2", [0, 20], [40, 20], 24)]);
+    const findings = lintWith([GARAGE_OPENNESS_RULE], pair, { id: "low" }, crash);
+    expect(findings.filter(isNotChecked).map((f) => f.elementIds)).toEqual([["a"], ["b"]]);
+  });
+
+  it("hands out one empty list however often it is asked", () => {
+    const scene = lintScene(deck, () => [{ elementId: "low", key: "low", box: { min: { x: 0, y: 0, z: 0 }, max: { x: 1, y: 1, z: 1 } }, pieces: crash }] as never);
+    const [solid] = scene.near({ min: { x: 0, y: 0, z: 0 }, max: { x: 1, y: 1, z: 1 } });
+    expect(solid!.pieces()).toBe(solid!.pieces());
+  });
+});
+
+it("keeps decks whose extents can't be compared apart", () => {
+  const two = build([level("L1", 0), slab("a", "L1", rect(0, 0, 10, 10), 8, "parking"), slab("b", "L1", rect(50, 0, 60, 10), 8, "parking")]);
+  const a = two.elements.a as BimElement & { readonly outline: readonly Vec2[] };
+  const odd = { ...a, outline: [{ x: "unknown", y: 0 }, ...a.outline.slice(1)] } as unknown as BimElement;
+  const groups = (model: ModelState) => withPackSet(packs, () => vehicleDeckGroups(modelScene(model), "L1", ["parking"]));
+  expect(groups({ ...two, elements: { ...two.elements, a: odd } })).toEqual([["a"], ["b"]]);
 });

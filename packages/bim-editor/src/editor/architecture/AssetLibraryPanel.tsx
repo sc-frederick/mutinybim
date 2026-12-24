@@ -397,23 +397,29 @@ export function AssetLibraryPanel({
     if (!server) return
     const controller = new AbortController()
     const { signal } = controller
+    // Either list can fail or leave entries out, so show one message after the other.
+    const warned = (warning: string | undefined) => {
+      if (warning) setLoadError((shown) => (shown ? `${shown} ${warning}` : warning))
+    }
     const failed = (err: unknown) => {
-      if (!signal.aborted) setLoadError(err instanceof Error ? err.message : "Couldn't load the library. Reopen it to try again.")
+      if (!signal.aborted) warned(err instanceof Error ? err.message : "Couldn't load the library. Reopen it to try again.")
     }
     // A late list must not replace a newer save. A failed list must not hide the other kind.
     const before = added.store.get()
     void loadLibraryAssets(server, signal)
-      .then(({ assets }) => {
+      .then(({ assets, warning }) => {
         if (signal.aborted) return
         setHostedAssets((saved) => mergeById(assets, saved))
         added.store.listed('assets', assets, before)
+        warned(warning)
       })
       .catch(failed)
     void loadLibraryMaterials(server, signal)
-      .then(({ materials }) => {
+      .then(({ materials, warning }) => {
         if (signal.aborted) return
         setHostedMaterials((saved) => mergeById(materials, saved))
         added.store.listed('materials', materials, before)
+        warned(warning)
       })
       .catch(failed)
     return () => controller.abort()

@@ -3124,8 +3124,9 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     resolveWorker: () => resolveThermalWorkerEnv(process.env),
     fetchImpl: createThermalWorkerFetch(),
   });
+  const mergesFor = models.mergesFor?.bind(models);
   const assistantTools = createAssistantTools({
-    ...(models.mergesFor ? { mergesFor: (modelId: string) => models.mergesFor!(modelId) } : {}),
+    ...(mergesFor ? { mergesFor } : {}),
     track,
     auth: assistantAuth, db, dataDir: config.dataDir, approvals, landNotePublication: (item, person) => notePublication.land(item, person), attach, scripts: hostedScripts, linked: linkedHosts, clientIp: ipOf,
     canEditCopy: async (personId, modelId, access) => models.copyAdmission(baseModelOf(modelId), modelId, personId, access !== "view"),

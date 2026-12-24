@@ -27,7 +27,7 @@ import { lineageChain, lineageModelId, lineageRole, mergeTarget, type Lineage } 
 import { FIRST_PARTY_ADDONS } from "@permitzip/bim-first-party";
 import { copyOfShowcase, prepareShowcaseCopies, SHOWCASE_OUTLINE, starterOutlineOf, type StarterOutline } from "@permitzip/bim-first-party/seed";
 import { InMemoryBranchHost, type InMemoryHostSnapshot, type PrincipalLineage, type SyncHub } from "@permitzip/bim-sync";
-import { lineageRights, rightsOn, type LineageGrantRecord } from "@permitzip/bim-sync/lineages";
+import { lineageRights, rightsOn, type LineageGrantRecord, type LineageRow } from "@permitzip/bim-sync/lineages";
 
 /** A model with one level, the same start the tool server gives a new model. */
 export function blankModel(modelId: string): ModelState {
@@ -470,8 +470,13 @@ export class ModelStore {
     const merged = (lineage: Lineage) => opened.host.registry.stateOf(lineageModelId(baseModelId, lineage)) === "merged";
     return (branchId: string, userId: string) => {
       if (!rows.has(branchId)) return null;
-      const links = lineageChain(id => rows.get(id)?.lineage, branchId);
-      const chain = links.map(({ lineage }) => rows.get(lineage.id)!);
+      // The walk looks each copy up once, from this one to the first.
+      const chain: LineageRow[] = [];
+      const links = lineageChain(id => {
+        const row = rows.get(id);
+        if (row) chain.push(row);
+        return row?.lineage;
+      }, branchId);
       const rights = lineageRights({ userId, model: { read: true, edit: true }, chain, grants: opened.copyShares });
       const source = chain[0]?.lineage;
       // An open branch whose parent already merged goes where the parent went (re-parent on merge).

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { elementLevel, elementsOfKind, slabIsSloped, type BimElement, type Slab, type Vec2 } from "@permitzip/bim-kernel";
+import { last, type NonEmpty } from "@permitzip/bim-kernel/sequences";
 import { clip, feet, type RuleParamDef, type RuleParamValue } from "@permitzip/bim-lint";
 import { checkStairArrival } from "./stair-arrival";
 import { insideSlab, resolvedStair, slabEdges, slabTop, spansAt, type CodeScene, type CodeSolid } from "./building-code-geometry";
+import { confirmed, isTracked, reading } from "./building-code-unread";
 import { asStair, STAIR_KIND, type StairFlightLayout, type StairLandingLayout, type StairRecord } from "./kinds";
 import { RAILING_KIND } from "./railing";
 
@@ -132,7 +134,7 @@ const VEHICLE_WORDS_DEF: RuleParamDef = {
 
 interface StairContext {
   readonly stair: StairRecord;
-  readonly flights: readonly StairFlightLayout[];
+  readonly flights: NonEmpty<StairFlightLayout>;
   readonly landings: readonly StairLandingLayout[];
   readonly level: string;
 }
@@ -186,15 +188,14 @@ function riserTread(scene: CodeScene, el: BimElement, p: CodeParams, once: Once)
   const rMin = num(p, "riser_min_in", 4) * IN, rMax = num(p, "riser_max_in", 7) * IN;
   const tMin = num(p, "tread_min_in", 11) * IN, tol = num(p, "uniformity_in", 0.375) * IN;
   const items: CodeCheckItem[] = [];
-  const last = c.flights.length - 1;
   // The first and last risers are set by the floors, not the stair: read them from the slabs modelled there.
-  const first = c.flights[0]!, end = c.flights[last]!;
-  const foot = floorTopNear(scene, flightPoint(first, -150), first.z0, el.id);
+  const first = c.flights[0], end = last(c.flights);
+  const { value: foot, unread: footUnread } = reading(scene, () => floorTopNear(scene, flightPoint(first, -150), first.z0, el.id));
   const headPoint = flightPoint(end, end.runMm + 150);
   const arrival = c.stair.arrivalSlabId ? checkStairArrival(scene.model.elements, c.stair, 0) : null;
-  const head = arrival?.slabTopMm !== undefined && arrival.slabId
+  const { value: head, unread: headUnread } = reading(scene, () => arrival?.slabTopMm !== undefined && arrival.slabId
     ? { top: arrival.slabTopMm, id: arrival.slabId }
-    : floorTopNear(scene, headPoint, end.z1, el.id);
+    : floorTopNear(scene, headPoint, end.z1, el.id));
   c.flights.forEach((f, i) => {
     const subject = `flight ${i + 1}`;
     const at = marker(c.level, flightPoint(f, f.runMm / 2), (f.z0 + f.z1) / 2);
@@ -220,7 +221,7 @@ function riserTread(scene: CodeScene, el: BimElement, p: CodeParams, once: Once)
         ids.push(foot.id);
       } else missing = "no floor slab modelled at the foot";
     }
-    if (i === last) {
+    if (f === end) {
       if (head) {
         risers.push(f.riserMm + (head.top - f.z1));
         ids.push(head.id);
@@ -228,7 +229,8 @@ function riserTread(scene: CodeScene, el: BimElement, p: CodeParams, once: Once)
     }
     const spread = Math.max(...risers) - Math.min(...risers);
     const uniformAt = marker(c.level, i === 0 ? flightPoint(f, 0) : flightPoint(f, f.runMm), i === 0 ? f.z0 : f.z1);
-    items.push({
+    const floorsUnread = new Map([...(i === 0 ? footUnread : []), ...(f === end ? headUnread : [])]);
+    items.push(confirmed(scene, {
       rule: STAIR_RISER_TREAD_RULE, section: `${CODE_EDITION} 1011.5.4`,
       status: spread > tol + EPS / 3 ? "fail" : missing ? "unverified" : "pass",
       elementIds: [...new Set(ids)], subject: `${subject} uniformity`, at: uniformAt,
@@ -239,7 +241,7 @@ function riserTread(scene: CodeScene, el: BimElement, p: CodeParams, once: Once)
         : missing
           ? `Stair ${subject}: riser uniformity unverified, ${missing}.`
           : `Stair ${subject}: risers vary by ${inText(spread)} including the floors; limit ${inText(tol)}.`),
-    });
+    }, floorsUnread));
   });
   return items;
 }
@@ -258,7 +260,7 @@ function stairWidth(scene: CodeScene, el: BimElement, p: CodeParams, once: Once)
   const reduced = num(p, "occupant_load", 50) < num(p, "reduced_below_occupants", 50);
   const need = (reduced ? num(p, "reduced_min_width_in", 36) : num(p, "min_width_in", 44)) * IN;
   const w = c.stair.widthMm;
-  const f = c.flights[0]!;
+  const f = c.flights[0];
   const ok = w >= need - EPS;
   return [{
     rule: STAIR_WIDTH_RULE, section, status: ok ? "pass" : "fail", elementIds: [el.id], subject: "width",
@@ -278,7 +280,7 @@ function stairLanding(scene: CodeScene, el: BimElement, p: CodeParams, once: Onc
   const w = c.stair.widthMm;
   const straight = (c.stair.form ?? "straight") === "straight";
   const need = straight ? Math.min(w, num(p, "straight_run_cap_in", 48) * IN) : w;
-  const u = c.flights[0]!.u;
+  const u = c.flights[0].u;
   return c.landings.map((l, i) => {
     // Depth in the direction of travel: the landing's extent along the first flight.
     const along = l.outline.map((q) => q.x * u.x + q.y * u.y);
@@ -342,16 +344,16 @@ function headroom(scene: CodeScene, el: BimElement, p: CodeParams, once: Once): 
   const self = new Set([el.id]);
   const out: CodeCheckItem[] = [];
   const judge = (subject: string, points: { p: Vec2; z: number }[], fallback: { p: Vec2; z: number }) => {
-    const low = lowestAbove(scene, points, search, self, NOT_OVERHEAD);
+    const { value: low, unread } = reading(scene, () => lowestAbove(scene, points, search, self, NOT_OVERHEAD));
     const ok = !low || low.clear >= need - EPS;
     const at = low ? marker(c.level, low.p, low.z) : marker(c.level, fallback.p, fallback.z);
-    out.push({
+    out.push(confirmed(scene, {
       rule: STAIR_HEADROOM_RULE, section, status: ok ? "pass" : "fail", elementIds: low ? [el.id, low.id] : [el.id], subject, at,
       ...(low ? { measured: inch(low.clear) } : {}), required: inch(need), unit: "in",
       message: clip(low
         ? `Stair ${subject}: headroom ${ftInText(low.clear)} under ${scene.model.elements[low.id]?.kind ?? "an element"} ${low.id}; ${ok ? "meets" : "under"} the ${ftInText(need)} minimum (${section}).`
         : `Stair ${subject}: nothing modelled within ${ftInText(search)} above the nosings (${section}).`),
-    });
+    }, unread));
   };
   c.flights.forEach((f, i) => {
     const points: { p: Vec2; z: number }[] = [];
@@ -529,9 +531,9 @@ function guards(scene: CodeScene, el: BimElement, p: CodeParams, once: Once): Co
     c.flights.forEach((f, i) => {
       for (const side of [1, -1] as const) {
         const a = flightPoint(f, 0, side), b = flightPoint(f, f.runMm, side);
-        const scan = scanEdge(scene, { ...g, a, b, out: { x: f.n.x * side, y: f.n.y * side }, walk: (s) => nosingZ(f, s), self });
+        const { value: scan, unread } = reading(scene, () => scanEdge(scene, { ...g, a, b, out: { x: f.n.x * side, y: f.n.y * side }, walk: (s) => nosingZ(f, s), self }));
         const item = edgeItem(GUARD_HEIGHT_RULE, section, `stair flight ${i + 1} ${side > 0 ? "left" : "right"} side`, el.id, c.level, scan, g.requiredMm, "guard");
-        if (item) items.push(item);
+        if (item) items.push(confirmed(scene, item, unread));
       }
     });
     c.landings.forEach((l, i) => {
@@ -543,9 +545,9 @@ function guards(scene: CodeScene, el: BimElement, p: CodeParams, once: Once): Co
         let out = { x: (b.y - a.y) / len, y: -(b.x - a.x) / len };
         const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
         if ((cx - mx) * out.x + (cy - my) * out.y > 0) out = { x: -out.x, y: -out.y };
-        const scan = scanEdge(scene, { ...g, a, b, out, walk: () => l.zTop, self });
+        const { value: scan, unread } = reading(scene, () => scanEdge(scene, { ...g, a, b, out, walk: () => l.zTop, self }));
         const item = edgeItem(GUARD_HEIGHT_RULE, section, `stair landing ${i + 1} edge ${k + 1}`, el.id, c.level, scan, g.requiredMm, "guard");
-        if (item) items.push(item);
+        if (item) items.push(confirmed(scene, item, unread));
       });
     });
     return items;
@@ -555,9 +557,9 @@ function guards(scene: CodeScene, el: BimElement, p: CodeParams, once: Once): Co
   if (top === null) return [notMeasured(scene, el, GUARD_HEIGHT_RULE, `${CODE_EDITION} 1015.2, 1015.3`, "Guards")];
   const level = levelName(scene, el);
   for (const edge of slabEdges(el)) {
-    const scan = scanEdge(scene, { ...g, a: edge.a, b: edge.b, out: edge.out, walk: () => top, self });
+    const { value: scan, unread } = reading(scene, () => scanEdge(scene, { ...g, a: edge.a, b: edge.b, out: edge.out, walk: () => top, self }));
     const item = edgeItem(GUARD_HEIGHT_RULE, section, `slab ${edge.ring === "hole" ? "opening " : ""}edge ${edge.index + 1}`, el.id, level, scan, g.requiredMm, "guard");
-    if (item) items.push(item);
+    if (item) items.push(confirmed(scene, item, unread));
   }
   return items;
 }
@@ -610,20 +612,24 @@ function clearHeight(scene: CodeScene, el: BimElement, p: CodeParams): CodeCheck
   for (let x = x0 + spacing / 2; x < x1; x += spacing) for (let y = y0 + spacing / 2; y < y1; y += spacing) pts.push({ x, y });
   for (const q of outline) pts.push({ x: q.x + (cx - q.x) * 0.02, y: q.y + (cy - q.y) * 0.02 });
   const box = { min: { x: x0, y: y0, z: top + 25 }, max: { x: x1, y: y1, z: top + search } };
-  for (const solid of scene.near(box)) {
-    if (solid.id === el.id || NOT_OVER_TRAFFIC.has(solid.kind) || solid.box.max.z <= top + 25) continue;
-    for (const piece of solid.pieces()) {
-      if (pts.length >= MAX_DECK_POINTS) break;
-      const mx = piece.points.reduce((s, q) => s + q.x, 0) / piece.points.length;
-      const my = piece.points.reduce((s, q) => s + q.y, 0) / piece.points.length;
-      pts.push({ x: mx, y: my });
-      for (const q of piece.points) pts.push({ x: q.x + (mx - q.x) * 0.01, y: q.y + (my - q.y) * 0.01 });
+  const { value: { onDeck, low }, unread } = reading(scene, () => {
+    // A body with no known place could have added points here. Ask for it even when no point is left to measure from.
+    if (isTracked(scene)) for (const solid of scene.unplaced) if (solid.id !== el.id && !NOT_OVER_TRAFFIC.has(solid.kind)) solid.pieces();
+    for (const solid of scene.near(box)) {
+      if (solid.id === el.id || NOT_OVER_TRAFFIC.has(solid.kind) || solid.box.max.z <= top + 25) continue;
+      for (const piece of solid.pieces()) {
+        if (pts.length >= MAX_DECK_POINTS) break;
+        const mx = piece.points.reduce((s, q) => s + q.x, 0) / piece.points.length;
+        const my = piece.points.reduce((s, q) => s + q.y, 0) / piece.points.length;
+        pts.push({ x: mx, y: my });
+        for (const q of piece.points) pts.push({ x: q.x + (mx - q.x) * 0.01, y: q.y + (my - q.y) * 0.01 });
+      }
     }
-  }
-  const onDeck = pts.filter((q) => insideSlab(el, q.x, q.y)).map((q) => ({ p: q, z: top }));
-  const low = lowestAbove(scene, onDeck, search, new Set([el.id]), NOT_OVER_TRAFFIC);
+    const onDeck = pts.filter((q) => insideSlab(el, q.x, q.y)).map((q) => ({ p: q, z: top }));
+    return { onDeck, low: lowestAbove(scene, onDeck, search, new Set([el.id]), NOT_OVER_TRAFFIC) };
+  });
   const ok = !low || low.clear >= need - EPS;
-  return [{
+  return [confirmed(scene, {
     rule: GARAGE_CLEAR_HEIGHT_RULE, section, status: ok ? "pass" : "fail", elementIds: low ? [el.id, low.id] : [el.id], subject: "deck",
     at: low ? marker(level, low.p, top) : marker(level, { x: cx, y: cy }, top),
     ...(low ? { measured: inch(low.clear) } : {}), required: inch(need), unit: "in",
@@ -631,7 +637,7 @@ function clearHeight(scene: CodeScene, el: BimElement, p: CodeParams): CodeCheck
     message: clip(low
       ? `Garage deck clear height ${ftInText(low.clear)} under ${scene.model.elements[low.id]?.kind ?? "an element"} ${low.id}; ${ok ? "meets" : "under"} the ${ftInText(need)} minimum (${section}).`
       : `Garage deck: nothing modelled over the traffic area within ${ftInText(search)} (${section}).`),
-  }];
+  }, unread)];
 }
 
 const BARRIER_PARAMS = {
@@ -657,9 +663,9 @@ function vehicleBarriers(scene: CodeScene, el: BimElement, p: CodeParams): CodeC
   };
   const items: CodeCheckItem[] = [];
   for (const edge of slabEdges(el)) {
-    const scan = scanEdge(scene, { ...spec, a: edge.a, b: edge.b, out: edge.out, walk: () => top, self: new Set([el.id]) });
+    const { value: scan, unread } = reading(scene, () => scanEdge(scene, { ...spec, a: edge.a, b: edge.b, out: edge.out, walk: () => top, self: new Set([el.id]) }));
     const item = edgeItem(GARAGE_VEHICLE_BARRIER_RULE, section, `deck ${edge.ring === "hole" ? "opening " : ""}edge ${edge.index + 1}`, el.id, level, scan, spec.requiredMm, "vehicle barrier");
-    if (item) items.push(item);
+    if (item) items.push(confirmed(scene, item, unread));
   }
   return items;
 }
@@ -706,22 +712,34 @@ export function vehicleDeckGroups(scene: CodeScene, levelId: string, vehicleWord
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const boxes = decks.map((d) => {
     const xs = d.outline.map((q) => q.x), ys = d.outline.map((q) => q.y);
-    return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+    return { id: d.id, x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
   });
-  const parent = decks.map((_, i) => i);
-  const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i]!)));
-  for (let i = 0; i < decks.length; i++) {
-    for (let j = i + 1; j < decks.length; j++) {
-      const a = boxes[i]!, b = boxes[j]!;
+  type Box = (typeof boxes)[number];
+  // A box joined to another points at it. The one at the end of the trail stands for the garage.
+  const joinedTo = new Map<Box, Box>();
+  const garageOf = (box: Box): Box => {
+    const next = joinedTo.get(box);
+    if (!next) return box;
+    const garage = garageOf(next);
+    joinedTo.set(box, garage); // shorten the trail for the next look
+    return garage;
+  };
+  const placed: Box[] = [];
+  for (const b of boxes) {
+    for (const a of placed) {
       const gap = Math.max(a.x0 - b.x1, b.x0 - a.x1, a.y0 - b.y1, b.y0 - a.y1);
-      if (gap <= TIER_JOIN_MM) parent[find(i)] = find(j);
+      if (gap <= TIER_JOIN_MM) {
+        const from = garageOf(a), to = garageOf(b);
+        if (from !== to) joinedTo.set(from, to);
+      }
     }
+    placed.push(b);
   }
-  const groups = new Map<number, string[]>();
-  decks.forEach((d, i) => {
-    const root = find(i);
-    groups.set(root, [...(groups.get(root) ?? []), d.id]);
-  });
+  const groups = new Map<Box, string[]>();
+  for (const box of boxes) {
+    const garage = garageOf(box);
+    groups.set(garage, [...(groups.get(garage) ?? []), box.id]);
+  }
   return [...groups.values()];
 }
 
@@ -798,7 +816,7 @@ function openness(scene: CodeScene, el: BimElement, p: CodeParams, once: Once): 
   const wordsKey = vehicleWords.join("|");
   const group = once(`architecture.code.decks:${levelId}:${wordsKey}`, () => vehicleDeckGroups(scene, levelId, vehicleWords)).find((g) => g.includes(el.id));
   if (!group) return [];
-  const tier = once(`architecture.code.tier:${levelId}:${bandMm}:${wordsKey}:${group.join(",")}`, () => tierOpenness(scene, levelId, vehicleWords, bandMm, group));
+  const { value: tier, unread } = once(`architecture.code.tier:${levelId}:${bandMm}:${wordsKey}:${group.join(",")}`, () => reading(scene, () => tierOpenness(scene, levelId, vehicleWords, bandMm, group)));
   if (!tier) return [];
   const level = scene.model.elements[levelId];
   const name = level?.kind === "level" ? level.name : levelId;
@@ -810,7 +828,7 @@ function openness(scene: CodeScene, el: BimElement, p: CodeParams, once: Once): 
   if (areaPct < needArea) bad.push(`openings ${areaPct}% of the wall area (min ${needArea}%)`);
   if (lengthPct < needLength) bad.push(`${lengthPct}% of the perimeter length (min ${needLength}%)`);
   if (openSides.length < needSides) bad.push(`open on ${openSides.length} side${openSides.length === 1 ? "" : "s"} (min ${needSides})`);
-  return [{
+  return [confirmed(scene, {
     rule: GARAGE_OPENNESS_RULE, section, status: bad.length ? "fail" : "pass", elementIds: tier.slabIds, subject: `tier ${name}`,
     at: marker(name, tier.worst.p, tier.worst.z), measured: areaPct, required: needArea, unit: "%",
     values: {
@@ -821,7 +839,7 @@ function openness(scene: CodeScene, el: BimElement, p: CodeParams, once: Once): 
     message: clip(bad.length
       ? `Garage tier ${name} is not open enough: ${bad.join("; ")} (${section}).`
       : `Garage tier ${name}: openings ${areaPct}% of wall area, ${lengthPct}% of perimeter, on ${openSides.join(", ")} (${section}).`),
-  }];
+  }, unread)];
 }
 
 // ── The checks ────────────────────────────────────────────────────────────

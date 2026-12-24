@@ -1,18 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 import { recordsOfKinds, type BimElement, type ModelState } from "@permitzip/bim-kernel";
-import { resolveRuleConfig, type RuleContext, type RuleDef } from "@permitzip/bim-lint";
+import { emitNotChecked, resolveRuleConfig, type RuleContext, type RuleDef } from "@permitzip/bim-lint";
 import { BUILDING_CODE_CHECKS, type BuildingCodeCheck, type CodeCheckItem, type CodeParams, type CodeStatus, type Once } from "./building-code";
 import { lintScene, modelScene } from "./building-code-geometry";
+import { unreadWords, type TrackedScene, type Unread } from "./building-code-unread";
+
+interface Measured {
+  readonly items: readonly CodeCheckItem[];
+  readonly doubts: TrackedScene["doubts"];
+}
 
 /** Both lint claims share one measurement per check and subject, even when the info rule runs first. */
-function measurements(ctx: RuleContext, check: BuildingCodeCheck, el: BimElement, params: CodeParams) {
+function measurements(ctx: RuleContext, check: BuildingCodeCheck, el: BimElement, params: CodeParams): Measured {
   return ctx.once(`architecture.code.items:${check.id}:${el.id}`, () => {
     const scene = ctx.once("architecture.code.scene", () => lintScene(ctx.model, ctx.obstaclesNear));
-    return check.evaluate(scene, el, params, ctx.once);
+    return { items: check.evaluate(scene, el, params, ctx.once), doubts: scene.doubts };
   });
 }
 
-const measured = BUILDING_CODE_CHECKS.map((check): RuleDef => ({
+const measuredRule = (check: BuildingCodeCheck): RuleDef => ({
   id: check.id,
   title: check.title,
   version: 1,
@@ -25,7 +31,11 @@ const measured = BUILDING_CODE_CHECKS.map((check): RuleDef => ({
   params: check.params,
   limits: `Parameters default to ${check.section}; a project sets its own with checks.configureRules.`,
   run(ctx, el) {
-    for (const item of measurements(ctx, check, el, ctx.params)) {
+    const { items, doubts } = measurements(ctx, check, el, ctx.params);
+    const unread: Unread = new Map(items.flatMap((item) => [...(doubts.get(item)?.unread ?? [])]));
+    const [err] = unread.values();
+    if (unread.size > 0) emitNotChecked(ctx, check.id, el.id, `${check.section}: ${el.id} not checked against ${unreadWords(unread)}`, err);
+    for (const item of items) {
       if (item.status !== "fail") continue;
       ctx.emit({
         rule: check.id,
@@ -38,7 +48,8 @@ const measured = BUILDING_CODE_CHECKS.map((check): RuleDef => ({
       });
     }
   },
-}));
+});
+const measured = BUILDING_CODE_CHECKS.map((check) => ({ check, rule: measuredRule(check) }));
 
 // Accepting missing evidence must never suppress a later measured violation.
 // Several checks can lack evidence on the very same slab, so keep the check
@@ -51,18 +62,20 @@ const unverified: RuleDef = {
   pack: "architecture",
   severity: "info",
   scope: "element",
-  kinds: [...new Set(measured.flatMap((rule) => rule.kinds ?? []))],
+  kinds: [...new Set(measured.flatMap(({ rule }) => rule.kinds ?? []))],
   reads: ["level"],
   limits: "Uses the enabled building-code checks and their configured limits. checks.buildingCode lists missing evidence alongside passes and failures.",
   run(ctx, el) {
-    const enabled = ctx.once("architecture.code.enabled", () => measured.flatMap((rule, index) => {
+    const enabled = ctx.once("architecture.code.enabled", () => measured.flatMap(({ check, rule }) => {
       const { enabled, params } = resolveRuleConfig(rule, ctx.config);
-      return enabled ? [{ check: BUILDING_CODE_CHECKS[index]!, params }] : [];
+      return enabled ? [{ check, params }] : [];
     }));
     for (const { check, params } of enabled) {
       if (!check.kinds.includes(el.kind)) continue;
-      for (const item of measurements(ctx, check, el, params)) {
-        if (item.status !== "unverified") continue;
+      const { items, doubts } = measurements(ctx, check, el, params);
+      for (const item of items) {
+        // The check itself reports a pass it couldn't confirm.
+        if (item.status !== "unverified" || doubts.get(item)?.wasPass) continue;
         ctx.emit({
           rule: BUILDING_CODE_UNVERIFIED_RULE,
           severity: "info",
@@ -77,7 +90,7 @@ const unverified: RuleDef = {
   },
 };
 
-export const BUILDING_CODE_RULES: readonly RuleDef[] = [...measured, unverified];
+export const BUILDING_CODE_RULES: readonly RuleDef[] = [...measured.map(({ rule }) => rule), unverified];
 
 export interface BuildingCodeReviewOptions {
   /** The parameters in force for a rule id (declared defaults with stored settings over them). */

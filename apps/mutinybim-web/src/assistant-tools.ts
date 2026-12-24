@@ -41,6 +41,7 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { ElicitResultSchema, isInitializeRequest, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
 import { canonicalJson, parseBranchModelId, type Command } from "@permitzip/bim-kernel";
 import { approvalIoFromRequest, proposalLines, branchRuleApplies, createActiveBranchStore, createApplyLedger, createBimToolServer, exportScriptRequests, familySlug, listSessionBranches, LOCAL_SCHEMAS, MERGE_REVIEWS_UNAVAILABLE_MESSAGE, PACK_CONTROL_TOOL, parseKeptScript, printPdfsApart, readKeptScript, renderViewsApart, sessionBranchActions, type ApprovalDecision, type BranchActions, type BranchProposalInfo, type ApprovalGate, type ApprovalIo, type CoreSchemas, type BimToolHost, type PinnedSheetAccess, type ResolveBimCaller, type ScriptAnalysisRunner, type ScriptPreviewStore, type ScriptRunnerHost, type ToolCallWrapper, type PresentationRenderer } from "@permitzip/bim-mcp";
 import { localCaller, localModelAccess, MemoryScriptLibrary, type LocalModelServer } from "@permitzip/bim-mcp/local";
@@ -299,6 +300,8 @@ async function settleApply(extra: unknown, result: unknown): Promise<void> {
   else endedFirst.set(extra, result);
 }
 
+const pendingAnswer = z.looseObject({ status: z.unknown().optional(), apply_pending: z.unknown().optional() });
+
 function isPendingAnswer(result: unknown): boolean {
   if (typeof result !== "object" || result === null) return false;
   const first = (result as { readonly content?: readonly { type: string; text?: string }[] }).content?.[0];
@@ -306,8 +309,8 @@ function isPendingAnswer(result: unknown): boolean {
   try {
     // Losing access hides the link, but the original request still needs to
     // settle against the actual outcome, not the refusal to show its status.
-    const body = JSON.parse(first.text) as { status?: unknown; apply_pending?: unknown };
-    return body.status === "pending" || (body.status === "refused" && body.apply_pending === true);
+    const { status, apply_pending } = pendingAnswer.parse(JSON.parse(first.text));
+    return status === "pending" || (status === "refused" && apply_pending === true);
   } catch {
     return false;
   }
@@ -439,7 +442,7 @@ export interface AssistantTools {
 }
 
 export function createAssistantTools(options: AssistantToolsOptions): AssistantTools {
-  const { auth, db, approvals } = options;
+  const { auth, db, approvals, ifcSurfaces, saveExport } = options;
   const origin = auth.origin;
   const allowedHost = new URL(origin).host;
   const sessions = new Map<string, Session>();
@@ -964,14 +967,14 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
       reviewScriptPlan: buildScriptApprovalPlan,
       includePrivateNotes,
       reads: { includePrivateNotes },
-      ...(options.ifcSurfaces && !cli ? {
+      ...(ifcSurfaces && !cli ? {
         linkedSurfaces: async (_extra: unknown, _project: string, modelId?: string, points?: readonly { xMm: number; yMm: number }[], pins?: readonly string[]) => {
           const branch = modelId && parseBranchModelId(modelId);
           if (modelId && branch && options.canEditCopy) {
             // The linked models are registered on Main. A proposal reads them through its line of
             // open proposals: pinned to the revisions the script names, or as registered now.
             let admitted = false;
-            const read = await options.ifcSurfaces!(branch.baseModelId, async () => {
+            const read = await ifcSurfaces(branch.baseModelId, async () => {
               admitted = await canReadProposalLinks(modelId, branch.baseModelId);
               return admitted;
             }, points, pins ?? "current");
@@ -980,7 +983,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
           if (!modelId || branch || pins) {
             return { sources: [], note: COPY_LINKS_UNVERIFIED };
           }
-          return options.ifcSurfaces!(modelId, async () =>
+          return ifcSurfaces(modelId, async () =>
             !!await accessTo(modelId) && await db.assistantGrantExists(grant.grantId), points);
         },
       } : {}),
@@ -1020,7 +1023,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
         return images;
       },
       ...(options.runAnalyses ? { runAnalyses: options.runAnalyses } : {}),
-      ...(options.saveExport
+      ...(saveExport
         ? {
             exportDestinationIssue: (args) => hostedExportDestinationIssue(args.model_id),
             exportFiles: async (_extra, args, model, requests, context) => {
@@ -1058,7 +1061,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
                 async persist(artifact) {
                   await authorizeDownload();
                   if (artifact.request.target === "pdf" && !await allowed()) throw new Error(NOT_YOURS);
-                  const saved = await options.saveExport!({
+                  const saved = await saveExport({
                     personId: person.id,
                     modelId,
                     target: artifact.request.target,

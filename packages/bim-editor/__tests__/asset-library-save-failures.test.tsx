@@ -22,13 +22,15 @@ const FILE_URL = `/api/library/blobs/${HASH}.glb`
 
 function fakeServer() {
   const rows = { materials: new Map<string, unknown>(), assets: new Map<string, unknown>() }
+  /** What a list says it left out. */
+  const warnings = new Map<string, string>()
   const sent: Sent[] = []
   /** The next answer for a route, instead of the normal one. */
   const next = new Map<string, Reply | Promise<Reply>>()
   const answer = async (url: string, init?: RequestInit): Promise<Reply> => {
     const route = url.replace('/api/library/', '')
     if (route !== 'blobs' && route !== 'materials' && route !== 'assets') throw new Error(`Unexpected request to ${url}`)
-    if (init?.method !== 'POST') return { status: 200, body: route === 'blobs' ? {} : { [route]: [...rows[route].values()] } }
+    if (init?.method !== 'POST') return { status: 200, body: route === 'blobs' ? {} : { [route]: [...rows[route].values()], ...(warnings.has(route) ? { warning: warnings.get(route) } : {}) } }
     const body: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : init.body
     sent.push({ route, headers: Object.fromEntries(new Headers(init.headers)), body })
     const planned = next.get(route)
@@ -46,7 +48,7 @@ function fakeServer() {
     if (reply === 'drop') throw new TypeError('Failed to fetch')
     return { ok: reply.status < 300, status: reply.status, json: async () => reply.body, text: async () => JSON.stringify(reply.body) }
   })
-  return { rows, sent, next, fetchMock }
+  return { rows, warnings, sent, next, fetchMock }
 }
 
 let server: ReturnType<typeof fakeServer>
@@ -248,6 +250,34 @@ describe('Library saves that fail', () => {
     expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load visual assets")
     expect(screen.getByTestId('material-card-oak')).toHaveTextContent('Oak')
     expect(screen.queryByTestId('asset-library-unsaved')).toBeNull()
+  })
+
+  it('says which entries the server left out of each list, and still shows the rest', async () => {
+    server.warnings.set('assets', '1 visual asset could not be read and is left out: Stool.')
+    server.warnings.set('materials', '1 material could not be read and is left out: Tile.')
+    server.rows.materials.set('oak', { id: 'oak', name: 'Oak', color: '#998866' })
+    await open('materials')
+    expect(screen.getByRole('alert')).toHaveTextContent(/left out: Stool\..*left out: Tile\./)
+    expect(screen.getByTestId('material-card-oak')).toHaveTextContent('Oak')
+  })
+
+  it.each(['materials', 'assets'] as const)('says what was left out and what failed when %s answers last', async (last) => {
+    server.warnings.set('assets', '1 visual asset could not be read and is left out: Stool.')
+    let arrive!: () => void
+    const waiting = new Promise<void>((resolve) => { arrive = resolve })
+    const { fetchMock } = server
+    setFetch(async (url: string, init?: RequestInit) => {
+      if (url.endsWith(last)) await waiting
+      if (url.endsWith('materials')) throw new TypeError('Failed to fetch')
+      return fetchMock(url, init)
+    })
+    await open('materials')
+    const said = [/left out: Stool\./, /Couldn't reach the app to load materials/] as const
+    const [first, second] = last === 'materials' ? said : [said[1], said[0]]
+    expect(screen.getByRole('alert')).toHaveTextContent(first)
+    expect(screen.getByRole('alert')).not.toHaveTextContent(second)
+    await act(async () => arrive())
+    for (const words of said) expect(screen.getByRole('alert')).toHaveTextContent(words)
   })
 
   it('takes an unsaved item off the list on Remove', async () => {

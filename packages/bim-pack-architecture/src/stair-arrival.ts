@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { elementLevel, flatSlabTopOffsetMm, slabMaterialProblem, type BimElement, type Slab, type Vec2 } from "@permitzip/bim-kernel";
+import { closedEdges, last } from "@permitzip/bim-kernel/sequences";
 import { stairGeometry, stairLayout, type StairFlightLayout, type StairRecord } from "./kinds";
 
 type Elements = Readonly<Record<string, BimElement>>;
@@ -20,6 +21,14 @@ export interface StairArrivalResult {
   /** Forward gap at the marker, omitted if there is no slab ahead there. */
   readonly gapMm?: number;
 }
+
+type Measure = "arrivalMm" | "slabTopMm" | "uncoveredWidthMm";
+/** A result as the check gives it: "invalid" and "valid" always come with their measurements. */
+export type CheckedArrival =
+  | (StairArrivalResult & Required<Pick<StairArrivalResult, Measure>> & { readonly status: "invalid" | "valid" })
+  | (StairArrivalResult & { readonly status: "unbound" })
+  | (StairArrivalResult & { readonly status: "missing" })
+  | (StairArrivalResult & { readonly status: "unknown" });
 
 type Span = [number, number];
 
@@ -43,8 +52,7 @@ function contact(flight: StairFlightLayout, slab: Slab, toleranceMm: number) {
   const spans: Span[] = [];
   const limit = toleranceMm + EPS_MM;
   for (const ring of rings) {
-    for (let i = 0; i < ring.length; i++) {
-      const p = ring[i]!, q = ring[(i + 1) % ring.length]!;
+    for (const [p, q] of closedEdges(ring)) {
       const [a, b] = p.x <= q.x ? [p, q] : [q, p];
       // The half-open test excludes a slab that only touches from behind.
       if (b.x <= 0 || a.x > limit) continue;
@@ -56,7 +64,12 @@ function contact(flight: StairFlightLayout, slab: Slab, toleranceMm: number) {
     }
   }
   crossings.sort((a, b) => a - b);
-  for (let i = 1; i < crossings.length; i += 2) spans.push([crossings[i - 1]!, crossings[i]!]);
+  // Crossings alternate into and out of the material.
+  let entered: number | undefined;
+  for (const y of crossings) {
+    if (entered !== undefined) spans.push([entered, y]);
+    entered = entered === undefined ? y : undefined;
+  }
 
   // Union of the projections, clipped to the exit. Mark the widest gap.
   const half = flight.widthMm / 2;
@@ -87,8 +100,7 @@ function contact(flight: StairFlightLayout, slab: Slab, toleranceMm: number) {
   }
   let gapMm = Infinity;
   for (const ring of rings) {
-    for (let i = 0; i < ring.length; i++) {
-      const a = ring[i]!, b = ring[(i + 1) % ring.length]!;
+    for (const [a, b] of closedEdges(ring)) {
       if ((a.y > middle) === (b.y > middle)) continue;
       const x = a.x + (b.x - a.x) * ((middle - a.y) / (b.y - a.y));
       if (x > 0) gapMm = Math.min(gapMm, x);
@@ -99,7 +111,7 @@ function contact(flight: StairFlightLayout, slab: Slab, toleranceMm: number) {
 }
 
 /** Check the saved relationship on a model containing the stair's dependencies. Never adjusts either element. */
-export function checkStairArrival(elements: Elements, stair: StairRecord, toleranceMm: number, readIssue?: string): StairArrivalResult {
+export function checkStairArrival(elements: Elements, stair: StairRecord, toleranceMm: number, readIssue?: string): CheckedArrival {
   const slabId = stair.arrivalSlabId;
   const foot = Number.isFinite(stair.start.x) && Number.isFinite(stair.start.y) ? stair.start : { x: 0, y: 0 };
   const base = { stairId: stair.id, toleranceMm, point: foot, slabId };
@@ -111,7 +123,7 @@ export function checkStairArrival(elements: Elements, stair: StairRecord, tolera
     return { ...base, status: "unknown", reason: "Cannot resolve the stair levels, run, width or tolerance." };
   }
   // The slab takes the final rise. The last generated tread is one riser below z1.
-  const flight = stairLayout(stair, geometry, level.elevationMm).flights.at(-1)!;
+  const flight = last(stairLayout(stair, geometry, level.elevationMm).flights);
   if (![flight.end.x, flight.end.y, flight.z1, flight.runMm].every(Number.isFinite)) {
     return { ...base, status: "unknown", reason: "Cannot resolve the final flight." };
   }

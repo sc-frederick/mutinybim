@@ -138,3 +138,6 @@ export interface ObjectStore {
    */
   signReadUrl?(key: string, options: SignReadUrlOptions): Promise<Result<string, ObjectStoreError>>;
 }
+
+/** A store that can hand a browser a direct upload link and serve part of an object. */
+export type DirectUploadStore = ObjectStore & Required<Pick<ObjectStore, "getRange" | "signPutUrl">>;

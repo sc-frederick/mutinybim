@@ -36,12 +36,13 @@ export interface EditorIdentity {
 export interface EditorReferenceInfo {
   readonly id: string;
   readonly label: string;
-  readonly discipline: "architecture" | "mep";
+  /** "architecture" or "mep". A newer server may name another. */
+  readonly discipline: string;
   readonly bytes: number;
   readonly url: string;
   readonly ifcPlacement: number[][] | null;
-  /** fixture = the project's test export (read-only); linked = linked through the panel. */
-  readonly source?: "fixture" | "linked";
+  /** fixture = the project's test export (read-only); linked = linked through the panel. A newer server may name another. */
+  readonly source?: string;
   /** Key for this reference's element parameters; absent when it has none to offer. */
   readonly parametersSource?: string;
   /**

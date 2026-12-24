@@ -316,3 +316,17 @@ test("a denied summary never sends a question to the vendor", async () => {
   })).rejects.toThrow("You are signed out");
   expect(sent).toHaveLength(0);
 });
+
+test.each([
+  ["with missing counts", async () => ({ revision: 1, elements: 2 })],
+  ["that isn't JSON", async () => { throw new SyntaxError("Unexpected token <"); }],
+])("a summary %s never reaches the vendor", async (_what, json) => {
+  const { fetch, sent } = recorded({ chunks: chat("x") });
+  const ask = askAboutModel(settings({}), {
+    modelId: "demo", modelName: "Example", question: "How many doors?", fetch,
+    pageFetch: async () => ({ ok: true, status: 200, json }),
+  });
+  await expect(ask).rejects.toBeInstanceOf(AiError);
+  await expect(ask).rejects.toThrow("The model summary could not be read");
+  expect(sent).toHaveLength(0);
+});

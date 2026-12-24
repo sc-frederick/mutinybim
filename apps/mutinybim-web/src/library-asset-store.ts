@@ -15,6 +15,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
+import { z } from "zod";
 import {
   MATERIAL_PATTERNS,
   MATERIAL_RIPPLES,
@@ -34,6 +35,7 @@ import { isObjectKey, parseObjectKey } from "@permitzip/bim-object-store/object-
 import { valueOrThrow } from "@permitzip/bim-object-store/result";
 import { scopedObjectStore } from "@permitzip/bim-object-store/scoped";
 import { readAll } from "@permitzip/bim-object-store/streams";
+import { assetRow, materialRow } from "../../../packages/bim-editor/src/contracts/bim/library/definitions-client";
 
 export const LIBRARY_SCOPES = ["personal", "firm", "community"] as const;
 export type LibraryScope = (typeof LIBRARY_SCOPES)[number];
@@ -412,6 +414,34 @@ export function validateLibraryBlobUpload(bytes: Uint8Array, contentType: string
   };
 }
 
+const offsetPart = z.number("offsetMm must be three finite numbers");
+const assetOffset = z.tuple([offsetPart, offsetPart, offsetPart], "offsetMm must be three finite numbers");
+const boundsPart = z.number("boundsMm width/depth/height must be positive finite numbers");
+const assetBounds: z.ZodType<VisualAssetBoundsMm> = z.looseObject({ widthMm: boundsPart, depthMm: boundsPart, heightMm: boundsPart });
+
+const textureUri = (slot: string) => z.string(`textures.${slot} must be an https://, relative /..., or base64 data:image URI`).optional();
+const materialTextures: z.ZodType<MaterialTextureMaps> = z.looseObject({
+  albedo: textureUri("albedo"),
+  normal: textureUri("normal"),
+  roughness: textureUri("roughness"),
+  ao: textureUri("ao"),
+  metalness: textureUri("metalness"),
+  emissive: textureUri("emissive"),
+  bump: textureUri("bump"),
+  tileWidthMm: z.number("textures.tileWidthMm must be > 0").optional(),
+  tileHeightMm: z.number("textures.tileHeightMm must be > 0").optional(),
+  rotationDeg: z.number("textures.rotationDeg must be finite").optional(),
+  normalScale: z.number("textures.normalScale must be in [0, 4]").optional(),
+});
+
+/** A metadata value whose shape is known, or a refusal naming the library entry it belongs to. */
+function readMetadata<T>(schema: z.ZodType<T>, value: unknown, entry: string): T {
+  const read = schema.safeParse(value);
+  if (read.success) return read.data;
+  const [problem] = read.error.issues;
+  throw new LibraryValidationError(`${entry} ${problem?.message}`);
+}
+
 /** Projects a stored visual asset record into the kernel `VisualAssetDef` contract. */
 export function toVisualAssetDef(asset: StoredLibraryVisualAsset): VisualAssetDef {
   const meta = asset.metadata;
@@ -420,10 +450,9 @@ export function toVisualAssetDef(asset: StoredLibraryVisualAsset): VisualAssetDe
   const description = typeof meta.description === "string" ? meta.description : undefined;
   const scale = typeof meta.scale === "number" ? meta.scale : undefined;
   const rotationDeg = typeof meta.rotationDeg === "number" ? meta.rotationDeg : undefined;
-  const offsetMm = Array.isArray(meta.offsetMm)
-    ? (meta.offsetMm as unknown as readonly [number, number, number])
-    : undefined;
-  const boundsMm = isRecord(meta.boundsMm) ? (meta.boundsMm as unknown as VisualAssetBoundsMm) : undefined;
+  const entry = `visual asset ${asset.id}`;
+  const offsetMm = Array.isArray(meta.offsetMm) ? readMetadata(assetOffset, meta.offsetMm, entry) : undefined;
+  const boundsMm = isRecord(meta.boundsMm) ? readMetadata(assetBounds, meta.boundsMm, entry) : undefined;
   const previewColor = typeof meta.previewColor === "string" ? meta.previewColor : undefined;
   const thumbnailUri = typeof meta.thumbnailUri === "string" ? meta.thumbnailUri : undefined;
   const materialIds = Array.isArray(meta.materialIds)
@@ -466,7 +495,7 @@ export function toMaterialDef(material: StoredLibraryMaterial): MaterialDef {
     typeof meta.planCutFill === "string" || typeof meta.planCutFill === "number" ? meta.planCutFill : undefined;
   const planCutHatch = typeof meta.planCutHatch === "string" ? (meta.planCutHatch as MaterialCutHatch) : undefined;
   const surfaceHatch = typeof meta.surfaceHatch === "string" ? (meta.surfaceHatch as MaterialSurfaceHatch) : undefined;
-  const textures = isRecord(meta.textures) ? (meta.textures as unknown as MaterialTextureMaps) : undefined;
+  const textures = isRecord(meta.textures) ? readMetadata(materialTextures, meta.textures, `material ${material.id}`) : undefined;
 
   return {
     id: material.id,
@@ -510,6 +539,28 @@ export function toMaterialDef(material: StoredLibraryMaterial): MaterialDef {
 /** A row as the API lists it: what is stored, plus the definition the editor draws from it (`color`, `format`, `textures`, …). */
 const visualAssetView = (asset: StoredLibraryVisualAsset) => ({ ...asset, ...toVisualAssetDef(asset) });
 const materialView = (material: StoredLibraryMaterial) => ({ ...material, ...toMaterialDef(material) });
+
+/** A stored list as the API answers it. An entry it can't read, or the page would refuse, is left out and named, so the others still load. */
+function readableRows<Row extends { readonly id: string; readonly name: string; readonly metadata: unknown }, Def>(
+  rows: readonly Row[], definitionOf: (row: Row) => Def, pageRow: z.ZodType, what: string,
+): { readonly views: readonly (Row & Def)[]; readonly warning?: string } {
+  const views: (Row & Def)[] = [];
+  const skipped: string[] = [];
+  for (const row of rows) {
+    try {
+      if (!isRecord(row.metadata)) throw new LibraryValidationError("Invalid library metadata");
+      const view = { ...row, ...definitionOf(row) };
+      if (!pageRow.safeParse(view).success) throw new LibraryValidationError("Invalid library entry");
+      views.push(view);
+    } catch (err) {
+      if (!(err instanceof LibraryValidationError)) throw err;
+      skipped.push(typeof row.name === "string" && row.name.trim() ? row.name.trim() : row.id);
+    }
+  }
+  if (skipped.length === 0) return { views };
+  const more = skipped.length > 5 ? ` and ${skipped.length - 5} more` : "";
+  return { views, warning: `${skipped.length} ${what}${skipped.length === 1 ? " could not be read and is" : "s could not be read and are"} left out: ${skipped.slice(0, 5).join(", ")}${more}.` };
+}
 
 /** Fields a row has a column for, or that the server decides. The rest of a definition goes in `metadata`. */
 const ROW_FIELDS = new Set([
@@ -1227,10 +1278,8 @@ export function createLibraryAssetStore(opts: LibraryAssetStoreOptions): Library
       updatedAt: now,
     };
 
-    const problems = visualAssetRowProblems([toVisualAssetDef(record)]);
-    if (problems.length > 0) {
-      throw new LibraryValidationError(problems[0]!);
-    }
+    const [problem] = visualAssetRowProblems([toVisualAssetDef(record)]);
+    if (problem !== undefined) throw new LibraryValidationError(problem);
 
     return opts.repo.saveVisualAsset(record, existing);
   }
@@ -1291,10 +1340,8 @@ export function createLibraryAssetStore(opts: LibraryAssetStoreOptions): Library
       updatedAt: now,
     };
 
-    const problems = materialRowProblems([toMaterialDef(record)]);
-    if (problems.length > 0) {
-      throw new LibraryValidationError(problems[0]!);
-    }
+    const [problem] = materialRowProblems([toMaterialDef(record)]);
+    if (problem !== undefined) throw new LibraryValidationError(problem);
 
     return opts.repo.saveMaterial(record, existing);
   }
@@ -1501,7 +1548,8 @@ export function createLibraryAssetStore(opts: LibraryAssetStoreOptions): Library
             limit: parseLimitParam(sp.get("limit")),
             viewer,
           });
-          sendJson(res, 200, { assets: assets.map(visualAssetView) });
+          const { views, warning } = readableRows(assets, toVisualAssetDef, assetRow, "visual asset");
+          sendJson(res, 200, { assets: views, ...(warning ? { warning } : {}) });
           return true;
         }
         if (method === "POST") {
@@ -1577,7 +1625,8 @@ export function createLibraryAssetStore(opts: LibraryAssetStoreOptions): Library
             limit: parseLimitParam(sp.get("limit")),
             viewer,
           });
-          sendJson(res, 200, { materials: materials.map(materialView) });
+          const { views, warning } = readableRows(materials, toMaterialDef, materialRow, "material");
+          sendJson(res, 200, { materials: views, ...(warning ? { warning } : {}) });
           return true;
         }
         if (method === "POST") {

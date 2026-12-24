@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { AwsClient } from "aws4fetch";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { z } from "zod";
-import type { ObjectInfo, ObjectPage, ObjectStore, SignReadUrlOptions } from "@permitzip/bim-object-store";
+import type { DirectUploadStore, ObjectInfo, ObjectPage, SignReadUrlOptions } from "@permitzip/bim-object-store";
 import { ObjectStoreUnavailable, ObjectTooLarge, type ObjectStoreError, type ObjectStoreOperation } from "@permitzip/bim-object-store/errors";
 import { isObjectKey, parseObjectKey } from "@permitzip/bim-object-store/object-key";
 import { MAX_PAGE } from "@permitzip/bim-object-store/paging";
@@ -65,7 +65,7 @@ function info(key: string, { headers }: Response): ObjectInfo {
 }
 
 /** Verify write-once support before serving requests. The app only sees its own prefix. */
-export async function openBucket(settings: BucketSettings, prefix = "assistant-files", verify: boolean | "personal" = true): Promise<Result<ObjectStore, ObjectStoreError>> {
+export async function openBucket(settings: BucketSettings, prefix = "assistant-files", verify: boolean | "personal" = true): Promise<Result<DirectUploadStore, ObjectStoreError>> {
   const folder = parseObjectKey(prefix);
   if (!folder.ok) return folder;
   const { endpoint, bucket, pathStyle, region, accessKeyId, secretAccessKey } = settings;
@@ -128,7 +128,7 @@ export async function openBucket(settings: BucketSettings, prefix = "assistant-f
     });
   }
 
-  const store: ObjectStore = {
+  const store: DirectUploadStore = {
     head: (key) => run("head", key, () => head(key)),
     get: (key) => run("get", key, async () => {
       const response = await request(urlOf(key), { method: "GET" }, [404]);
@@ -234,7 +234,7 @@ export async function openBucket(settings: BucketSettings, prefix = "assistant-f
   let readable = true;
   if (verify === "personal") {
     const info = await files.head(probe);
-    const slice = await files.getRange!(probe, { start: 0, end: 0, total: 1 });
+    const slice = await files.getRange(probe, { start: 0, end: 0, total: 1 });
     readable = info.ok && info.value?.sizeBytes === 1 && slice.ok && !!slice.value &&
       (await new Response(slice.value.body).bytes())[0] === 1;
   }

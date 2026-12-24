@@ -206,6 +206,8 @@ export interface BaseSource {
   snapshotSince?(revision: number, tx?: Sql | Tx): Promise<{ readonly head: ModelState; readonly changes: readonly Changeset[] }>;
 }
 
+export type SnapshotBaseSource = BaseSource & Required<Pick<BaseSource, "snapshotSince">>;
+
 /**
  * A copy's head: its parent's state at the fork pin (copy on write over the
  * parent's head; `base` is the parent, at any depth), plus its newest

@@ -1,4 +1,4 @@
-import { areaRingsProblem, IFC_IMPORT_RULE_POINT, joinPlanPieces, rectangleAxis, roundPlan, OUTLINE_WITH_HOLES, signedPolygonArea, verticalPrism, withoutPointsOnEdges, type BimElement, type ImportExtrusion, type ImportProduct, type ImportRuleContext, type ImportRuleDef, type ImportRuleResult, type Level, type Vec2 } from "@permitzip/bim-kernel";
+import { areaRingsProblem, IFC_IMPORT_RULE_POINT, joinPlanPieces, rectangleAxis, roundPlan, OUTLINE_WITH_HOLES, signedPolygonArea, verticalPrism, withoutPointsOnEdges, type BimElement, type ElementId, type ImportExtrusion, type ImportProduct, type ImportRuleContext, type ImportRuleDef, type ImportRuleResult, type Level, type Vec2 } from "@permitzip/bim-kernel";
 import { measureIn } from "@permitzip/bim-units";
 import { RAILING_KIND } from "./railing";
 import { ROOF_KIND, roofBlocks, roofFacets, STAIR_KIND, stairGeometry, stairLayout, stairTread, type RoofFacet, type RoofRecord, type StairRecord } from "./kinds";
@@ -22,6 +22,8 @@ import { ROOF_KIND, roofBlocks, roofFacets, STAIR_KIND, stairGeometry, stairLayo
 const round = (n: number): number => Math.round(n * 10) / 10;
 const fail = (reason: string): ImportRuleResult => ({ ok: false, reason });
 const FLAT_MM = 1;
+/** A roof or stair under the id its import gives it. */
+type Imported<R> = R & { readonly id: ElementId };
 
 function needLevel(ctx: ImportRuleContext, p: ImportProduct): Level | string {
   return ctx.level(p) ?? "it isn't on a storey this model has a level for";
@@ -233,7 +235,7 @@ const directionOf = (rise: Vec2): number => {
 const riseOf = (rise: Vec2): number => Math.round(Math.hypot(rise.x, rise.y) * 1e6) / 1e6;
 
 /** One roof that is exactly these plates and their holes (flat, a shed, a gable or a hip), or null when none is. */
-function oneRoof(plates: readonly Plate[], level: Level, id: RoofRecord["id"]): RoofRecord | null {
+function oneRoof(plates: readonly Plate[], level: Level, id: ElementId): Imported<RoofRecord> | null {
   const first = plates[0];
   if (!first) return null;
   const thicknessMm = round(first.thickness);
@@ -242,11 +244,11 @@ function oneRoof(plates: readonly Plate[], level: Level, id: RoofRecord["id"]): 
   const across = holesAcross(plates);
   // Clockwise, as every host keeps its holes.
   const holes = [...plates.flatMap((p) => p.holes), ...across].map((h) => (signedPolygonArea(h) > 0 ? [...h].reverse() : [...h]).map(roundPlan));
-  const made = (outline: readonly Vec2[], baseMm: number, form: RoofRecord["form"], rise: Vec2): RoofRecord => ({
+  const made = (outline: readonly Vec2[], baseMm: number, form: RoofRecord["form"], rise: Vec2): Imported<RoofRecord> => ({
     id, kind: ROOF_KIND, levelId: level.id, outline: outline.map(roundPlan), ...(holes.length ? { holes } : {}), thicknessMm, baseOffsetMm: round(baseMm - level.elevationMm), form,
     ...(form === "flat" ? {} : { slope: { directionDeg: directionOf(rise), rise: riseOf(rise) } }),
   });
-  const tries: RoofRecord[] = [];
+  const tries: Imported<RoofRecord>[] = [];
   if (plates.length === 1) {
     const flat = Math.hypot(first.rise.x, first.rise.y) < FLAT_RISE;
     tries.push(made(first.outline, eaves, flat ? "flat" : "shed", first.rise));
@@ -292,14 +294,14 @@ function fromParts(p: ImportProduct, parts: readonly string[], ctx: ImportRuleCo
   if ((p.openings ?? 0) > 0 || slabs.some((s) => (s.openings ?? 0) > 0)) return fail(SLOPED_OPENING);
   const madeOf = slabs.map((s) => s.sourceId);
   const roof = oneRoof(plates, level, ctx.idFor(p.sourceId));
-  if (roof) return { ok: true, records: [{ ...base(ctx, p, level), ...roof } as unknown as BimElement], madeOf };
+  if (roof) return { ok: true, records: [{ ...base(ctx, p, level), ...roof }], madeOf };
   if (plates.length !== slabs.length) return fail("a part it is made of is several solids (layers or pieces)");
   // Not one roof: each plate is a roof of its own, as its slab.
   const records: BimElement[] = [];
   for (const [i, slab] of slabs.entries()) {
     const plate = oneRoof([plates[i] as Plate], level, ctx.idFor(slab.sourceId));
     if (!plate) return fail("a plate of it isn't one a roof here can be");
-    records.push({ ...base(ctx, slab, level), ...plate } as unknown as BimElement);
+    records.push({ ...base(ctx, slab, level), ...plate });
   }
   ctx.note(`${p.name?.trim() || p.sourceId}: its ${slabs.length} sloped parts aren't one shed, gable or hip roof here, so each came in as a roof of its own`);
   return { ok: true, records, madeOf };
@@ -323,15 +325,15 @@ export const ROOF_IMPORT_RULE: ImportRuleDef = {
       if (typeof plates === "string") return fail(plates);
       const roof = oneRoof(plates, level, ctx.idFor(p.sourceId));
       if (!roof) return fail(sloped ? "its sloped plates aren't one shed, gable or hip roof here" : "its plates have openings through them and aren't one roof here");
-      return { ok: true, records: [{ ...base(ctx, p, level), ...roof } as unknown as BimElement] };
+      return { ok: true, records: [{ ...base(ctx, p, level), ...roof }] };
     }
     const outline = hull(blocks.flatMap((b) => b.outline)).map(roundPlan);
     if (outline.length < 3) return fail("its footprint has no area");
     const bottom = Math.min(...blocks.map((b) => b.bottom));
     const top = Math.max(...blocks.map((b) => b.top));
     if (blocks.length > 1) ctx.note(`${p.name?.trim() || p.sourceId}: its openings come in on their own; the roof is drawn round them`);
-    const roof: RoofRecord = { id: ctx.idFor(p.sourceId), kind: ROOF_KIND, levelId: level.id, outline, thicknessMm: round(top - bottom), baseOffsetMm: round(bottom - level.elevationMm) };
-    return { ok: true, records: [{ ...base(ctx, p, level), ...roof } as unknown as BimElement] };
+    const roof: Imported<RoofRecord> = { id: ctx.idFor(p.sourceId), kind: ROOF_KIND, levelId: level.id, outline, thicknessMm: round(top - bottom), baseOffsetMm: round(bottom - level.elevationMm) };
+    return { ok: true, records: [{ ...base(ctx, p, level), ...roof }] };
   },
 };
 
@@ -481,9 +483,9 @@ const DRAWN_MM = 10;
 const NO_LANDING = "the file gives no landing it can read between its flights";
 
 /** A stair from its flights: the stair, with the landing depth still to take from the file's landing (a U), or why it stays linked. */
-function stairFromFlights(read: readonly Flight[], landings: readonly ImportProduct[], level: Level, top: Level, id: StairRecord["id"]): StairRecord | string {
+function stairFromFlights(read: readonly Flight[], landings: readonly ImportProduct[], level: Level, top: Level, id: ElementId): Imported<StairRecord> | string {
   const [f1, f2] = read as [Flight, Flight | undefined];
-  const stair: StairRecord = { id, kind: STAIR_KIND, levelId: level.id, topLevelId: top.id, start: roundPlan(f1.start), end: roundPlan(f1.end), widthMm: round(f1.widthMm) };
+  const stair: Imported<StairRecord> = { id, kind: STAIR_KIND, levelId: level.id, topLevelId: top.id, start: roundPlan(f1.start), end: roundPlan(f1.end), widthMm: round(f1.widthMm) };
   if (!f2) return { ...stair, risers: f1.risers };
   if (Math.abs(f2.widthMm - f1.widthMm) > STEP_MM) return "its flights aren't one width";
   if (Math.abs(f2.goingMm - f1.goingMm) > STEP_MM || Math.abs(f2.riseMm - f1.riseMm) > STEP_MM) return "its flights aren't at one going and rise";
@@ -533,7 +535,7 @@ function notAsDrawn(stair: StairRecord, read: readonly Flight[], landing: Block 
 }
 
 /** A stair with no body of its own, from the flights it is made of and the landing between them. */
-function stairFromParts(p: ImportProduct, parts: readonly string[], level: Level, ctx: ImportRuleContext): { readonly stair: StairRecord; readonly madeOf: readonly string[] } | string {
+function stairFromParts(p: ImportProduct, parts: readonly string[], level: Level, ctx: ImportRuleContext): { readonly stair: Imported<StairRecord>; readonly madeOf: readonly string[] } | string {
   const flights: { readonly id: string; readonly at: Flight }[] = [];
   const slabs: ImportProduct[] = [];
   for (const id of parts) {
@@ -600,7 +602,7 @@ export const STAIR_IMPORT_RULE: ImportRuleDef = {
       const { stair, madeOf } = made;
       const form = stair.form ?? (stair.landingDepthMm ? "straight_landing" : "straight");
       if (said !== null && FORM_OF[said] !== form) return fail(`the file calls it ${said}, but its flights make ${FORM_WORDS[form]}`);
-      return { ok: true, records: [{ ...base(ctx, p, level), ...stair } as unknown as BimElement], madeOf };
+      return { ok: true, records: [{ ...base(ctx, p, level), ...stair }], madeOf };
     }
     if (p.geometry.unread) return fail(`its shape is ${p.geometry.unread}`);
     // A body of steps reads as one straight run only.
@@ -633,8 +635,8 @@ export const STAIR_IMPORT_RULE: ImportRuleDef = {
     const [a0, a1, c0, c1] = [Math.min(...along), Math.max(...along), Math.min(...across), Math.max(...across)];
     const c = (c0 + c1) / 2;
     const at = (a: number): Vec2 => roundPlan({ x: a * u.x - c * u.y, y: a * u.y + c * u.x });
-    const stair: StairRecord = { id: ctx.idFor(p.sourceId), kind: STAIR_KIND, levelId: level.id, start: at(a0), end: at(a1), widthMm: round(c1 - c0), ...(risers !== null && risers >= 2 ? { risers: Math.round(risers) } : {}) };
-    return { ok: true, records: [{ ...base(ctx, p, level), ...stair } as unknown as BimElement] };
+    const stair: Imported<StairRecord> = { id: ctx.idFor(p.sourceId), kind: STAIR_KIND, levelId: level.id, start: at(a0), end: at(a1), widthMm: round(c1 - c0), ...(risers !== null && risers >= 2 ? { risers: Math.round(risers) } : {}) };
+    return { ok: true, records: [{ ...base(ctx, p, level), ...stair }] };
   },
 };
 

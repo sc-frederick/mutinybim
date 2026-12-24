@@ -9,6 +9,7 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { z } from "zod";
 import { planRequest, type CutInput } from "./ifc-plan-input";
 import { isReferencePlan, modelLevels, type ModelState, type ReferencePlan, type SheetReference, type ViewElement } from "@permitzip/bim-kernel";
 import { backgroundCutFor, sheetReferenceOf } from "@permitzip/bim-editor/contracts/building-model/view-background-request";
@@ -20,6 +21,18 @@ import type { HostedUploads } from "./uploads";
 type Skipped = { referenceId: string; label: string; reason: string; levelChoice?: { linkId: string; level: string; options: string[] } };
 type Drawn = { label: string; plan: ReferencePlan };
 type WorkerFailure = { failure: "frame" | "cut" };
+const failed: z.ZodType<WorkerFailure> = z.looseObject({ failure: z.enum(["frame", "cut"]) });
+const drawn: z.ZodType<Drawn> = z.looseObject({ label: z.string(), plan: z.custom<ReferencePlan>(isReferencePlan) });
+const skippedLink: z.ZodType<Skipped> = z.looseObject({ referenceId: z.string(), label: z.string(), reason: z.string(),
+  levelChoice: z.looseObject({ linkId: z.string(), level: z.string(), options: z.array(z.string()) }).optional() });
+/** The worker's answer. The field it carries says which shape it must have. */
+function readWorkerAnswer(text: string): Drawn | Skipped | WorkerFailure {
+  const answer: unknown = JSON.parse(text);
+  const has = (field: string) => typeof answer === "object" && answer !== null && field in answer;
+  const read = (has("failure") ? failed : has("plan") ? drawn : skippedLink).safeParse(answer);
+  if (!read.success) throw new Error("Invalid drawing.");
+  return read.data;
+}
 // Only these fixed strings may cross the worker boundary. Never forward subprocess errors.
 const planMessages = {
   frame: "Could not verify the linked IFC placement. Check its units, levels and placed geometry.",
@@ -90,12 +103,15 @@ export function hostedPlans(list: (model: string) => Promise<readonly IfcReferen
               throw error;
             });
           if (typeof output === "string") { failure = output; break; }
-          const result = JSON.parse(output.stdout) as Drawn | Skipped | WorkerFailure;
+          const result = readWorkerAnswer(output.stdout);
           if ("failure" in result) { failure = result.failure; break; }
           if ("plan" in result) {
-            if (!isReferencePlan(result.plan) || result.plan.id !== ref.id) throw new Error("Invalid drawing.");
+            if (result.plan.id !== ref.id) throw new Error("Invalid drawing.");
             backgrounds.push(result);
-          } else skipped.push(result);
+          } else {
+            if (result.referenceId !== ref.id || (result.levelChoice && result.levelChoice.linkId !== ref.id)) throw new Error("Invalid drawing.");
+            skipped.push(result);
+          }
         } finally { await rm(folder, { recursive: true, force: true }); }
       }
       if (!await allowed() || JSON.stringify(refs) !== JSON.stringify(await list(model)) || !await allowed()) throw new Error("Plan changed.");
@@ -114,7 +130,8 @@ export async function scriptPlans(model: ModelState, views: readonly ViewElement
     const cut = backgroundCutFor(view, levels, [], { elements: model.elements });
     if (cut?.kind !== "plan") continue;
     const key = JSON.stringify(cut);
-    if (!byCut.has(key)) {
+    let backgrounds = byCut.get(key);
+    if (!backgrounds) {
       if (byCut.size >= 8) throw new Error("Render fewer linked plans together.");
       // Process failures can include the command line, local paths and user-supplied linked file labels.
       const answer = await read(model.modelId, cut, allowed).catch((error: unknown) => {
@@ -122,9 +139,10 @@ export async function scriptPlans(model: ModelState, views: readonly ViewElement
         throw new Error("The linked plan is unavailable. Check access and the current IFC revision before retrying.");
       });
       if (answer.skipped.length) throw new Error("Choose a linked storey in view properties before rendering.");
-      byCut.set(key, answer.backgrounds.map(b => sheetReferenceOf(b.plan)));
+      backgrounds = answer.backgrounds.map(b => sheetReferenceOf(b.plan));
+      byCut.set(key, backgrounds);
     }
-    result[view.id] = byCut.get(key)!;
+    result[view.id] = backgrounds;
   }
   return result;
 }

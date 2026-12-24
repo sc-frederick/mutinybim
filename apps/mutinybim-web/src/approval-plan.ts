@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { drawRunFitting, drawRunSegment, graphicSegments, levelOf, partPlanOutline, planGraphicsContext, planGraphicsOf, type BimElement, type ModelState, type RunFitting, type RunSegment, type Vec2 } from "@permitzip/bim-kernel";
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
 import { MAX_TOUCHED_IDS, type ScriptApprovalPlan } from "@permitzip/bim-mcp";
 
 const MAX_RECORDS = 24;
@@ -18,7 +19,7 @@ function circle(center: Vec2, radius: number): Segment[] {
     const angle = 2 * Math.PI * i / 16;
     return { x: center.x + radius * Math.cos(angle), y: center.y + radius * Math.sin(angle) };
   });
-  return points.map((a, i) => [a, points[(i + 1) % points.length]!] as const);
+  return closedEdges(points);
 }
 
 // Use the sheet's physical outlines without labels or view-wide schematic gaps.
