@@ -83,6 +83,37 @@ const read = defineScript({
 describe("rendering.saveFlythrough", () => {
   beforeAll(() => installFirstPartyAddOns());
 
+  it("opens on the first shot, with the sky the saved shot holds", async () => {
+    const script = defineScript({
+      kind: "layout",
+      reads: { kinds: ["view"] },
+      parameters: {},
+      run(ctx) {
+        rendering.saveFlythrough(ctx, {
+          id: "fly-sky",
+          name: "Sky",
+          shots: [
+            { eye: [m(20), m(-12), m(9)], target: [m(4), m(2), m(6)], atmosphere: { hdriUri: " /sky/dusk.hdr " } },
+            { eye: [m(6), m(1), m(7)], target: [m(12), m(6), m(4)] },
+          ],
+        });
+      },
+    });
+    const base = emptyModel();
+    const out = await runScript(script, { slice: sliceModel(base, script.manifest.reads, [], [VIEW_FLYTHROUGH_FEATURE]), values: {}, scriptHash: "sha256:fly-sky" });
+    if (out.kind !== "edits") throw new Error(`Expected edits, got ${out.kind}`);
+    const commands = out.batches.flatMap((b) => b.commands);
+    expect(commands.find((c) => c.type === "create_view")).toMatchObject({ props: { atmosphere: { hdriUri: "/sky/dusk.hdr" } } });
+    expect(commands.find((c) => c.type === "set_3d_view_camera")).toMatchObject({ camera: { eye: { x: 20000, y: -12000, z: 9000 } } });
+  });
+
+  it("lists flythroughs without tripping over an unrelated view whose name isn't text", async () => {
+    const view = (id: string, name: unknown) => ({ id, version: 1, authoredRev: {}, kind: "view", viewType: "three_d", name }) as unknown as ViewElement;
+    const model = { ...emptyModel(), elements: { a: view("a", "Good"), b: view("b", 7) } };
+    const out = await runScript(read, { slice: sliceModel(model, read.manifest.reads), values: {}, scriptHash: "sha256:fly-names" });
+    expect(out.report?.find((r) => r.label === "flythroughs")?.value).toEqual([]);
+  });
+
   it("saves one 3D view holding the storyboard, opening on the first shot, in one batch", async () => {
     const base = emptyModel();
     const out = await runScript(save, { slice: sliceModel(base, save.manifest.reads, [], [VIEW_FLYTHROUGH_FEATURE]), values: {}, scriptHash: "sha256:fly-save" });

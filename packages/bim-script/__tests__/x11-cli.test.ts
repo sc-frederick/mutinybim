@@ -7,7 +7,7 @@
 import { DEFAULT_SETTINGS, exampleFloorDrain, type BimElement, type ModelState, type Revision } from "@permitzip/bim-kernel";
 import { readPackageTar, type PackageCodec } from "@permitzip/bim-library";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { defineScript, sliceModel, type ScriptDefinition } from "../src";
+import { defineScript, sliceModel, units, type ScriptDefinition } from "../src";
 import { runCli, type CliIo } from "../src/cli";
 
 const level = { id: "L1", version: 1, authoredRev: {}, kind: "level", name: "Level 1", elevationMm: 0 } as unknown as BimElement;
@@ -45,6 +45,40 @@ function host(files: Map<string, Uint8Array>, loaded: ScriptDefinition): CliIo &
 }
 
 describe("x11 mutinybim-script CLI", () => {
+  it("refuses --values that aren't parameter values, and names the parameter", async () => {
+    const room = defineScript({
+      kind: "layout",
+      reads: { levels: true },
+      parameters: {
+        width: { type: "quantity", kind: "length", unit: "mm", label: "Width", default: units.mm(500) },
+        tag: { type: "text", label: "Tag", default: "A" },
+        lit: { type: "boolean", label: "Lit", default: true },
+      },
+      run: (ctx, v) => ctx.report("Given", { width: v.width.value, tag: v.tag, lit: v.lit }),
+    });
+    const files = new Map<string, Uint8Array>([
+      ["slice.json", enc(sliceModel(model, room.manifest.reads))],
+      ["script.json", enc({ id: "acme.room", revision: 1, key: "acme.room", name: "Room", version: "1.0.0", language: "typescript", kit: ">=0.1.0", manifest: room.manifest, source: 'import { defineScript } from "@permitzip/bim-script";\n', license: "Apache-2.0", authors: [PERSON] })],
+    ]);
+    const run = async (values: string) => {
+      const io = host(files, room);
+      const code = await runCli(["run", "script.json", "--slice", "slice.json", "--values", values], io);
+      return { code, said: [...io.out, ...io.err].join("\n") };
+    };
+    const taken = await run('{"width":{"kind":"length","value":1.2},"tag":"B","lit":false}');
+    expect(taken).toMatchObject({ code: 0 });
+    expect(taken.said).toContain('"width":1.2,"tag":"B","lit":false');
+    expect((await run("{}")).said).toContain('"width":0.5,"tag":"A","lit":true');
+    expect((await run('{"width":null,"tag":"B","lit":null}')).said).toContain('"width":0.5,"tag":"B","lit":true');
+    expect(await run('{"typo":null}')).toMatchObject({ code: 1, said: expect.stringContaining('This script has no parameter "typo" (it has width, tag, lit).') });
+    for (const lit of ["[true]", '{"kind":"length"}']) {
+      expect(await run(`{"lit":${lit}}`)).toMatchObject({ code: 1, said: expect.stringContaining("--values lit must be text, a number, true, false or a measure") });
+    }
+    for (const values of ["5", "null", "[]"]) {
+      expect(await run(values)).toMatchObject({ code: 1, said: expect.stringContaining("--values must be a JSON object of parameter values") });
+    }
+  });
+
   it("runs a library script against a slice, checks the output, and packs a package", async () => {
     const files = new Map<string, Uint8Array>([
       ["slice.json", enc(sliceModel(model, drains.manifest.reads))],

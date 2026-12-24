@@ -251,6 +251,8 @@ it("withholds a verdict when a registered cutter is present or its records were 
   expect(await check(full, saved, { all: true }, packs)).toMatchObject({ status: "pass" });
   expect(await check(full, model, { all: true }, packs)).toMatchObject(unknown);
   expect(await check(full, model, { levels: true, ids: ["studio", "full"] }, packs)).toMatchObject(unknown);
+  const misfiled = { ...saved, elements: { ...saved.elements, elsewhere: shaft } };
+  await expect(check(full, misfiled, { all: true }, packs)).rejects.toThrow("full hosts shaft, but the model has no record with that id");
 });
 
 it("does not certify a finish staged by the checking script", async () => {

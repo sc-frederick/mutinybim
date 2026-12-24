@@ -1234,8 +1234,10 @@ function pictureFrameMm(
     if (v !== undefined && !(v >= 1)) throw new ScriptRunError(`${what}: the ${name} must be at least ${fineLengthText(1, units)}; it is ${Number.isFinite(v) ? fineLengthText(v, units) : String(v)}.`);
   }
   const aspect = picture.heightPx / picture.widthPx;
-  if (width === undefined && height === undefined) throw new ScriptRunError(`${what}: give the printed width or height (e.g. width: units.mm(40)); the other follows the picture's shape.`);
-  if (height === undefined) return { width: round(width!), height: round(width! * aspect) };
+  if (height === undefined) {
+    if (width === undefined) throw new ScriptRunError(`${what}: give the printed width or height (e.g. width: units.mm(40)); the other follows the picture's shape.`);
+    return { width: round(width), height: round(width * aspect) };
+  }
   if (width === undefined) return { width: round(height / aspect), height: round(height) };
   if (!keepAspect) return { width: round(width), height: round(height) };
   const k = Math.min(width / picture.widthPx, height / picture.heightPx);
@@ -2022,6 +2024,13 @@ export interface ViewTemplateSpec {
   readonly sourceLibraryId?: string;
 }
 
+function diagramViewIn(model: ModelState, ref: string) {
+  const view = viewIn(model, ref, "diagram view");
+  const diagram = view.props?.diagram;
+  if (!diagram) throw new ScriptRunError(`View "${view.name}" is not a live diagram view (no props.diagram).`);
+  return { view, diagram };
+}
+
 function viewTemplateIn(model: ModelState, ref: string): ViewTemplateElement {
   const byId = model.elements[ref];
   if (byId && byId.kind === "view_template" && !byId.deleted) return byId;
@@ -2033,7 +2042,9 @@ function viewTemplateIn(model: ModelState, ref: string): ViewTemplateElement {
   throw new ScriptRunError(`View template "${ref}" does not exist.`);
 }
 
-function toTemplateProps(spec: Omit<ViewTemplateSpec, "id" | "name" | "description" | "viewTypes" | "locks" | "sourceLibraryId">): Record<string, unknown> {
+type ViewTemplateProps = Extract<Command, { type: "create_view_template" }>["props"];
+
+function toTemplateProps(spec: Omit<ViewTemplateSpec, "id" | "name" | "description" | "viewTypes" | "locks" | "sourceLibraryId">): ViewTemplateProps {
   return {
     ...(spec.packProps ?? {}),
     ...(spec.discipline !== undefined ? { discipline: spec.discipline } : {}),
@@ -2068,8 +2079,9 @@ function toTemplateProps(spec: Omit<ViewTemplateSpec, "id" | "name" | "descripti
 function view(ctx: ScriptContext, viewType: CreateView["viewType"], spec: CeilingViewSpec): string {
   nameFits("View name", spec.name, VIEW_NAME_MAX_CHARS);
   const cropPolygon = spec.cropPolygon ? planPolyMm(spec.cropPolygon, "Crop polygon") : undefined;
-  const viewTemplateId = spec.viewTemplate
-    ? onWorking(ctx, "documents.planView", (m) => viewTemplateIn(m, spec.viewTemplate!).id)
+  const { viewTemplate } = spec;
+  const viewTemplateId = viewTemplate
+    ? onWorking(ctx, "documents.planView", (m) => viewTemplateIn(m, viewTemplate).id)
     : undefined;
   const props: ViewProps = {
     level: levelName(ctx, spec.level),
@@ -2217,10 +2229,11 @@ function staticRowIndex(table: string, rows: readonly StaticScheduleRow[], ref: 
   const want = Object.entries(ref);
   if (want.length === 0) throw new ScriptRunError(`${what}: give a row index or at least one cell value to find the row by.`);
   const hits = rows.flatMap((r, i) => (want.every(([k, v]) => r[k] === v) ? [i] : []));
-  if (hits.length !== 1) {
+  const [hit, ...others] = hits;
+  if (hit === undefined || others.length > 0) {
     throw new ScriptRunError(`${what}: ${hits.length === 0 ? "no row" : `${hits.length} rows (${hits.join(", ")})`} of static table "${table}" ${hits.length === 0 ? "has" : "have"} ${want.map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(" and ")}. Pick exactly one row, by more cells or by its index.`);
   }
-  return hits[0]!;
+  return hit;
 }
 
 function staticCells(table: string, keys: ReadonlySet<string>, row: StaticTableRow, what: string): StaticTableRow {
@@ -3556,16 +3569,17 @@ export const documents = {
   callout(ctx: ScriptContext, spec: CalloutRefSpec): string {
     const itemId = spec.id ?? ctx.id("callout");
     const polygon = spec.polygon ? planPolyMm(spec.polygon, "Callout polygon") : undefined;
-    const polyBounds = polygon ? polygonBounds(polygon) : null;
-    if (!polyBounds && (!spec.from || !spec.to)) {
+    const { from, to } = spec;
+    const bounds = (polygon && polygonBounds(polygon)) ?? (from && to
+      ? {
+          min: { x: Math.min(mm(from.x, "Callout x"), mm(to.x, "Callout x")), y: Math.min(mm(from.y, "Callout y"), mm(to.y, "Callout y")) },
+          max: { x: Math.max(mm(from.x, "Callout x"), mm(to.x, "Callout x")), y: Math.max(mm(from.y, "Callout y"), mm(to.y, "Callout y")) },
+        }
+      : null);
+    if (!bounds) {
       throw new ScriptRunError("documents.callout requires either `from` + `to` or a `polygon` of at least 3 corners.");
     }
-    const min = polyBounds
-      ? polyBounds.min
-      : { x: Math.min(mm(spec.from!.x, "Callout x"), mm(spec.to!.x, "Callout x")), y: Math.min(mm(spec.from!.y, "Callout y"), mm(spec.to!.y, "Callout y")) };
-    const max = polyBounds
-      ? polyBounds.max
-      : { x: Math.max(mm(spec.from!.x, "Callout x"), mm(spec.to!.x, "Callout x")), y: Math.max(mm(spec.from!.y, "Callout y"), mm(spec.to!.y, "Callout y")) };
+    const { min, max } = bounds;
     const useCustomPoly = polygon !== undefined && polygon.length >= 3 && !isAxisAlignedRectPolygon(polygon, 1.0);
     const resolved = onWorking(ctx, "documents.callout", (model) => {
       const owner = viewIn(model, spec.view, "view");
@@ -3666,12 +3680,13 @@ export const documents = {
     const linked = changes.references === undefined ? undefined : viewReferencesPatch(ctx, viewId, changes.references);
     const cropPolygon =
       changes.cropPolygon === undefined ? undefined : changes.cropPolygon === null ? null : planPolyMm(changes.cropPolygon, "Crop polygon");
+    const { viewTemplate } = changes;
     const resolvedTemplateId =
-      changes.viewTemplate === undefined
+      viewTemplate === undefined
         ? undefined
-        : changes.viewTemplate === null
+        : viewTemplate === null
           ? null
-          : onWorking(ctx, "documents.setView", (m) => viewTemplateIn(m, changes.viewTemplate!).id);
+          : onWorking(ctx, "documents.setView", (m) => viewTemplateIn(m, viewTemplate).id);
     const props = {
         ...(resolvedTemplateId !== undefined ? { viewTemplateId: resolvedTemplateId } : {}),
         ...(changes.discipline !== undefined ? { discipline: changes.discipline } : {}),
@@ -3727,13 +3742,7 @@ export const documents = {
   },
   /** Updates a live diagram view in place (merging `hints` such as `compact` / `maxWidthMm`, plus optional name/discipline/browserGroup/sortOrder). */
   setDiagram(ctx: ScriptContext, viewRef: string, spec: SetDiagramSpec): SetDiagramResult {
-    const view = onWorking(ctx, "documents.setDiagram", (model) => {
-      const v = viewIn(model, viewRef, "diagram view");
-      if (!v.props?.diagram) {
-        throw new ScriptRunError(`View "${v.name}" is not a live diagram view (no props.diagram).`);
-      }
-      return v;
-    });
+    const { view } = onWorking(ctx, "documents.setDiagram", (model) => diagramViewIn(model, viewRef));
     if (spec.name !== undefined && spec.name !== view.name) {
       ctx.edit({ type: "rename_view", viewId: view.id, name: spec.name });
     }
@@ -3750,13 +3759,12 @@ export const documents = {
       });
     }
     return onWorking(ctx, "documents.setDiagram", (model) => {
-      const updated = viewIn(model, view.id, "diagram view");
-      const diag = updated.props!.diagram!;
+      const { view: updated, diagram } = diagramViewIn(model, view.id);
       return {
         viewId: updated.id,
         name: updated.name,
-        kind: diag.kind,
-        hints: diag.hints ?? {},
+        kind: diagram.kind,
+        hints: diagram.hints ?? {},
       };
     });
   },
@@ -3778,7 +3786,7 @@ export const documents = {
         (e): e is ViewTemplateElement => e.kind === "view_template" && !e.deleted && e.name.trim().toLowerCase() === lower,
       ) ?? null;
     });
-    const props = toTemplateProps(spec) as unknown as Parameters<typeof ctx.edit>[0] extends { type: "create_view_template"; props: infer P } ? P : never;
+    const props = toTemplateProps(spec);
     if (existing) {
       ctx.edit({
         type: "update_view_template",
@@ -5592,14 +5600,13 @@ export const documents = {
       readonly detailViewId?: string | null;
     },
   ): void {
-    const existing = onWorking(ctx, "documents.updateTag", (m) => {
+    const cur = onWorking(ctx, "documents.updateTag", (m) => {
       const el = m.elements[tagId];
       if (!el || el.kind !== "drawing_item" || el.shape !== "tag" || !el.tag) {
         throw new ScriptRunError(`No tag "${tagId}" on this model.`);
       }
-      return el;
+      return el.tag;
     });
-    const cur = existing.tag!;
     const nextTag: Record<string, unknown> = {
       ...cur,
       ...(changes.element !== undefined ? { elementId: changes.element } : {}),
@@ -5763,10 +5770,10 @@ export const documents = {
         }
       }
       const overlaps: { readonly a: string; readonly b: string; readonly overlapAreaMm2: number }[] = [];
-      for (let i = 0; i < labels.length; i++) {
-        for (let j = i + 1; j < labels.length; j++) {
-          const a = labels[i]!;
-          const b = labels[j]!;
+      const later = new Set(labels);
+      for (const a of labels) {
+        later.delete(a);
+        for (const b of later) {
           const ox = Math.min(a.box.maxX, b.box.maxX) - Math.max(a.box.minX, b.box.minX);
           const oy = Math.min(a.box.maxY, b.box.maxY) - Math.max(a.box.minY, b.box.minY);
           if (ox > 0.1 && oy > 0.1) {
@@ -5871,15 +5878,13 @@ export const documents = {
       });
       return;
     }
-    const existing = onWorking(ctx, "documents.updateKeynoteList", (m) => {
+    const cur = onWorking(ctx, "documents.updateKeynoteList", (m) => {
       const el = m.elements[itemId];
       if (!el || el.kind !== "drawing_item" || el.shape !== "field_block" || el.block?.table?.kind !== "keynotes") {
         throw new Error(`No live keynote list drawing item "${itemId}" in the script's reads.`);
       }
-      return el.block;
+      return el.block.table;
     });
-    const cur = existing.table!;
-    if (cur.kind !== "keynotes") throw new Error(`Drawing item "${itemId}" is not a keynote list block.`);
     const nextKeyBadge = changes.keyBadge !== undefined ? changes.keyBadge : cur.keyBadge;
     const nextShowGroups = changes.showGroups !== undefined ? changes.showGroups : cur.showGroups;
     const nextShowColumnHeaders = changes.showColumnHeaders !== undefined ? changes.showColumnHeaders : cur.showColumnHeaders;
@@ -6123,15 +6128,13 @@ export const documents = {
     itemId: string,
     changes: Omit<PlaceLegendOptions, "id" | "textSize" | "graphics"> & { readonly graphics?: SheetTableGraphics | null },
   ): void {
-    const existing = onWorking(ctx, "documents.updateLegend", (m) => {
+    const cur = onWorking(ctx, "documents.updateLegend", (m) => {
       const el = m.elements[itemId];
       if (!el || el.kind !== "drawing_item" || el.shape !== "field_block" || el.block?.table?.kind !== "legend") {
         throw new Error(`No live legend drawing item "${itemId}" in the script's reads.`);
       }
-      return el.block;
+      return el.block.table;
     });
-    const cur = existing.table!;
-    if (cur.kind !== "legend") throw new Error(`Drawing item "${itemId}" is not a legend block.`);
     const { graphics: graphicsChange, ...restChanges } = changes;
     const merged = { ...cur, ...restChanges };
     const nextGraphics = graphicsChange === null ? undefined : graphicsChange !== undefined ? graphicsChange : cur.graphics;
@@ -6206,15 +6209,15 @@ export const documents = {
     itemId: string,
     changes: Pick<PlaceCalcBlockOptions, "title" | "subjectId" | "useBuiltinFallback" | "options"> & { readonly graphics?: SheetTableGraphics | null },
   ): void {
-    const existing = onWorking(ctx, "documents.updateCalcBlock", (m) => {
+    const calc = onWorking(ctx, "documents.updateCalcBlock", (m) => {
       const el = m.elements[itemId];
       if (!el || el.kind !== "drawing_item" || el.shape !== "field_block" || !el.block?.calc) {
         throw new Error(`No live calculation block "${itemId}" in the script's reads.`);
       }
-      return el.block;
+      return el.block.calc;
     });
     const nextOptions: Record<string, string | number | boolean> = {
-      ...((existing.calc?.options ?? {}) as Record<string, string | number | boolean>),
+      ...((calc.options ?? {}) as Record<string, string | number | boolean>),
       ...((changes.options ?? {}) as Record<string, string | number | boolean>),
       ...(changes.useBuiltinFallback !== undefined ? { useBuiltinFallback: changes.useBuiltinFallback } : {}),
     };
@@ -6224,7 +6227,7 @@ export const documents = {
       ...(changes.title !== undefined ? { title: changes.title } : {}),
       ...(changes.subjectId !== undefined ? { subjectId: changes.subjectId } : {}),
       calc: {
-        template: existing.calc!.template,
+        template: calc.template,
         ...(Object.keys(nextOptions).length > 0 ? { options: nextOptions } : {}),
       },
       ...(changes.graphics !== undefined ? { graphics: changes.graphics } : {}),
@@ -6350,10 +6353,10 @@ export const documents = {
           { min: { x: box.xMm, y: box.yMm }, max: { x: box.xMm + box.widthMm, y: box.yMm + box.heightMm } },
         ],
       }));
-      for (let i = 0; i < occupied.length; i++) {
-        for (let j = i + 1; j < occupied.length; j++) {
-          const a = occupied[i]!;
-          const b = occupied[j]!;
+      const later = new Set(occupied);
+      for (const a of occupied) {
+        later.delete(a);
+        for (const b of later) {
           const hit = printedIntersection(a.boxes, b.boxes);
           if (hit) overlaps.push({ a: a.id, b: b.id, overlapAreaMm2: r2(hit.areaMm2) });
         }
@@ -6678,11 +6681,11 @@ export const documents = {
         throw new ScriptRunError(`Level "${ref}" was not found.`);
       };
       const firstLevelId = (): ElementId => {
-        const levels = Object.values(model.elements)
+        const [lowest] = Object.values(model.elements)
           .filter((el): el is Extract<typeof el, { kind: "level" }> => el.kind === "level")
           .sort((a, b) => a.elevationMm - b.elevationMm);
-        if (levels.length === 0) throw new ScriptRunError("Create at least one level before linking a CAD underlay.");
-        return levels[0]!.id;
+        if (!lowest) throw new ScriptRunError("Create at least one level before linking a CAD underlay.");
+        return lowest.id;
       };
 
       let levelId: ElementId;

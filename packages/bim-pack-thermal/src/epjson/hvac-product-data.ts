@@ -60,6 +60,8 @@ export const HVAC_RATING_PARAMS = {
   economizerHighLimitBtuLb: "economizer_high_limit_btu_lb",
 } as const;
 
+type HvacRatingParam = (typeof HVAC_RATING_PARAMS)[keyof typeof HVAC_RATING_PARAMS];
+
 /** A part parameter definition, the shape `PartTypeDefinition.typeParams` stores. */
 export interface HvacRatingParamDef {
   readonly name: string;
@@ -71,25 +73,28 @@ export interface HvacRatingParamDef {
   readonly choices?: readonly string[];
 }
 
-/** Every typed rating parameter with its label and unit, in the order a schedule lists them. */
-export const HVAC_RATING_PARAM_DEFS: readonly HvacRatingParamDef[] = [
-  { name: HVAC_RATING_PARAMS.heatingType, label: "Heating type", kind: "choice", choices: HVAC_HEATING_TYPES },
-  { name: HVAC_RATING_PARAMS.coolingCapacityBtuh, label: "Rated cooling capacity (AHRI, net)", kind: "number", unit: "btuh", min: 0 },
-  { name: HVAC_RATING_PARAMS.heatingCapacityBtuh, label: "Rated heating capacity (output)", kind: "number", unit: "btuh", min: 0 },
-  { name: HVAC_RATING_PARAMS.supplementalHeatKw, label: "Supplemental electric heat", kind: "number", unit: "kw", min: 0 },
-  { name: HVAC_RATING_PARAMS.airflowCfm, label: "Rated supply airflow", kind: "number", unit: "cfm", min: 0 },
-  { name: HVAC_RATING_PARAMS.outdoorAirCfm, label: "Outdoor airflow", kind: "number", unit: "cfm", min: 0 },
-  { name: HVAC_RATING_PARAMS.heatingOutdoorAirCfm, label: "Outdoor airflow, heating", kind: "number", unit: "cfm", min: 0 },
-  { name: HVAC_RATING_PARAMS.seer2, label: "SEER2", kind: "number", unit: "none", min: 0, max: 60 },
-  { name: HVAC_RATING_PARAMS.eer2, label: "EER2", kind: "number", unit: "none", min: 0, max: 40 },
-  { name: HVAC_RATING_PARAMS.hspf2, label: "HSPF2", kind: "number", unit: "none", min: 0, max: 20 },
-  { name: HVAC_RATING_PARAMS.eer, label: "EER (AHRI 310/380 or 340/360)", kind: "number", unit: "none", min: 0, max: 40 },
-  { name: HVAC_RATING_PARAMS.cop47, label: "Heating COP at 47 °F", kind: "number", unit: "none", min: 0, max: 10 },
-  { name: HVAC_RATING_PARAMS.afue, label: "AFUE / thermal efficiency", kind: "number", unit: "percent", min: 0, max: 100 },
-  { name: HVAC_RATING_PARAMS.economizer, label: "Air-side economizer", kind: "boolean" },
-  { name: HVAC_RATING_PARAMS.economizerHighLimitF, label: "Economizer high limit, outdoor dry bulb (°F)", kind: "number", unit: "none", min: 0, max: 100 },
-  { name: HVAC_RATING_PARAMS.economizerHighLimitBtuLb, label: "Economizer high limit, outdoor enthalpy (Btu/lb)", kind: "number", unit: "none", min: 0, max: 60 },
-];
+/** Each typed rating parameter's label and unit, in the order a schedule lists them. */
+export const HVAC_RATING_DEFS: Readonly<Record<HvacRatingParam, Omit<HvacRatingParamDef, "name">>> = {
+  [HVAC_RATING_PARAMS.heatingType]: { label: "Heating type", kind: "choice", choices: HVAC_HEATING_TYPES },
+  [HVAC_RATING_PARAMS.coolingCapacityBtuh]: { label: "Rated cooling capacity (AHRI, net)", kind: "number", unit: "btuh", min: 0 },
+  [HVAC_RATING_PARAMS.heatingCapacityBtuh]: { label: "Rated heating capacity (output)", kind: "number", unit: "btuh", min: 0 },
+  [HVAC_RATING_PARAMS.supplementalHeatKw]: { label: "Supplemental electric heat", kind: "number", unit: "kw", min: 0 },
+  [HVAC_RATING_PARAMS.airflowCfm]: { label: "Rated supply airflow", kind: "number", unit: "cfm", min: 0 },
+  [HVAC_RATING_PARAMS.outdoorAirCfm]: { label: "Outdoor airflow", kind: "number", unit: "cfm", min: 0 },
+  [HVAC_RATING_PARAMS.heatingOutdoorAirCfm]: { label: "Outdoor airflow, heating", kind: "number", unit: "cfm", min: 0 },
+  [HVAC_RATING_PARAMS.seer2]: { label: "SEER2", kind: "number", unit: "none", min: 0, max: 60 },
+  [HVAC_RATING_PARAMS.eer2]: { label: "EER2", kind: "number", unit: "none", min: 0, max: 40 },
+  [HVAC_RATING_PARAMS.hspf2]: { label: "HSPF2", kind: "number", unit: "none", min: 0, max: 20 },
+  [HVAC_RATING_PARAMS.eer]: { label: "EER (AHRI 310/380 or 340/360)", kind: "number", unit: "none", min: 0, max: 40 },
+  [HVAC_RATING_PARAMS.cop47]: { label: "Heating COP at 47 °F", kind: "number", unit: "none", min: 0, max: 10 },
+  [HVAC_RATING_PARAMS.afue]: { label: "AFUE / thermal efficiency", kind: "number", unit: "percent", min: 0, max: 100 },
+  [HVAC_RATING_PARAMS.economizer]: { label: "Air-side economizer", kind: "boolean" },
+  [HVAC_RATING_PARAMS.economizerHighLimitF]: { label: "Economizer high limit, outdoor dry bulb (°F)", kind: "number", unit: "none", min: 0, max: 100 },
+  [HVAC_RATING_PARAMS.economizerHighLimitBtuLb]: { label: "Economizer high limit, outdoor enthalpy (Btu/lb)", kind: "number", unit: "none", min: 0, max: 60 },
+};
+
+/** Every typed rating parameter with its name, in the same order. */
+export const HVAC_RATING_PARAM_DEFS: readonly HvacRatingParamDef[] = Object.entries(HVAC_RATING_DEFS).map(([name, def]) => ({ name, ...def }));
 
 /** How to set the heating type on a part type, quoted in every refusal. */
 export const HEATING_TYPE_HOW_TO =

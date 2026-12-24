@@ -347,6 +347,9 @@ const linkedSurfaceSourceSchema = z.object({
   storeys: z.array(z.object({ name: z.string().max(200), elevationMm: z.number().finite() })).max(500).optional(),
 });
 
+/** One saved changeset of `reads.undo`: its envelope, never each element. */
+const undoChangesetSchema = z.custom<Changeset>((v) => typeof v === "object" && v !== null && typeof (v as { revision?: unknown }).revision === "number");
+
 /** For reading a slice a host sent (the runner's input). Elements and settings stay the kernel's to check when commands run. */
 export const modelSliceSchema = z.object({
   format: z.literal(SLICE_FORMAT),
@@ -385,7 +388,7 @@ export const modelSliceSchema = z.object({
   undo: z.union([
     z.object({
       actorId: z.string().min(1).max(300),
-      history: z.array(z.custom<Changeset>((v) => typeof v === "object" && v !== null && typeof (v as { revision?: unknown }).revision === "number")).max(MAX_SLICE_UNDO_CHANGESETS),
+      history: z.array(undoChangesetSchema).max(MAX_SLICE_UNDO_CHANGESETS),
     }),
     z.object({ refused: z.string().min(1).max(2000) }),
   ]).optional(),
@@ -909,7 +912,7 @@ function historyForSlice(cs: Changeset, includePrivateNotes: boolean): Changeset
   if (includePrivateNotes && !cs.privateNoteOrigin) return cs;
   const frame = JSON.stringify(cs);
   const visible = withoutInternalNotesOnWire(frame, includePrivateNotes);
-  return visible === frame ? cs : JSON.parse(visible) as Changeset;
+  return visible === frame ? cs : undoChangesetSchema.parse(JSON.parse(visible));
 }
 
 /**

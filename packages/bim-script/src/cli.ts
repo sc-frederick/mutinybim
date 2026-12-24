@@ -1,4 +1,6 @@
 import { assemblePackage, contentHashOf, makeItem, markRegistryVersion, checkPackageDraft, PACKAGE_MANIFEST_PATH, readManifestJson, packPackageTgz, parseItem, publishToRegistry, type PackageCodec, type RegistryStore } from "@permitzip/bim-library";
+import { KIND_IDS } from "@permitzip/bim-units";
+import { z } from "zod";
 import { checkScriptOutput } from "./check";
 import { runScript } from "./context";
 import { resolveValues, type ScriptDefinition } from "./define";
@@ -55,6 +57,16 @@ function flags(args: readonly string[]): { positional: string[]; named: Map<stri
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 const jsonBytes = (v: unknown) => new TextEncoder().encode(`${JSON.stringify(v, null, 2)}\n`);
 
+const givenValueSchema = z.union([z.string(), z.number(), z.boolean(), z.looseObject({ kind: z.enum(KIND_IDS), value: z.number() })], 'must be text, a number, true, false or a measure such as {"kind":"length","value":1.2}');
+const givenValuesSchema = z.record(z.string(), givenValueSchema.nullable(), "must be a JSON object of parameter values");
+
+/** The `--values` flag: what each parameter is given. A null leaves the parameter to its preset or default. */
+function givenValues(json: string) {
+  const parsed = givenValuesSchema.safeParse(JSON.parse(json));
+  if (!parsed.success) throw new Error(parsed.error.issues.map((i) => `${["--values", ...i.path].join(" ")} ${i.message}`).join("; ") + ".");
+  return parsed.data;
+}
+
 async function readSlice(io: CliIo, path: string | undefined): Promise<ModelSlice> {
   if (!path) throw new Error("--slice <slice.json> is required.");
   const parsed = modelSliceSchema.safeParse(JSON.parse(text(await io.readFile(path))));
@@ -92,7 +104,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       if (!parsed.ok || parsed.item.type !== "script") throw new Error(`${path} isn't a library script item.`);
       const script = parsed.item.body;
       const definition = await io.loadScript(script.source);
-      const values = resolveValues(definition.manifest, named.has("values") ? (JSON.parse(named.get("values") ?? "{}") as Record<string, string | number | boolean>) : {}, named.get("preset"));
+      const values = resolveValues(definition.manifest, givenValues(named.get("values") ?? "{}"), named.get("preset"));
       const output = await runScript(definition, { slice: await readSlice(io, named.get("slice")), values, scriptHash: contentHashOf(makeItem("script", script)) });
       const out = named.get("out");
       if (out) await io.writeFile(out, jsonBytes(output));
