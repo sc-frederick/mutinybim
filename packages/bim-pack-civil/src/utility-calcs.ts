@@ -1,4 +1,5 @@
 import { elementsOfKind, spaceAreaM2, type ModelState, type Space } from "@permitzip/bim-kernel";
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
 import { defineCalc, harmonPeakingFactor, type CalcOutput } from "@permitzip/bim-pack/runtime";
 import { z } from "zod";
 import { MANNING_EQUATION, type CivilCitation } from "./citations";
@@ -575,9 +576,7 @@ export function computeUtilityDemand(
           let areaM2 = typeof rm.areaSqM === "number" && Number.isFinite(rm.areaSqM) && rm.areaSqM > 0 ? rm.areaSqM : 0;
           if (areaM2 <= 0 && Array.isArray(rm.outline) && rm.outline.length >= 3) {
             let areaMm2 = 0;
-            for (let i = 0; i < rm.outline.length; i++) {
-              const a = rm.outline[i]!;
-              const b = rm.outline[(i + 1) % rm.outline.length]!;
+            for (const [a, b] of closedEdges(rm.outline)) {
               areaMm2 += a.x * b.y - b.x * a.y;
             }
             areaM2 = Math.abs(areaMm2) * 0.5 / 1e6;

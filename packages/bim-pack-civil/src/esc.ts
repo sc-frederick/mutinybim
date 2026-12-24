@@ -11,6 +11,7 @@ import {
   type Vec2,
   type Zone,
 } from "@permitzip/bim-kernel";
+import { polylineEdges } from "@permitzip/bim-kernel/sequences";
 import { defineCalc, type CalcOutput, type CalcValue, type RuleContext, type RuleDef } from "@permitzip/bim-pack/runtime";
 import { readFeatureLines, resolveFeatureLinePoints } from "./feature-lines";
 import { CIVIL_CLASS, CIVIL_PACK_ID } from "./ids";
@@ -71,11 +72,8 @@ function strVal(values: Readonly<Record<string, unknown>> | undefined, key: stri
 function polylineLengthFt(pts: readonly Vec2[], closed: boolean): number {
   if (pts.length < 2) return 0;
   let sumMm = 0;
-  for (let i = 1; i < pts.length; i++) {
-    sumMm += Math.hypot(pts[i]!.x - pts[i - 1]!.x, pts[i]!.y - pts[i - 1]!.y);
-  }
-  if (closed && pts.length >= 3) {
-    sumMm += Math.hypot(pts[0]!.x - pts[pts.length - 1]!.x, pts[0]!.y - pts[pts.length - 1]!.y);
+  for (const [a, b] of polylineEdges(pts, closed && pts.length >= 3)) {
+    sumMm += Math.hypot(b.x - a.x, b.y - a.y);
   }
   return sumMm / MM_PER_FT;
 }

@@ -579,6 +579,35 @@ describe("IMPORT_LANDXML_PIPE_NETWORKS_COMMAND & round-trip export", () => {
     expect(reimported.networks[0]!.pipes[0]!.endInvertMm).toBeCloseTo(96.5 * FT_MM, 1);
   });
 
+  it("joins the three segments of a pipe with a tiny side offset at its two elbows, in order", () => {
+    const xml = `<?xml version="1.0"?>
+      <LandXML version="1.2">
+        <Units><Imperial linearUnit="foot" diameterUnit="inch"/></Units>
+        <PipeNetworks>
+          <PipeNetwork name="Storm" pipeNetType="storm">
+            <Structs>
+              <Struct name="A" desc="Storm Inlet"><Center>0 0</Center></Struct>
+              <Struct name="B" desc="Storm Manhole"><Center>0.2 120</Center></Struct>
+            </Structs>
+            <Pipes>
+              <Pipe name="P" refStart="A" refEnd="B"><CircPipe diameter="4" material="PVC"/></Pipe>
+            </Pipes>
+          </PipeNetwork>
+        </PipeNetworks>
+      </LandXML>`;
+    const elements = Object.values(commit(empty(), { type: IMPORT_LANDXML_PIPE_NETWORKS, landXml: xml }).model.elements);
+    const parts = elements.filter((el) => el.kind === "part");
+    const segments = elements.filter((el) => el.kind === "run_segment");
+    const elbows = elements.filter((el) => el.kind === "run_fitting");
+    expect(segments.map((s) => s.id.slice(-3))).toEqual(["-s1", "-s2", "-s3"]);
+    const [a, b] = parts.map((p) => p.id);
+    const [s1, s2, s3] = segments.map((s) => s.id);
+    const [e1, e2] = elbows.map((e) => e.id);
+    expect(segments.map((s) => [s.links.start?.elementId, s.links.end?.elementId])).toEqual([[a, e1], [e1, e2], [e2, b]]);
+    expect(elbows.map((e) => e.ports.map((p) => p.link?.elementId))).toEqual([[s1, s2], [s2, s3]]);
+    expect(parts.map((p) => Object.values(p.links ?? {}).map((link) => link.elementId))).toEqual([[s1], [s3]]);
+  });
+
   it("round-trips exportLandXmlPipeNetworks -> parseLandXmlPipeNetworks preserving networks, coords, diameters, inverts, surfaces & alignments", () => {
     // Seed a grading surface + all 3 utility networks + alignment in one model
     const surfaceXml = `<?xml version="1.0"?>

@@ -1,5 +1,6 @@
 import { to } from "@permitzip/bim-units";
 import type { PlanGraphic, Vec2 } from "@permitzip/bim-kernel";
+import { last, polylineEdges } from "@permitzip/bim-kernel/sequences";
 import type { GradingSurface, TinFace } from "./surfaces";
 
 /**
@@ -162,64 +163,60 @@ function ptKey(p: Vec2): string {
 
 function chainContourSegments(segments: readonly [Vec2, Vec2][]): { readonly points: Vec2[]; readonly closed: boolean }[] {
   if (segments.length === 0) return [];
-  const adj = new Map<string, number[]>();
-  const addAdj = (k: string, idx: number): void => {
+  const links = segments.map(([a, b]) => ({ a, b, used: false }));
+  type Link = (typeof links)[number];
+  const adj = new Map<string, Link[]>();
+  const addAdj = (k: string, link: Link): void => {
     const list = adj.get(k);
-    if (list) list.push(idx);
-    else adj.set(k, [idx]);
+    if (list) list.push(link);
+    else adj.set(k, [link]);
   };
 
-  for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i]!;
-    addAdj(ptKey(seg[0]), i);
-    addAdj(ptKey(seg[1]), i);
+  for (const link of links) {
+    addAdj(ptKey(link.a), link);
+    addAdj(ptKey(link.b), link);
   }
 
-  const used = new Uint8Array(segments.length);
   const chains: { readonly points: Vec2[]; readonly closed: boolean }[] = [];
 
-  const nextFrom = (endPt: Vec2): { readonly segIdx: number; readonly nextPt: Vec2 } | null => {
+  const nextFrom = (endPt: Vec2): { readonly link: Link; readonly nextPt: Vec2 } | null => {
     const candidates = adj.get(ptKey(endPt));
     if (!candidates) return null;
-    for (const idx of candidates) {
-      if (used[idx]) continue;
-      const seg = segments[idx]!;
-      const d0 = Math.hypot(seg[0].x - endPt.x, seg[0].y - endPt.y);
-      const d1 = Math.hypot(seg[1].x - endPt.x, seg[1].y - endPt.y);
-      if (d0 <= 2) return { segIdx: idx, nextPt: seg[1] };
-      if (d1 <= 2) return { segIdx: idx, nextPt: seg[0] };
+    for (const link of candidates) {
+      if (link.used) continue;
+      const d0 = Math.hypot(link.a.x - endPt.x, link.a.y - endPt.y);
+      const d1 = Math.hypot(link.b.x - endPt.x, link.b.y - endPt.y);
+      if (d0 <= 2) return { link, nextPt: link.b };
+      if (d1 <= 2) return { link, nextPt: link.a };
     }
     return null;
   };
 
-  for (let i = 0; i < segments.length; i++) {
-    if (used[i]) continue;
-    used[i] = 1;
-    const seed = segments[i]!;
-    const pts: Vec2[] = [seed[0], seed[1]];
+  for (const seed of links) {
+    if (seed.used) continue;
+    seed.used = true;
+    let { a: head, b: tail } = seed;
+    const pts: Vec2[] = [head, tail];
 
     for (;;) {
-      const tail = pts[pts.length - 1]!;
       const step = nextFrom(tail);
       if (!step) break;
-      used[step.segIdx] = 1;
+      step.link.used = true;
       pts.push(step.nextPt);
+      tail = step.nextPt;
     }
 
     const prefix: Vec2[] = [];
-    let head = pts[0]!;
     for (;;) {
       const step = nextFrom(head);
       if (!step) break;
-      used[step.segIdx] = 1;
+      step.link.used = true;
       prefix.push(step.nextPt);
       head = step.nextPt;
     }
 
     const full = prefix.length > 0 ? [...prefix.reverse(), ...pts] : pts;
-    const first = full[0]!;
-    const last = full[full.length - 1]!;
-    const closed = full.length >= 4 && Math.hypot(first.x - last.x, first.y - last.y) <= 2;
+    const closed = full.length >= 4 && Math.hypot(head.x - tail.x, head.y - tail.y) <= 2;
     if (closed) full.pop();
     chains.push({ points: full, closed });
   }
@@ -227,30 +224,20 @@ function chainContourSegments(segments: readonly [Vec2, Vec2][]): { readonly poi
   return chains;
 }
 
+function hasThreePoints(points: readonly Vec2[]): points is readonly [Vec2, Vec2, Vec2, ...Vec2[]] {
+  return points.length >= 3;
+}
+
 function chaikinSmooth(points: readonly Vec2[], closed: boolean, passes: number): Vec2[] {
-  if (passes <= 0 || points.length < 3) return [...points];
+  if (passes <= 0 || !hasThreePoints(points)) return [...points];
   let curr = [...points];
   for (let pass = 0; pass < passes; pass++) {
-    const next: Vec2[] = [];
-    const n = curr.length;
-    if (closed) {
-      for (let i = 0; i < n; i++) {
-        const a = curr[i]!;
-        const b = curr[(i + 1) % n]!;
-        next.push({ x: 0.75 * a.x + 0.25 * b.x, y: 0.75 * a.y + 0.25 * b.y });
-        next.push({ x: 0.25 * a.x + 0.75 * b.x, y: 0.25 * a.y + 0.75 * b.y });
-      }
-    } else {
-      next.push(curr[0]!);
-      for (let i = 0; i < n - 1; i++) {
-        const a = curr[i]!;
-        const b = curr[i + 1]!;
-        next.push({ x: 0.75 * a.x + 0.25 * b.x, y: 0.75 * a.y + 0.25 * b.y });
-        next.push({ x: 0.25 * a.x + 0.75 * b.x, y: 0.25 * a.y + 0.75 * b.y });
-      }
-      next.push(curr[n - 1]!);
-    }
-    curr = next;
+    const cuts = polylineEdges(curr, closed).flatMap(([a, b]) => [
+      { x: 0.75 * a.x + 0.25 * b.x, y: 0.75 * a.y + 0.25 * b.y },
+      { x: 0.25 * a.x + 0.75 * b.x, y: 0.25 * a.y + 0.75 * b.y },
+    ]);
+    // An open line keeps its own ends.
+    curr = closed ? cuts : [points[0], ...cuts, last(points)];
   }
   return curr;
 }
@@ -258,10 +245,7 @@ function chaikinSmooth(points: readonly Vec2[], closed: boolean, passes: number)
 function polylineLength(points: readonly Vec2[], closed: boolean): number {
   if (points.length < 2) return 0;
   let total = 0;
-  const count = closed ? points.length : points.length - 1;
-  for (let i = 0; i < count; i++) {
-    const a = points[i]!;
-    const b = points[(i + 1) % points.length]!;
+  for (const [a, b] of polylineEdges(points, closed)) {
     total += Math.hypot(b.x - a.x, b.y - a.y);
   }
   return total;
@@ -273,16 +257,14 @@ function pointAndTangentAtDistance(
   targetDist: number,
 ): { readonly at: Vec2; readonly rotationDeg: number } | null {
   if (points.length < 2) return null;
-  const count = closed ? points.length : points.length - 1;
+  const edges = polylineEdges(points, closed);
   let acc = 0;
-  for (let i = 0; i < count; i++) {
-    const a = points[i]!;
-    const b = points[(i + 1) % points.length]!;
+  for (const [i, [a, b]] of edges.entries()) {
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const len = Math.hypot(dx, dy);
     if (len < 1e-6) continue;
-    if (acc + len >= targetDist || i === count - 1) {
+    if (acc + len >= targetDist || i === edges.length - 1) {
       const t = Math.max(0, Math.min(1, (targetDist - acc) / len));
       return {
         at: { x: a.x + t * dx, y: a.y + t * dy },

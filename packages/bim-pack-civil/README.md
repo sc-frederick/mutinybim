@@ -110,12 +110,10 @@ the mesh lives on the add-on's element instead of a kernel type:
 - `kernel.surface_face` is a horizontal building face (a slab, a ceiling), not terrain.
 - bim-units has the international foot and no US survey foot. Conversion at import is the
   workaround; adding `ftUS` would be a units change, not this slice.
-- Merging the kind into `AddOnElementTypes` would put `civil.grading_surface` on
-  `ElementKind`. The kernel's `ELEMENT_KINDS` list is exhaustive (`MissingKind extends never`
-  in `registry/element-kinds.ts`), and a kernel test builds a `Record<ElementKind, …>`.
-  Either change is a kernel edit, so this slice doesn't merge the kind. The record is stored
-  as a kind the kernel keeps without naming, which is what `elementKindsInForce` already says
-  to do.
+- The record is stored as a kind the kernel keeps without naming (`elementKindsInForce`). The
+  add-on merges its kinds into `AddOnElementTypes`, so code can match on `kind`. Matching says
+  nothing about the other fields, which stay `unknown` until the kind's decoder has read them
+  (`src/stored-record.ts`).
 
 There is no kernel command that writes an arbitrary add-on shape, so the pack command writes
 the record itself through the published edit path (`draftElements` / `finish`). Creating one
