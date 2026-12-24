@@ -1554,76 +1554,9 @@
       "count": 2
     }
   },
-  "packages/bim-kernel/src/part-model/closure-solve.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
   "packages/bim-kernel/src/part-model/connector-placement.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 18
-    }
-  },
-  "packages/bim-kernel/src/part-model/engine.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
-    }
-  },
-  "packages/bim-kernel/src/part-model/mat4.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/part-model/mesh-file.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 33
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/part-model/motion.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 26
-    }
-  },
-  "packages/bim-kernel/src/part-model/nonpart-travel-obstacles.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 18
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/part-model/resolve-2.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    },
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
-  "packages/bim-kernel/src/part-model/rigid-contact.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 26
-    },
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
-  "packages/bim-kernel/src/part-model/sections.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-kernel/src/part-model/travel-contact.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 4
-    }
-  },
-  "packages/bim-kernel/src/part-model/unit-gate.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
+      "count": 9
     }
   },
   "packages/bim-kernel/src/partition.ts": {
@@ -1706,7 +1639,7 @@
   },
   "packages/bim-kernel/src/reference-geometry/mesh-outline.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 40
+      "count": 9
     }
   },
   "packages/bim-kernel/src/registry/kind-row-faces.ts": {

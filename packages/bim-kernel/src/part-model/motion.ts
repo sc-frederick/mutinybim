@@ -1,4 +1,6 @@
 import type { TriangleMesh, Vec3Tuple } from "@permitzip/bim-geometry";
+import { ringNeighbours } from "../sequences";
+import { forEachTriple } from "../triples";
 import type { PartSweep } from "./clearance";
 import { partMeshProvider } from "./mesh-provider";
 import { apply, boxCorners } from "./resolve-2";
@@ -34,14 +36,14 @@ export function escapingRestBounds(drawnKey: string, bodies: readonly ResolvedBo
     // it is inside their aggregate box. Enclose those vertices without filling the rest.
     const min: [number, number, number] = [Infinity, Infinity, Infinity];
     const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < mesh.positions.length; i += 3) {
-      const point: Vec3Tuple = [mesh.positions[i]!, mesh.positions[i + 1]!, mesh.positions[i + 2]!];
-      if (body.drawnBounds.some((b) => axes.every((a) => b.min[a] <= point[a] && point[a] <= b.max[a]))) continue;
+    forEachTriple(mesh.positions, (x, y, z) => {
+      const point: Vec3Tuple = [x, y, z];
+      if (body.drawnBounds.some((b) => axes.every((a) => b.min[a] <= point[a] && point[a] <= b.max[a]))) return;
       for (const a of axes) {
         min[a] = Math.min(min[a], point[a]);
         max[a] = Math.max(max[a], point[a]);
       }
-    }
+    });
     if (min[0] < Infinity) out.set(body.id, [...body.drawnBounds, { min, max }]);
   }
   return out;
@@ -79,12 +81,9 @@ export function sweepWitnessPrisms(state: SweepState): Array<readonly [Vec3Tuple
     const [ring] = loops;
     if (loops.length !== 1 || ring?.length !== 4) continue;
     // Four non-zero edges, alternating between the U and V axes, form a rectangle.
-    if (!ring.every(([u, v], i) => {
-      const [x, y] = ring[(i + 1) % ring.length]!;
-      const [nextX, nextY] = ring[(i + 2) % ring.length]!;
-      return (u === x && v !== y && nextX !== x && nextY === y) ||
-        (v === y && u !== x && nextY !== y && nextX === x);
-    })) continue;
+    if (!ringNeighbours(ring).every(([[u, v], [x, y], [nextX, nextY]]) =>
+      (u === x && v !== y && nextX !== x && nextY === y) ||
+        (v === y && u !== x && nextY !== y && nextX === x))) continue;
     const at = (h: number) => ring.map(([u, v]) => apply(body.transform, inFrame(frame, u, v, h)));
     prisms.push([at(start), at(end)]);
   }
@@ -119,7 +118,8 @@ export function encloseSweptMeshes(bounds: SweptBounds, first: SweepState, repre
     if (!box) continue;
     const joints: ResolvedJoint[] = [];
     for (let j = carrier.get(body.id); j; j = carrier.get(j.parent)) joints.push(j);
-    const rest = ([0, 1, 2] as const).map((a) => float32Ulp(restBoxes(body, represented).reduce((m, b) => Math.max(m, Math.abs(b.min[a]), Math.abs(b.max[a])), 0)) / 2);
+    const halfUlp = (a: 0 | 1 | 2) => float32Ulp(restBoxes(body, represented).reduce((m, b) => Math.max(m, Math.abs(b.min[a]), Math.abs(b.max[a])), 0)) / 2;
+    const rest: Vec3Tuple = [halfUlp(0), halfUlp(1), halfUlp(2)];
     const lo: [number, number, number] = [...box.min];
     const hi: [number, number, number] = [...box.max];
     for (const a of [0, 1, 2] as const) {
@@ -127,7 +127,7 @@ export function encloseSweptMeshes(bounds: SweptBounds, first: SweepState, repre
       const slides = joints.some((j) => j.kind === "prismatic" && j.axis?.along[a] !== 0);
       // A rotation can mix the rest-coordinate errors. On an unchanged axis, monotonic
       // rounding of the exact extremes already accounts for the storage error.
-      const restPad = rotates ? Math.hypot(...rest) : slides ? rest[a]! : 0;
+      const restPad = rotates ? Math.hypot(...rest) : slides ? rest[a] : 0;
       lo[a] = Math.min(lo[a], Math.fround(lo[a] - restPad));
       hi[a] = Math.max(hi[a], Math.fround(hi[a] + restPad));
       min[a] = Math.min(min[a], lo[a]);
@@ -190,8 +190,7 @@ export function largestTurnDeg(states: readonly SweepState[]): number {
   for (let i = 1; i < states.length; i++) {
     const prevJoints = states[i - 1]?.joints ?? [];
     const nowJoints = states[i]?.joints ?? [];
-    for (let k = 0; k < prevJoints.length; k++) {
-      const j = prevJoints[k]!;
+    for (const [k, j] of prevJoints.entries()) {
       if (j.kind !== "revolute") continue;
       const after = nowJoints[k]?.id === j.id ? nowJoints[k] : nowJoints.find((x) => x.id === j.id);
       most = Math.max(most, jointStep(j, after));
@@ -212,50 +211,36 @@ export function sweptBounds(states: readonly SweepState[], largestTurnDeg: numbe
     readonly moves: [boolean, boolean, boolean];
     boxes: readonly Box[];
     restCorners: Vec3Tuple[];
-    readonly chainSlots: readonly number[];
     missed: number;
     before: Vec3Tuple[] | null;
   }
-  const firstState = states[0];
-  if (!firstState) return null;
-  const reach = new Map<string, Reach>();
-  const firstCarrierSlot = new Map<string, number>();
-  for (let k = 0; k < firstState.joints.length; k++) {
-    const j = firstState.joints[k]!;
-    firstCarrierSlot.set(j.child, k);
+  /** The joint that carries a body, and how far it moves to the state being read. */
+  interface Link {
+    readonly joint: ResolvedJoint;
+    readonly step: number;
   }
+  const reach = new Map<string, Reach>();
   let prev: SweepState | null = null;
-  const steps = new Array<number>(firstState.joints.length).fill(0);
-  for (let si = 0; si < states.length; si++) {
-    const state = states[si]!;
+  for (const state of states) {
+    const carriers = new Map<string, Link>();
     if (prev) {
-      const pj = prev.joints;
       const nj = state.joints;
-      for (let k = 0; k < pj.length; k++) {
-        const j = pj[k]!;
-        const after = nj[k]?.id === j.id ? nj[k] : nj.find((x) => x.id === j.id);
-        const step = jointStep(j, after);
-        steps[k] = step;
+      for (const [k, joint] of prev.joints.entries()) {
+        const after = nj[k]?.id === joint.id ? nj[k] : nj.find((x) => x.id === joint.id);
+        carriers.set(joint.child, { joint, step: jointStep(joint, after) });
       }
     }
-    for (let bi = 0; bi < state.bodies.length; bi++) {
-      const body = state.bodies[bi]!;
+    for (const body of state.bodies) {
       if (body.drawnBounds.length === 0) continue;
       let r = reach.get(body.id);
       const boxes = restBoxes(body, represented);
       if (!r) {
-        const chainSlots: number[] = [];
-        for (let slot = firstCarrierSlot.get(body.id); slot !== undefined && chainSlots.length <= firstCarrierSlot.size; ) {
-          chainSlots.push(slot);
-          slot = firstCarrierSlot.get(firstState.joints[slot]!.parent);
-        }
         r = {
           min: [Infinity, Infinity, Infinity],
           max: [-Infinity, -Infinity, -Infinity],
           moves: [false, false, false],
           boxes,
           restCorners: boxes.flatMap(boxCorners),
-          chainSlots,
           missed: 0,
           before: null,
         };
@@ -264,12 +249,9 @@ export function sweptBounds(states: readonly SweepState[], largestTurnDeg: numbe
         r.boxes = boxes;
         r.restCorners = boxes.flatMap(boxCorners);
       }
-      const rc = r.restCorners;
-      const corners = new Array<Vec3Tuple>(rc.length);
       const m = body.transform;
-      for (let ci = 0; ci < rc.length; ci++) {
-        const c = apply(m, rc[ci]!);
-        corners[ci] = c;
+      const corners = r.restCorners.map((c) => apply(m, c));
+      for (const c of corners) {
         if (c[0] < r.min[0]) r.min[0] = c[0];
         if (c[1] < r.min[1]) r.min[1] = c[1];
         if (c[2] < r.min[2]) r.min[2] = c[2];
@@ -277,13 +259,10 @@ export function sweptBounds(states: readonly SweepState[], largestTurnDeg: numbe
         if (c[1] > r.max[1]) r.max[1] = c[1];
         if (c[2] > r.max[2]) r.max[2] = c[2];
       }
-      if (r.before && prev) {
-        const pj = prev.joints;
-        const chainSlots = r.chainSlots;
-        for (let li = 0; li < chainSlots.length; li++) {
-          const slot = chainSlots[li]!;
-          const j = pj[slot]!;
-          const step = steps[slot] ?? 0;
+      if (r.before) {
+        const chain: Link[] = [];
+        for (let link = carriers.get(body.id); link && chain.length <= carriers.size; link = carriers.get(link.joint.parent)) chain.push(link);
+        for (const { joint: j, step } of chain) {
           if (j.kind === "fixed" || step === 0) continue;
           const along = j.axis?.along;
           if (!along) {
@@ -304,18 +283,14 @@ export function sweptBounds(states: readonly SweepState[], largestTurnDeg: numbe
         const baseScale = Math.max(tx, ty, tz);
         // Each turn counts its own step: two on one line can undo each other only when their values cancel exactly, which
         // two values that each read the driver needn't do between tested states (Fable r4c probe).
-        for (let ci = 0; ci < r.before.length; ci++) {
-          const c = r.before[ci]!;
+        for (const c of r.before) {
           // `path`: how far the joints so far can carry the point. `p` and `held`: a point that rides with the next joint's
           // child and the most the links so far keep the corner from it, whatever those joints do (the rigid chain's reach).
           let path = 0;
           let scale = Math.max(Math.abs(c[0]), Math.abs(c[1]), Math.abs(c[2]), baseScale);
           let p: Vec3Tuple = c;
           let held = 0;
-          for (let li = 0; li < chainSlots.length; li++) {
-            const slot = chainSlots[li]!;
-            const j = pj[slot]!;
-            const step = steps[slot] ?? 0;
+          for (const { joint: j, step } of chain) {
             const axisAt = j.axis?.at;
             scale = Math.max(scale, Math.abs(j.value ?? 0));
             if (axisAt) scale = Math.max(scale, Math.abs(axisAt[0]), Math.abs(axisAt[1]), Math.abs(axisAt[2]));
@@ -337,7 +312,7 @@ export function sweptBounds(states: readonly SweepState[], largestTurnDeg: numbe
           }
           // Conversion to radians and composition of the rigid moves round at the scale of
           // the angle times its lever arm, and of the coordinates added at each joint.
-          const roundoff = path > 0 ? 16 * Number.EPSILON * chainSlots.length * (scale + path) : 0;
+          const roundoff = path > 0 ? 16 * Number.EPSILON * chain.length * (scale + path) : 0;
           const candidate = path / 2 + roundoff;
           if (candidate > r.missed) r.missed = candidate;
         }
@@ -355,12 +330,12 @@ export function sweptBounds(states: readonly SweepState[], largestTurnDeg: numbe
   for (const [id, r] of reach) {
     missedByBody[id] = r.missed;
     missedMm = Math.max(missedMm, r.missed);
-    for (let a = 0; a < 3; a++) {
+    for (const a of [0, 1, 2] as const) {
       const grow = r.moves[a] ? r.missed : 0;
-      r.min[a] = r.min[a]! - grow;
-      r.max[a] = r.max[a]! + grow;
-      if (r.min[a]! < min[a]!) min[a] = r.min[a]!;
-      if (r.max[a]! > max[a]!) max[a] = r.max[a]!;
+      r.min[a] -= grow;
+      r.max[a] += grow;
+      if (r.min[a] < min[a]) min[a] = r.min[a];
+      if (r.max[a] > max[a]) max[a] = r.max[a];
     }
     byBody[id] = { min: r.min, max: r.max };
   }

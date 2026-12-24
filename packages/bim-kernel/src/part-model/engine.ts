@@ -1,4 +1,4 @@
-import type { ConvexPieces, Vec3Tuple, Mat4Tuple, SolidProgram, SolidStep, TriangleMesh } from "@permitzip/bim-geometry";
+import type { ConvexPieces, Vec2Tuple, Vec3Tuple, Mat4Tuple, SolidProgram, SolidStep, TriangleMesh } from "@permitzip/bim-geometry";
 import { canonicalJson } from "../canonical";
 import { modelShapeParams, paramValue, resolveDim, type PartTypeDefinition } from "../parts";
 import type { ParamValue } from "../types";
@@ -569,8 +569,8 @@ export function singleLoftPrism(def: PartTypeDefinition, values: Readonly<Record
   const features = def.model?.features;
   if (features?.length !== 1 || features[0]?.kind !== "loft") return null;
   try {
-    const rings = partClashPrisms(def, values);
-    return rings?.length === 1 ? rings[0]! : null;
+    const [prism, another] = partClashPrisms(def, values) ?? [];
+    return prism && !another ? prism : null;
   } catch (error) {
     if (error instanceof PartModelError) return null;
     throw error;
@@ -607,7 +607,13 @@ function assemblyPrisms(bodies: readonly { program: SolidProgram; transform: Mat
 function translatedPrism(step: SolidStep, pose: Mat4Tuple): HollowPrism[] | null {
   if (step.op.kind !== "loft" || step.op.sections.length !== 2) return null;
   const [a, b] = step.op.sections;
-  if (!a || !b || a.loop.length !== b.loop.length || !a.loop[0] || !b.loop[0]) return null;
+  if (!a || !b || b.loop.length > a.loop.length || !a.loop[0]) return null;
+  const moves: Vec2Tuple[] = [];
+  for (const [i, from] of a.loop.entries()) {
+    const to = b.loop[i];
+    if (!to) return null; // b has fewer corners
+    moves.push([to[0] - from[0], to[1] - from[1]]);
+  }
   // Sketch planes use a fixed UV frame per axis. Distinct planes give the solid depth.
   if (a.frame.normal.some((v, i) => v !== b.frame.normal[i]) ||
       a.frame.origin.every((v, i) => v === b.frame.origin[i])) return null;
@@ -618,14 +624,10 @@ function translatedPrism(step: SolidStep, pose: Mat4Tuple): HollowPrism[] | null
   const epsMm = 1e-7;
   let rounded = false;
   for (const axis of [0, 1] as const) {
-    let min = Infinity, max = -Infinity;
-    for (let i = 0; i < a.loop.length; i++) {
-      const delta = b.loop[i]![axis] - a.loop[i]![axis];
-      min = Math.min(min, delta);
-      max = Math.max(max, delta);
-    }
-    if (max - min > 0.001 + epsMm) return null;
-    if (max - min > epsMm) rounded = true;
+    const deltas = moves.map(move => move[axis]);
+    const spread = Math.max(...deltas) - Math.min(...deltas);
+    if (spread > 0.001 + epsMm) return null;
+    if (spread > epsMm) rounded = true;
   }
   for (const section of rounded ? [a, b] : [a]) {
     if (rounded && !section.loop.every(point => point.every(v => Math.abs(v - Math.round(v * 1000) / 1000) <= epsMm))) return null;
@@ -645,17 +647,16 @@ function featurePrisms(first: SolidStep, cuts: readonly SolidStep[], pose: Mat4T
   if (first.op.kind === "loft" && !cuts.length) return translatedPrism(first, pose);
   if (first.op.kind !== "extrude") return null;
   const { frame, start, end, loops } = first.op;
-  if (!(end > start) || !loops.length) return null;
   const rings = loops.map((loop) => loop.map(([x, y]) => ({ x, y })));
+  let [outline] = rings;
+  if (!(end > start) || !outline) return null;
   // Sketch order doesn't imply containment. The leftmost vertex must
   // belong to the outer ring of a valid single connected profile.
-  let outer = 0;
   let left = Infinity;
-  rings.forEach((ring, i) => {
-    for (const p of ring) if (p.x < left) { left = p.x; outer = i; }
-  });
-  const outline = rings[outer]!;
-  const holes = rings.filter((_, i) => i !== outer);
+  for (const ring of rings) {
+    for (const p of ring) if (p.x < left) { left = p.x; outline = ring; }
+  }
+  const holes = rings.filter((ring) => ring !== outline);
   const place = (u: number, v: number, h: number): Vec3Tuple => {
     const point = inFrame(frame, u, v, h);
     return first.transform ? apply(first.transform, point) : point;
@@ -674,9 +675,11 @@ function featurePrisms(first: SolidStep, cuts: readonly SolidStep[], pose: Mat4T
     const eps = 1e-7;
     for (const step of cuts) {
       const op = step.op;
-      if (step.operation !== "cut" || op.kind !== "extrude" || op.loops.length !== 1) return null;
+      if (step.operation !== "cut" || op.kind !== "extrude") return null;
+      const [loop, another] = op.loops;
+      if (!loop || another) return null;
       const ring = [];
-      for (const [x, y] of op.loops[0]!) {
+      for (const [x, y] of loop) {
         const at = (z: number) => {
           const point = inFrame(op.frame, x, y, z);
           return step.transform ? apply(step.transform, point) : point;

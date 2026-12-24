@@ -338,8 +338,7 @@ function computeSectionFlowIndex(sectionLinks: readonly PartSectionLink[]): Map<
     const seen = new Set<string>([start]);
     const queue = [start];
     const out: string[] = [];
-    for (let head = 0; head < queue.length; head++) {
-      const cur = queue[head]!;
+    for (const cur of queue) {
       for (const next of adj.get(cur) ?? []) {
         if (seen.has(next)) continue;
         seen.add(next);

@@ -76,21 +76,19 @@ export function rotation(axis: Vec3Tuple, deg: number, center: Vec3Tuple = [0, 0
   const k = unit(axis);
   const rad = (deg * Math.PI) / 180;
   // Preserve the invariant coordinate exactly. A point anywhere along this axis defines the same turn.
-  for (const i of [0, 1, 2] as const) {
-    const j = (i + 1) % 3;
-    const h = (i + 2) % 3;
+  for (const [i, j, h] of [[0, 1, 2], [1, 2, 0], [2, 0, 1]] as const) {
     if (Math.abs(k[i]) !== 1 || k[j] !== 0 || k[h] !== 0) continue;
     const c = Math.cos(rad);
     const s = k[i] * Math.sin(rad);
-    const r = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    const r: [...Mat4Tuple] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
     r[5 * j] = r[5 * h] = c;
     r[4 * j + h] = s;
     r[4 * h + j] = -s;
-    const u = center[j]!;
-    const v = center[h]!;
+    const u = center[j];
+    const v = center[h];
     r[12 + j] = u - (c * u - s * v);
     r[12 + h] = v - (s * u + c * v);
-    return r as unknown as Mat4Tuple;
+    return r;
   }
   const x = rotate([1, 0, 0], k, rad);
   const y = rotate([0, 1, 0], k, rad);
@@ -102,11 +100,11 @@ export function rotation(axis: Vec3Tuple, deg: number, center: Vec3Tuple = [0, 0
 export const AXIS: Readonly<Record<PlaneAxis, Vec3Tuple>> = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
 
 function mirrorAcross(axis: PlaneAxis, offset: number): Mat4Tuple {
-  const m = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const m: [...Mat4Tuple] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
   const k = axis === "x" ? 0 : axis === "y" ? 1 : 2;
   m[k * 5] = -1;
   m[12 + k] = 2 * offset;
-  return m as unknown as Mat4Tuple;
+  return m;
 }
 
 export function boxCorners(b: { min: Vec3Tuple; max: Vec3Tuple }): Vec3Tuple[] {
