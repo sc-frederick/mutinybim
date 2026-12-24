@@ -139,11 +139,6 @@
       "count": 1
     }
   },
-  "packages/bim-lint/src/geometry/linked-faces.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 18
-    }
-  },
   "packages/bim-mcp/src/render/path-tracer.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 131

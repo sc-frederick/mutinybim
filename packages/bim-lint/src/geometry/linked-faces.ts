@@ -4,9 +4,16 @@ import { aabbOfPoints, p3, triangleNormal, type Aabb, type Convex, type P3 } fro
 
 const dot = (p: P3, n: P3) => p.x * n.x + p.y * n.y + p.z * n.z;
 
-// Slices supply immutable occurrence arrays. Validate the whole occurrence
-// once, including triangles outside this particular candidate run.
-const usable = new WeakMap<readonly number[], boolean>();
+/** A face and its bounds, kept flat because every run is tested against every face. */
+interface Face {
+  readonly a: P3; readonly b: P3; readonly c: P3;
+  readonly x0: number; readonly y0: number; readonly z0: number; readonly x1: number; readonly y1: number; readonly z1: number;
+}
+
+// Slices supply immutable occurrence arrays of at most 2,048 faces. Read and
+// validate the whole occurrence once, including triangles outside this
+// particular candidate run. Null when any face is unusable.
+const facesByOccurrence = new WeakMap<readonly number[], readonly Face[] | null>();
 
 /** The point whose x is at `i` in flat coordinates, or undefined past their end. */
 function pointAt(xyz: readonly number[], i: number): P3 | undefined {
@@ -14,30 +21,35 @@ function pointAt(xyz: readonly number[], i: number): P3 | undefined {
   return x === undefined || y === undefined || z === undefined ? undefined : p3(x, y, z);
 }
 
-function validFaces(xyz: readonly number[]): boolean {
-  const known = usable.get(xyz);
-  if (known !== undefined) return known;
-  const face: P3[] = []; // Refilled for each triangle: linked meshes can have hundreds of thousands.
+function readFaces(xyz: readonly number[]): readonly Face[] | null {
+  const faces: Face[] = [];
   for (let i = 0; i < xyz.length; i += 9) {
     const a = pointAt(xyz, i), b = pointAt(xyz, i + 3), c = pointAt(xyz, i + 6);
-    if (a && b && c) {
-      face[0] = a;
-      face[1] = b;
-      face[2] = c;
-      if (isReferenceTriangle(face)) continue;
-    }
-    usable.set(xyz, false);
-    return false;
+    if (!a || !b || !c) return null;
+    const corners = [a, b, c];
+    if (!isReferenceTriangle(corners)) return null;
+    const { min, max } = aabbOfPoints(corners);
+    faces.push({ a, b, c, x0: min.x, y0: min.y, z0: min.z, x1: max.x, y1: max.y, z1: max.z });
   }
-  usable.set(xyz, true);
-  return true;
+  return faces;
+}
+
+function facesOf(xyz: readonly number[]): readonly Face[] | null {
+  let faces = facesByOccurrence.get(xyz);
+  if (faces === undefined) {
+    faces = readFaces(xyz);
+    facesByOccurrence.set(xyz, faces);
+  }
+  return faces;
 }
 
 /** A point on a crossing, null for a miss, undefined if the bounds review
  * must stand. An entire run inside the bounds could lie inside material
  * without crossing a face. Never call that clear on surface evidence alone. */
 export function linkedFaceCrossing(pieces: readonly Convex[], box: Aabb, xyz: readonly number[], tolerance: number): P3 | null | undefined {
-  if (!pieces.length || !xyz.length || xyz.length % 9 || !validFaces(xyz)) return undefined;
+  if (!pieces.length) return undefined;
+  const faces = facesOf(xyz);
+  if (!faces?.length) return undefined;
   let enclosed = false;
   for (const piece of pieces) {
     const { min, max } = aabbOfPoints(piece.points);
@@ -51,14 +63,11 @@ export function linkedFaceCrossing(pieces: readonly Convex[], box: Aabb, xyz: re
     const planes = ranges.flatMap(({ n, lo, hi }) => [
       { normal: n, constant: -lo }, { normal: p3(-n.x, -n.y, -n.z), constant: hi },
     ]);
-    for (let i = 0; i < xyz.length; i += 9) {
-      const x = xyz[i]!, y = xyz[i + 1]!, z = xyz[i + 2]!;
-      const bx = xyz[i + 3]!, by = xyz[i + 4]!, bz = xyz[i + 5]!;
-      const cx = xyz[i + 6]!, cy = xyz[i + 7]!, cz = xyz[i + 8]!;
-      if (Math.max(x, bx, cx) <= min.x || Math.min(x, bx, cx) >= max.x ||
-          Math.max(y, by, cy) <= min.y || Math.min(y, by, cy) >= max.y ||
-          Math.max(z, bz, cz) <= min.z || Math.min(z, bz, cz) >= max.z) continue;
-      const contact = clippedFaceContact([p3(x, y, z), p3(bx, by, bz), p3(cx, cy, cz)], planes);
+    for (const face of faces) {
+      if (face.x1 <= min.x || face.x0 >= max.x ||
+          face.y1 <= min.y || face.y0 >= max.y ||
+          face.z1 <= min.z || face.z0 >= max.z) continue;
+      const contact = clippedFaceContact([face.a, face.b, face.c], planes);
       if (contact?.kind === "interior") return contact.pointMm;
     }
   }
@@ -70,7 +79,7 @@ export function linkedFaceCrossing(pieces: readonly Convex[], box: Aabb, xyz: re
 // edge per edge, without snapping cracks shut, and the exact indexed bounds.
 // Cache by the immutable occurrence so many zones can share the same roof.
 const closedBounds = new WeakMap<readonly number[], Aabb | null>();
-function shellBounds(xyz: readonly number[]): Aabb | null {
+function shellBounds(faces: readonly Face[]): Aabb | null {
   const edges = new Map<string, P3>();
   const points: P3[] = [];
   const vertex = (p: P3) => `${p.x},${p.y},${p.z}`;
@@ -81,9 +90,7 @@ function shellBounds(xyz: readonly number[]): Aabb | null {
     edges.set(edge, normal);
     return true;
   };
-  for (let i = 0; i < xyz.length; i += 9) {
-    const a = pointAt(xyz, i), b = pointAt(xyz, i + 3), c = pointAt(xyz, i + 6);
-    if (!a || !b || !c) return null;
+  for (const { a, b, c } of faces) {
     const normal = triangleNormal(a, b, c);
     if (!normal) return null;
     if (!addEdge(a, b, normal) || !addEdge(b, c, normal) || !addEdge(c, a, normal)) return null;
@@ -102,10 +109,11 @@ function shellBounds(xyz: readonly number[]): Aabb | null {
 /** The zone is already inset by the clearance tolerance. A face crossing,
  * possible containment, or incomplete evidence leaves the review in place. */
 export function linkedClearanceMiss(zone: Convex, box: Aabb, xyz: readonly number[]): boolean {
-  if (linkedFaceCrossing([zone], box, xyz, 0) !== null) return false;
+  const faces = facesOf(xyz);
+  if (!faces || linkedFaceCrossing([zone], box, xyz, 0) !== null) return false;
   let bounds = closedBounds.get(xyz);
   if (bounds === undefined) {
-    bounds = shellBounds(xyz);
+    bounds = shellBounds(faces);
     closedBounds.set(xyz, bounds);
   }
   return bounds !== null && (["x", "y", "z"] as const).every(axis =>
@@ -116,18 +124,16 @@ export function linkedClearanceMiss(zone: Convex, box: Aabb, xyz: readonly numbe
  * test as linked point samples. Never assume a height for a vertical face,
  * an invalid occurrence, or a point outside the measured surface. */
 export function linkedTopAt(xyz: readonly number[], x: number, y: number): number | undefined {
-  if (!xyz.length || xyz.length % 9 || !validFaces(xyz)) return undefined;
   let top: number | undefined;
-  for (let i = 0; i < xyz.length; i += 9) {
-    const ax = xyz[i]!, ay = xyz[i + 1]!, az = xyz[i + 2]!;
-    const bx = xyz[i + 3]! - ax, by = xyz[i + 4]! - ay;
-    const cx = xyz[i + 6]! - ax, cy = xyz[i + 7]! - ay;
+  for (const { a, b, c } of facesOf(xyz) ?? []) {
+    const bx = b.x - a.x, by = b.y - a.y;
+    const cx = c.x - a.x, cy = c.y - a.y;
     const det = bx * cy - cx * by;
     if (Math.abs(det) < 1e-9) continue;
-    const u = ((x - ax) * cy - (y - ay) * cx) / det;
-    const v = (bx * (y - ay) - by * (x - ax)) / det;
+    const u = ((x - a.x) * cy - (y - a.y) * cx) / det;
+    const v = (bx * (y - a.y) - by * (x - a.x)) / det;
     if (!(u >= -1e-9 && v >= -1e-9 && u + v <= 1 + 1e-9)) continue;
-    const z = az + u * (xyz[i + 5]! - az) + v * (xyz[i + 8]! - az);
+    const z = a.z + u * (b.z - a.z) + v * (c.z - a.z);
     if (top === undefined || z > top) top = z;
   }
   return top;
