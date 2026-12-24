@@ -91,6 +91,13 @@ interface Manifest {
   references: StoredReference[];
 }
 
+const referenceShape = z.looseObject({ versions: z.array(z.looseObject({})) });
+/** The list and what loading it walks, no more: one odd link must not turn linking off for the others. */
+const manifestSchema: z.ZodType<Manifest> = z.looseObject({
+  version: z.literal(2),
+  references: z.array(z.custom<StoredReference>((ref) => referenceShape.safeParse(ref).success)),
+});
+
 /** Converts `ifcPath` to `fragPath`; stoppable. Swapped out in tests. */
 export type LinkedConverter = (input: { readonly ifcPath: string; readonly fragPath: string }) => {
   readonly result: Promise<{ readonly fragBytes: number }>;
@@ -283,9 +290,9 @@ export class LocalLinkedModels {
     if (!existsSync(this.manifestFile)) return;
     // Treat an unreadable list like an unusable folder. Starting with an empty
     // list would let the next upload overwrite the project's existing links.
-    const raw = JSON.parse(await readFile(this.manifestFile, "utf8")) as Manifest;
-    if (raw?.version !== 2 || !Array.isArray(raw.references)) throw new Error("unknown manifest shape");
-    this.manifest = raw;
+    const read = manifestSchema.safeParse(JSON.parse(await readFile(this.manifestFile, "utf8")));
+    if (!read.success) throw new Error(`Cannot read the linked models list ${this.manifestFile}. ${z.prettifyError(read.error)}`);
+    this.manifest = read.data;
     let changed = false;
     for (const ref of [...this.manifest.references]) {
       for (const v of [...ref.versions]) {

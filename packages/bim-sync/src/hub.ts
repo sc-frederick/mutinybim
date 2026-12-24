@@ -600,7 +600,8 @@ export class SyncHub {
         const readOnlyReason = principal.canWrite ? undefined : principal.lineage
           ? readOnlyWords(principal.lineage.rights, principal.lineage.lineageId)
           : "You can view this model but not edit it. Ask a project admin for model editing access.";
-        if (wrongActor || (readOnlyReason && !this.options.readSaveReceipt)) {
+        const refusal = wrongActor ? "You can only edit as yourself" : this.options.readSaveReceipt ? undefined : readOnlyReason;
+        if (refusal) {
           this.sendTo(conn, {
             type: "outcome",
             idempotencyKey: msg.request.idempotencyKey,
@@ -608,7 +609,7 @@ export class SyncHub {
               status: "rejected",
               error: {
                 code: "forbidden",
-                message: wrongActor ? "You can only edit as yourself" : readOnlyReason!,
+                message: refusal,
                 elementIds: [],
               },
             },

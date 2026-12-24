@@ -110,7 +110,8 @@ export async function seedShowcaseHistory(host: InMemoryBranchHost) {
     const west = row < "E";
     const sourceId = west ? "dc-rpp-b2" : "dc-rpp-b1";
     const panel = study.base.elements[sourceId];
-    const rack = study.base.elements[ids[0]!];
+    const [firstId] = ids;
+    const rack = firstId === undefined ? undefined : study.base.elements[firstId];
     if (panel?.kind !== "part" || rack?.kind !== "part") throw new Error("Missing rack row or reserve source");
     const prefix = "reserve-b-" + row;
     const mm = (feet: number) => Math.round(feet * 304.8);

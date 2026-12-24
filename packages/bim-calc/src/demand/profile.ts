@@ -537,7 +537,7 @@ const rule: RuleShape = z.lazy(() => z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("factor"), factor: finite, minUnits: units.optional() }),
   z.object({ kind: z.literal("stepped"), steps: z.array(z.object({ upTo: finite.nullable(), factor: finite })).max(L.steps) }),
   z.object({ kind: z.literal("by_count"), rows: z.array(z.object({ minUnits: units, factor: finite })).max(L.steps), floorLargest: units.optional() }),
-  z.object({ kind: z.literal("value_by_count"), rows: z.array(z.object({
+  z.object({ kind: z.literal("value_by_count"), rows: z.array(z.looseObject({
     minUnits: units, base: finite.nonnegative(), perUnit: finite.nonnegative().optional(), overUnits: units.optional(),
   })).max(L.steps) }),
   z.object({ kind: z.literal("ranked"), ranks: z.array(z.object({ units: z.number().int().positive().nullable(), factor: finite })).max(L.steps) }),
@@ -547,6 +547,7 @@ const rule: RuleShape = z.lazy(() => z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("formula"), expression: text.max(2000) }),
 ])) as RuleShape;
 const part = z.object({ class: short, label: text, factor: finite.optional(), cite: cite.min(1).optional() });
+// Loose where `checkProfile` refuses a field that doesn't belong: a strict read would drop it unseen.
 const storedProfile = z.object({
   inventoryOnly: z.boolean().optional(),
   schema: z.number(), id: z.string().max(L.key), label: text, version: z.string().max(L.key),
@@ -560,8 +561,8 @@ const storedProfile = z.object({
   fixedLoads: z.array(z.object({ ...load, value: finite, quantity: units.optional(), quantityFact: short.optional() })).max(L.lines).optional(),
   lines: z.array(z.discriminatedUnion("kind", [
     z.object({ ...named, kind: z.literal("classes").optional(), classes, rule, minUnitValue: finite.optional(), unitsFact: short.optional(), basis: z.string().max(L.note).optional() }),
-    z.object({ ...named, kind: z.literal("largest_adder"), classes, factor: finite }),
-    z.object({ key: short, kind: z.literal("noncoincident"), sets: z.array(z.object({ key: short, label: text, parts: z.array(part).max(L.list) })).max(L.list), cite }),
+    z.looseObject({ ...named, kind: z.literal("largest_adder"), classes, factor: finite }),
+    z.looseObject({ key: short, kind: z.literal("noncoincident"), sets: z.array(z.object({ key: short, label: text, parts: z.array(part).max(L.list) })).max(L.list), cite }),
   ])).max(L.lines),
   unlisted: z.object({ ...named, rule: z.enum(["full", "refuse"]) }),
 });
@@ -579,10 +580,10 @@ interface Checked {
   readonly formulas: DemandFormulas;
 }
 
-const checked = new WeakMap<DemandProfile, Checked>();
+const checked = new WeakMap<object, Checked>();
 const NO_FORMULAS: DemandFormulas = new Map();
 
-function check(profile: DemandProfile): Checked {
+function check(profile: unknown): Checked {
   if (typeof profile !== "object" || profile === null) return { problems: ["the profile is not an object"], formulas: NO_FORMULAS };
   let out = checked.get(profile);
   if (!out) {
@@ -592,15 +593,16 @@ function check(profile: DemandProfile): Checked {
   return out;
 }
 
-function checkProfile(profile: DemandProfile): Checked {
-  for (const line of isReadonlyArray(profile.lines) ? profile.lines : []) {
-    if (line && typeof line === "object" && "rule" in line && ruleTooDeep(line.rule)) return { problems: [`${String(line.key)}: rules nest more than ${DEMAND_RULE_MAX_DEPTH} deep`], formulas: NO_FORMULAS };
+function checkProfile(stored: object): Checked {
+  for (const line of "lines" in stored && isReadonlyArray(stored.lines) ? stored.lines : []) {
+    if (line && typeof line === "object" && "rule" in line && ruleTooDeep(line.rule)) return { problems: [`${String("key" in line ? line.key : undefined)}: rules nest more than ${DEMAND_RULE_MAX_DEPTH} deep`], formulas: NO_FORMULAS };
   }
-  const parsed = storedProfile.safeParse(profile);
+  const parsed = storedProfile.safeParse(stored);
   if (!parsed.success) return { problems: parsed.error.issues.map((issue) => `${issue.path.join(".") || "profile"}: ${issue.message}`), formulas: NO_FORMULAS };
+  const profile: DemandProfile = { ...parsed.data, schema: DEMAND_PROFILE_SCHEMA };
   const problems: string[] = [];
   const bad = (what: string) => problems.push(what);
-  if (profile.schema !== DEMAND_PROFILE_SCHEMA) bad(`schema ${String(profile.schema)} is not ${DEMAND_PROFILE_SCHEMA}`);
+  if (parsed.data.schema !== DEMAND_PROFILE_SCHEMA) bad(`schema ${String(parsed.data.schema)} is not ${DEMAND_PROFILE_SCHEMA}`);
   if (!profile.id.trim()) bad("the profile has no id");
   if (!profile.version.trim()) bad("the profile has no version");
   if (!(profile.continuous.factor >= 1 && profile.continuous.factor <= 2)) bad("the continuous factor must be between 1 and 2");
@@ -774,7 +776,7 @@ function checkProfile(profile: DemandProfile): Checked {
 }
 
 /** Every problem with a profile, in plain words; empty when it can be evaluated. */
-export function validateDemandProfile(profile: DemandProfile): string[] {
+export function validateDemandProfile(profile: unknown): string[] {
   return [...check(profile).problems];
 }
 

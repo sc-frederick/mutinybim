@@ -33,6 +33,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { WebSocketServer } from "ws";
+import { z } from "zod";
 import { asRevision, branchModelId, buildSheetScene, buildSheetSceneFor, definitionTypes, demoSheetDefinition, documentIndex, elementValues, exampleRooftopUnit, executeCommand, isBranchId, parseBranchModelId, type Command, type DrawingItem, type ModelState, type RunSegment } from "@permitzip/bim-kernel";
 import { createDemoModel, createPlacedDemoModel } from "@permitzip/bim-pack-mechanical/seed";
 import { captureSnapshot, issueFromSnapshot, renderSheetPdf } from "@permitzip/bim-sheets";
@@ -42,7 +43,7 @@ import { LocalMerges, proposeLocalBranch } from "./local-merges";
 import { seedShowcaseCopies } from "./showcase-copies";
 import { seedShowcaseMergedParent } from "./showcase-merged-parent";
 import { seedShowcaseHistory } from "./showcase-history";
-import { DevProposalQueue, seedShowcaseProposals, type EnqueueProposalInput } from "./showcase-proposals";
+import { decisionBodySchema, DevProposalQueue, proposalBodySchema, seedShowcaseProposals } from "./showcase-proposals";
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import { createShowcaseDemoModel, SHOWCASE_PROPOSED_BRANCH } from "@permitzip/bim-first-party/seed";
 import { installOptInPacks } from "@permitzip/bim-editor/contracts/building-model/installed-packs";
@@ -442,10 +443,11 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
     const bytes = await readRequestBody(req);
     if (!Buffer.isBuffer(bytes)) return send(res, 400, "application/json", JSON.stringify({ error: "Invalid JSON body." }));
     try {
-      const body = JSON.parse(bytes.toString("utf8")) as Partial<EnqueueProposalInput>;
-      if (!body.title || !body.agent || !Array.isArray(body.commands) || body.commands.length === 0) {
+      const read = proposalBodySchema.safeParse(JSON.parse(bytes.toString("utf8")));
+      if (!read.success || !read.data.title || !read.data.agent) {
         return send(res, 400, "application/json", JSON.stringify({ error: "Provide title, agent, and at least one command." }));
       }
+      const body = read.data;
       const created = await proposalQueue.enqueue({
         ...(body.id ? { id: body.id } : {}),
         title: String(body.title),
@@ -461,28 +463,29 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
       return send(res, 400, "application/json", JSON.stringify({ error: err instanceof Error ? err.message : "Could not enqueue proposal." }));
     }
   }
-  const proposalAction = /^\/api\/dev\/proposals\/([^/]+)\/(approve|rebase|return|decline)$/.exec(url.pathname);
-  if (proposalAction && req.method === "POST") {
+  const [, proposalId, action] = /^\/api\/dev\/proposals\/([^/]+)\/(approve|rebase|return|decline)$/.exec(url.pathname) ?? [];
+  if (proposalId !== undefined && action !== undefined && req.method === "POST") {
     let id: string;
     try {
-      id = decodeURIComponent(proposalAction[1]!);
+      id = decodeURIComponent(proposalId);
     } catch {
       return send(res, 400, "application/json", JSON.stringify({ error: "Invalid proposal id." }));
     }
-    const action = proposalAction[2]!;
     const bytes = await readRequestBody(req);
     if (!Buffer.isBuffer(bytes)) return send(res, 400, "application/json", JSON.stringify({ error: "Invalid JSON body." }));
-    let body: Record<string, unknown> = {};
+    let posted: unknown;
     if (bytes.length > 0) {
       try {
-        body = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
+        posted = JSON.parse(bytes.toString("utf8"));
       } catch {
         return send(res, 400, "application/json", JSON.stringify({ error: "Invalid JSON body." }));
       }
     }
-    if (!body || typeof body.reviewVersion !== "string" || !body.reviewVersion) {
+    const read = decisionBodySchema.safeParse(posted);
+    if (!read.success) {
       return send(res, 409, "application/json", JSON.stringify({ ok: false, message: "Reload the review queue to get the current proposal version." }));
     }
+    const body = read.data;
     const result = await proposalQueue.decide(id, body.reviewVersion,
       action === "approve" ? { action, actor: typeof body.actor === "string" && body.actor.trim() ? body.actor.trim() : "Reviewer" }
       : action === "rebase" ? {
@@ -512,8 +515,8 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
       try {
         const probe = await fetch("http://127.0.0.1:8090/health", { signal: AbortSignal.timeout(300) });
         if (probe.ok) {
-          const info = (await probe.json()) as { energyPlusAvailable?: boolean };
-          if (info.energyPlusAvailable) remoteUrl = "http://127.0.0.1:8090";
+          const info = z.looseObject({ energyPlusAvailable: z.boolean() }).safeParse(await probe.json());
+          if (info.success && info.data.energyPlusAvailable) remoteUrl = "http://127.0.0.1:8090";
         }
       } catch {
         // No local thermal worker running on :8090 — fall back to built-in quick estimate.

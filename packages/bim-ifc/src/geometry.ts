@@ -1,4 +1,5 @@
 import { tiltedZ, type ClassSolidPart, type ResolvedPrimitive, type Tilt, type Vec2 } from "@permitzip/bim-kernel";
+import { closedEdges } from "@permitzip/bim-kernel/sequences";
 import { $, bool, en, int, list, real, realExact, str, type StepGraph, type StepRef, type StepValue } from "./step";
 
 /**
@@ -105,13 +106,13 @@ export class GeometryWriter {
       const last = vertices.at(-1);
       if (!last || p.x !== last.x || p.y !== last.y || p.z !== last.z) vertices.push(p);
     }
-    if (vertices.length < 2) return null;
-    const first = vertices[0]!;
-    const points = [this.point(first)];
-    for (let i = 1; i < vertices.length; i++) {
-      const p = vertices[i]!;
-      const closes = i === vertices.length - 1 && p.x === first.x && p.y === first.y && p.z === first.z;
-      points.push(closes ? points[0]! : this.point(p));
+    const [first, ...rest] = vertices;
+    if (!first || rest.length === 0) return null;
+    const start = this.point(first);
+    const points = [start];
+    for (const [i, p] of rest.entries()) {
+      const closes = i === rest.length - 1 && p.x === first.x && p.y === first.y && p.z === first.z;
+      points.push(closes ? start : this.point(p));
     }
     const curve = this.g.add("IFCPOLYLINE", [list(points)]);
     const rep = this.g.add("IFCSHAPEREPRESENTATION", [context, str("Axis"), str("Curve3D"), list([curve])]);
@@ -515,19 +516,17 @@ export class GeometryWriter {
   elevationPrism(outline: readonly Vec2[], thickness: number): StepRef | null {
     const ring = this.ring(outline);
     if (!ring || !(thickness > EPS)) return null;
-    const side = (y: number) => ring.map((p) => this.point({ x: p.x, y, z: p.y }));
-    const front = side(-thickness / 2);
-    const back = side(thickness / 2);
+    const at = (p: Vec2, y: number) => this.point({ x: p.x, y, z: p.y });
+    // All front points are written before any back one.
+    const fronts = ring.map((p) => ({ p, front: at(p, -thickness / 2) }));
+    const corners = fronts.map(({ p, front }) => ({ front, back: at(p, thickness / 2) }));
     const face = (loop: readonly StepRef[]) => {
       const poly = this.g.add("IFCPOLYLOOP", [list(loop)]);
       const bound = this.g.add("IFCFACEOUTERBOUND", [poly, bool(true)]);
       return this.g.add("IFCFACE", [list([bound])]);
     };
-    const faces = [face(front), face([...back].reverse())];
-    for (let i = 0; i < ring.length; i++) {
-      const next = (i + 1) % ring.length;
-      faces.push(face([front[i]!, back[i]!, back[next]!, front[next]!]));
-    }
+    const faces = [face(corners.map(({ front }) => front)), face(corners.map(({ back }) => back).reverse())];
+    for (const [a, b] of closedEdges(corners)) faces.push(face([a.front, a.back, b.back, b.front]));
     const shell = this.g.add("IFCCLOSEDSHELL", [list(faces)]);
     const solid = this.g.add("IFCFACETEDBREP", [shell]);
     const rep = this.g.add("IFCSHAPEREPRESENTATION", [this.body, str("Body"), str("Brep"), list([solid])]);

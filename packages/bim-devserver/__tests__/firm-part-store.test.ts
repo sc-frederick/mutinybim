@@ -6,6 +6,19 @@ import { DatabaseSync } from 'node:sqlite'
 import { exampleRooftopUnit } from '@permitzip/bim-kernel'
 import { LocalFirmParts } from '../src/firm-parts'
 
+it('names the catalog file when its id cannot be read', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'mutiny-parts-id-'))
+  const file = path.join(dir, 'parts.sqlite')
+  const fixture = new DatabaseSync(file)
+  try {
+    fixture.exec("CREATE TABLE firm_parts_catalog (singleton INTEGER PRIMARY KEY, id TEXT NOT NULL); INSERT INTO firm_parts_catalog VALUES (1, x'00')")
+    expect(() => new LocalFirmParts(file)).toThrow(`Cannot read the firm parts catalog id in ${file}.`)
+  } finally {
+    fixture.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 it('rolls the revision back if its receipt cannot be stored, then accepts the same request on retry', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'mutiny-parts-rollback-'))
   const file = path.join(dir, 'parts.sqlite')

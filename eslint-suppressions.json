@@ -4,111 +4,9 @@
       "count": 1
     }
   },
-  "packages/bim-cli/src/audience-preflight.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-cli/src/cli.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 7
-    }
-  },
-  "packages/bim-cli/src/federation-review.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
   "packages/bim-cli/src/import-score.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 80
-    }
-  },
-  "packages/bim-cli/src/issue-variants.ts": {
-    "permitzip-mutinybim-data/no-unchecked-json": {
-      "count": 1
-    }
-  },
-  "packages/bim-cli/src/model-file.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    },
-    "permitzip-mutinybim-data/no-unchecked-json": {
-      "count": 1
-    }
-  },
-  "packages/bim-cli/src/project-template.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-cli/src/remote-files.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-cli/src/source-intake.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 8
-    },
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-cli/src/styled-gantt.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
-    }
-  },
-  "packages/bim-cli/src/xlsx-gantt-workbook.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 15
-    }
-  },
-  "packages/bim-devserver/src/copernicus-dem.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
-    }
-  },
-  "packages/bim-devserver/src/firm-parts.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-devserver/src/linked-models.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-devserver/src/local-library.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-devserver/src/server.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    },
-    "no-restricted-syntax": {
-      "count": 2
-    },
-    "permitzip-mutinybim-data/no-unchecked-json": {
-      "count": 1
-    }
-  },
-  "packages/bim-devserver/src/showcase-copies.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-devserver/src/showcase-history.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-devserver/src/showcase-proposals.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
+      "count": 6
     }
   },
   "packages/bim-editor/src/contracts/bim/firm-part-versions.ts": {
@@ -387,39 +285,6 @@
   "packages/bim-geometry/src/manifold-engine.ts": {
     "no-restricted-syntax": {
       "count": 3
-    }
-  },
-  "packages/bim-ifc/src/export.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-ifc/src/geometry.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 7
-    }
-  },
-  "packages/bim-ifc/src/import-score.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 23
-    }
-  },
-  "packages/bim-ifc/src/import/box-evidence.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 6
-    }
-  },
-  "packages/bim-ifc/src/import/geometry.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 7
-    }
-  },
-  "packages/bim-ifc/src/import/read-products.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 6
-    },
-    "no-restricted-syntax": {
-      "count": 1
     }
   },
   "packages/bim-ifc/src/step.ts": {
@@ -738,18 +603,8 @@
       "count": 7
     }
   },
-  "packages/bim-library/src/bim-calc.ts": {
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
   "packages/bim-library/src/items/demand-profile.ts": {
     "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-library/src/items/script.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
       "count": 1
     }
   },
@@ -1176,51 +1031,6 @@
   "packages/bim-sheets/src/pdf-primitives.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 3
-    }
-  },
-  "packages/bim-sync/src/agent-reads.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "packages/bim-sync/src/branches/rebase.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-sync/src/branches/saved-design-option-batch.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-sync/src/branches/saved-design-option-catalog.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-sync/src/branches/saved-design-options.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-sync/src/branches/saved-wall-comparison.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-sync/src/branches/service.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
-    }
-  },
-  "packages/bim-sync/src/client.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    }
-  },
-  "packages/bim-sync/src/hub.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 1
     }
   },
   "packages/bim-viewer-3d/src/crop-caps.ts": {

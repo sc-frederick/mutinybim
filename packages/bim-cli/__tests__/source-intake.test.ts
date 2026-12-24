@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { canonicalize, sha256HexOf } from "@permitzip/bim-kernel";
 import { runLocalSourceIntake } from "../src/source-intake";
 import type { SourceReadLimits } from "../src/source-intake-probe";
 
@@ -88,6 +89,18 @@ describe("private local source intake", () => {
     expect(await readFile(file("private/receipts/000001.json"), "utf8")).toBe(raw);
     expect((await readFile(file(`private/objects/${hash(drawing)}`))).toString()).toBe(drawing);
     expect((await readFile(file("new/Original note.txt"))).toString()).toBe(original);
+  });
+
+  it("keeps a receipt's unknown fields for its fingerprint, and refuses one with a missing list", async () => {
+    await call("apply", option(["approve-digest", approval(await call("preview"))]));
+    const saved = file("private/receipts/000001.json");
+    const { receipt: _old, ...body } = JSON.parse(await readFile(saved, "utf8")) as Record<string, unknown>;
+    const seal = (entry: object) => writeFile(saved, JSON.stringify({ ...entry, receipt: `sha256:${sha256HexOf(canonicalize(["source-intake-receipt-v1", entry]))}` }));
+    await seal({ ...body, note: "from a later version" });
+    expect(await call("history")).toMatchObject({ receipts: [{ kind: "apply" }] });
+    const { removals: _removals, ...short } = body;
+    await seal(short);
+    await expect(call("history")).rejects.toThrow("receipt cannot be read");
   });
 
   it("aborts the whole approved batch when an original changes", async () => {

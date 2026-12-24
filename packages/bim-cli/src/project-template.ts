@@ -19,10 +19,10 @@ export async function runProjectTemplate(args: readonly string[], io: MutinyIo):
   if (!["seal", "extract", "preview", "scaffold"].includes(action) || !file || file.startsWith("--")) throw new Error(help);
   const allowed = action === "scaffold" ? ["--project", "--optional", "--root"] : action === "preview" ? ["--project", "--optional"] : [];
   const chosen = new Map<string, string>();
-  for (let i = 0; i < flags.length; i++) {
-    const option = flags[i]!;
+  const words = flags.values();
+  for (const option of words) {
     if (option === "--json" && !chosen.has(option)) { chosen.set(option, "on"); continue; }
-    const value = flags[++i];
+    const value = words.next().value;
     if (!allowed.includes(option) || chosen.has(option) || !value || value.startsWith("--")) throw new Error(help);
     chosen.set(option, value);
   }
