@@ -533,17 +533,16 @@ function resizeStretch(model: ModelState, cmd: Extract<StretchCommand, { type: "
         // if its other port already links to a transition whose far side is >= this size (e.g. a
         // downstream pipe already upsized in an earlier `set_pipe_sizes` pass), upgrade the elbow
         // and update that transition's port rather than sandwiching a reducer between them.
-        const outsidePorts = other.ports.filter((p) => p.link && p.link.elementId !== seg.id && !inStretch(p.link.elementId));
-        if (outsidePorts.length === 0) {
+        const [outside, ...moreOutside] = other.ports.flatMap(({ link: l }) => (l && l.elementId !== seg.id && !inStretch(l.elementId) ? [l] : []));
+        if (!outside) {
           put(ctx, follow({ ...other, ports: other.ports.map((p) => ({ ...p, size })) }));
           continue;
         }
-        if (outsidePorts.length === 1) {
-          const op = outsidePorts[0]!;
-          const far = op.link ? current(ctx, op.link.elementId) : null;
-          if (far?.kind === "run_fitting" && far.fittingType === "transition" && op.link) {
+        if (moreOutside.length === 0) {
+          const far = current(ctx, outside.elementId);
+          if (far.kind === "run_fitting" && far.fittingType === "transition") {
             put(ctx, follow({ ...other, ports: other.ports.map((p) => ({ ...p, size })) }));
-            const tPorts = far.ports.map((p) => (p.id === op.link!.port ? { ...p, size } : p));
+            const tPorts = far.ports.map((p) => (p.id === outside.port ? { ...p, size } : p));
             const [ta, tb] = tPorts;
             if (ta && tb && sameSize(ta.size, tb.size) && ta.link && tb.link) {
               put(ctx, { ...far, ports: tPorts });
@@ -623,15 +622,14 @@ function resizeStretch(model: ModelState, cmd: Extract<StretchCommand, { type: "
     const fixed = new Set<ElementId>();
     let slides = plan.slides;
     retry: for (;;) {
-      const trial = draftElements(ctx.working);
-      const touched = new Set<ElementId>();
+      const trial: Ctx = { ...ctx, working: draftElements(ctx.working), touched: new Set() };
       // Move outward first so no fitting passes through its neighbour.
       const order = [...slides.filter((sl) => sl.byMm < 0), ...slides.filter((sl) => sl.byMm > 0).reverse()];
       for (const sl of order) {
-        const f = trial[sl.id];
+        const f = trial.working[sl.id];
         if (f?.kind !== "run_fitting") continue;
         try {
-          new RunPropagator(ctx.reader, trial, touched).slide(f, sl.toS);
+          new RunPropagator(trial.reader, trial.working, trial.touched).slide(f, sl.toS);
         } catch (err) {
           if (!(err instanceof KernelError)) throw err;
           if (err.code === "anchored_would_move") {
@@ -649,7 +647,7 @@ function resizeStretch(model: ModelState, cmd: Extract<StretchCommand, { type: "
         const each = slides.map((sl) => `the ${sl.name} (${sl.id}) ${hostedSlideWords(sl, units)}`);
         refuse("outside_host", `The ${oldName} can't be ${sizeLabel(size)} with its fittings where they are: at that size ${slides.length === 1 ? "one runs" : "they run"} into the next fitting. Slide ${each.join("; ")}. Or resize with slideHosted: true to slide ${slides.length === 1 ? "it" : "them"} for you`, [fresh.id, ...slides.map((sl) => sl.id)]);
       }
-      for (const id of touched) put(ctx, trial[id]!);
+      for (const id of trial.touched) put(ctx, current(trial, id));
       break;
     }
     for (const sl of slides) {

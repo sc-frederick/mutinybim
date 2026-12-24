@@ -100,7 +100,7 @@ function analyzeFittingComponent(
   const anchored =
     hasRunOrLoadAnchor ||
     partConnectorAnchors.size >= 2 ||
-    (partConnectorAnchors.size === 1 && component.length === 1 && component[0]!.fittingType === "cap");
+    (partConnectorAnchors.size === 1 && component.length === 1 && seed.fittingType === "cap");
 
   return { component, anchored };
 }

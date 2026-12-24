@@ -7,6 +7,7 @@ import { roundVec } from "../geometry";
 import { activeClassRegistry } from "../registry";
 import { builtinRegistry } from "../registry/builtin";
 import { recognizes } from "../registry/recognition";
+import { storedField } from "../kinds";
 import { kindRowOf } from "../kinds/rows";
 import { sectionOutlineBox } from "./member-section";
 import { catalogueSectionOf, incompatibleSection, memberCatalogues } from "./member-catalogue";
@@ -497,7 +498,7 @@ function relocatedAddOnRecord(reader: TrackedReader, el: BimElement, p: Placemen
   if (offAxis) refuse("invalid_value", `A ${what}'s height, offsets and slope are set by the add-on that defines it; give only its level and plan points here`, [el.id]);
   // As `checkPlacement` does for core kinds: an add-on may fall back to the id it was given, so check it is a level first.
   if (reader.find(asElementId(p.levelId))?.kind !== "level") refuse("element_not_found", `A ${what} can't be placed on ${p.levelId}: it isn't a level in this model`, [el.id]);
-  const savedLevel: unknown = (el as unknown as { readonly levelId?: unknown }).levelId;
+  const savedLevel = storedField(el, "levelId");
   if (savedLevel !== p.levelId) refuse("invalid_value", `A ${what} moves on its own level (${String(savedLevel)}); to put it on ${p.levelId}, delete it and draw it again there`, [el.id]);
   if (!face.relocate) refuse("invalid_value", `The add-on that defines ${what}s doesn't say how to move one; delete it and draw it again where you want it`, [el.id]);
   // Carry native openings through a translation. For a reshape there is
@@ -521,16 +522,16 @@ function relocatedAddOnRecord(reader: TrackedReader, el: BimElement, p: Placemen
   const placement = checkedKindPlacement(next, el.id);
   const moved = face.relocate(el, placement, reader.model.elements, (id, span) => reader.trackPlacementRead(asElementId(id), span));
   if ("refused" in moved) refuse("invalid_value", moved.refused, [el.id]);
-  if (moved.kind !== el.kind || (moved as unknown as { readonly levelId?: unknown }).levelId !== savedLevel) {
+  if (moved.kind !== el.kind || storedField(moved, "levelId") !== savedLevel) {
     refuse("invalid_value", `The add-on that defines ${what}s returned a different kind or level for a move; nothing was moved`, [el.id]);
   }
-  const saved = el as unknown as Readonly<Record<string, unknown>>;
-  const out: Record<string, unknown> = { ...moved, id: el.id, version: el.version, authoredRev: el.authoredRev };
+  const out: BimElement = { ...moved, id: el.id, version: el.version, authoredRev: el.authoredRev };
   for (const key of KEPT_ON_MOVE) {
-    if (saved[key] === undefined) delete out[key];
-    else out[key] = saved[key];
+    const value = storedField(el, key);
+    if (value === undefined) Reflect.deleteProperty(out, key);
+    else Reflect.set(out, key, value);
   }
-  return out as unknown as BimElement;
+  return out;
 }
 
 /** The command's placement with its level ids as element ids. */
@@ -1072,7 +1073,7 @@ export function executeElementCommand(model: ModelState, command: ElementCommand
         const dims = { widthMm: roundDim(spec.widthMm), depthMm: roundDim(spec.depthMm), profile, ...(spec.bottomWidthMm !== undefined ? { bottomWidthMm: roundDim(spec.bottomWidthMm) } : {}) } as const;
         const problem = edgeThickeningDimensionProblem(dims, units);
         if (problem) refuse("invalid_value", `${name}'s edge thickening ${command.thickeningId}: ${problem}`, [slab.id]);
-        let run = at >= 0 ? list[at]!.run : null;
+        let run = list[at]?.run ?? null;
         if (spec.edge !== undefined) {
           const bound = runFromStoredEdges(base.outline, spec.edge, spec.edgeCount ?? 1);
           if (typeof bound === "string") refuse("invalid_value", `${name}'s edge thickening ${command.thickeningId}: ${bound}`, [slab.id]);
@@ -1085,18 +1086,18 @@ export function executeElementCommand(model: ModelState, command: ElementCommand
         else list.push(next);
         // It must fit: dormant at once means its edge is gone, it is too wide, or it overlaps another band.
         const after = readSlabEdgeThickenings({ ...base, edgeThickenings: list }, units);
-        const bad = after.dormant.find((d) => d.thickening.id === next!.id);
+        const bad = after.dormant.find((d) => d.thickening.id === command.thickeningId);
         if (bad) refuse("invalid_value", `${name}'s edge thickening ${next.id} can't be drawn: ${bad.reason}`, [slab.id]);
       }
       // Whatever worked before still must: an edit may not quietly switch another thickening off.
       const was = readSlabEdgeThickenings(base, units).resolved;
       const now = readSlabEdgeThickenings({ ...base, edgeThickenings: list }, units);
-      const lost = was.find((r) => now.dormant.some((d) => d.thickening.id === r.thickening.id));
-      if (lost) refuse("invalid_value", `${name}'s edge thickening ${lost.thickening.id} would stop fitting after this change: ${now.dormant.find((d) => d.thickening.id === lost.thickening.id)!.reason}`, [slab.id]);
-      const out: Record<string, unknown> = { ...base };
-      if (list.length > 0) out.edgeThickenings = list;
-      else delete out.edgeThickenings;
-      write(slab, out as unknown as typeof base);
+      for (const { thickening } of was) {
+        const lost = now.dormant.find((d) => d.thickening.id === thickening.id);
+        if (lost) refuse("invalid_value", `${name}'s edge thickening ${thickening.id} would stop fitting after this change: ${lost.reason}`, [slab.id]);
+      }
+      const { edgeThickenings: _old, ...plain } = base;
+      write(slab, list.length > 0 ? { ...base, edgeThickenings: list } : plain);
       const summary = next
         ? `${at >= 0 ? "Changed" : "Added"} the ${next.profile} edge thickening ${next.id} on ${name}: ${fineLengthText(next.widthMm, unitSystemOf(model))} wide, ${fineLengthText(next.depthMm, unitSystemOf(model))} below its underside`
         : `Removed the edge thickening ${command.thickeningId} from ${name}`;

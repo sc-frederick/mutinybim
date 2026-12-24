@@ -72,8 +72,9 @@ function systemKindOfRun(elements: Elements, run: RunSegment | RunFitting): stri
 }
 
 function systemKindOfPart(elements: Elements, part: PartInstance, connector?: string): string | null {
-  if (connector && part.links?.[connector]) {
-    const linked = elements[part.links[connector]!.elementId];
+  const link = connector ? part.links?.[connector] : undefined;
+  if (link) {
+    const linked = elements[link.elementId];
     if (linked?.kind === "run_segment" || linked?.kind === "run_fitting") {
       const k = systemKindOfRun(elements, linked);
       if (k !== null) return k;

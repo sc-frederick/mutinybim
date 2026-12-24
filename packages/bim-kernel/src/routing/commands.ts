@@ -708,7 +708,9 @@ function routeRun(model: ModelState, given: Extract<RoutingCommand, { type: "rou
   start = onShiftedCentre(start, cmd.points[0], cmd.elevationMm);
   end = onShiftedCentre(end, cmd.points[cmd.points.length - 1], lastHeight);
   let nodes = routeNodes(b, start, end, turnDepth, riseSlopes, given.elevationMm !== undefined);
-  if (nodes.length < 2) refuse("invalid_value", "A route needs at least two points far enough apart");
+  const tail = nodes.at(-1);
+  const beforeTail = nodes.at(-2);
+  if (!tail || !beforeTail) refuse("invalid_value", "A route needs at least two points far enough apart");
   if (profile && (b.otherLevels.size > 0 || nodes.some((point) => Math.abs(point.z - (nodes[0]?.z ?? point.z)) > 0.001))) {
     refuse("unsupported_geometry", "A profile path stays level. Use separate level runs instead of a riser or slope");
   }
@@ -751,7 +753,7 @@ function routeRun(model: ModelState, given: Extract<RoutingCommand, { type: "rou
     // end there after grading. Its vertical leg absorbs the change in fall
     // just as it would at a fixed connector. A free plan leg stays free.
     const fixedStub = fixed === "first" && !end && cmd.points.at(-1)?.elevationMm !== undefined &&
-      isVertical(sub3(nodes[nodes.length - 1]!, nodes[nodes.length - 2]!));
+      isVertical(sub3(tail, beforeTail));
     const other = fixedStub ? "rigid" : fixed === downEnd ? kindOf(up) : kindOf(down);
     const pitched = pitchNodes(nodes, { flowWithPoints, inPerFt: slope, fixed, other, tol: model.settings.connectorToleranceMm, minStraightMm: minStraight, units: unitSystemOf(model) });
     if ("refusal" in pitched) refuse("unsupported_geometry", pitched.refusal);
@@ -863,7 +865,7 @@ function routeRun(model: ModelState, given: Extract<RoutingCommand, { type: "rou
         const narrowed = cmd.domain === "duct" ? narrowedBranch(cmd.size, wide, fitFace, rules.branchMayEqualTrunk) : null;
         if (!narrowed || !fits(narrowed)) {
           const reason = branchFitMessage(cmd.size, wide, fitFace, rules.branchMayEqualTrunk, "the", branch.t);
-          refuse("profile_incompatible", `${reason ? reason[0]!.toUpperCase() + reason.slice(1) : `A ${sizeLabel(cmd.size)} branch won't fit the ${sizeLabel(wide)} trunk`}; make the branch smaller`, [host.id]);
+          refuse("profile_incompatible", `${reason ? reason.charAt(0).toUpperCase() + reason.slice(1) : `A ${sizeLabel(cmd.size)} branch won't fit the ${sizeLabel(wide)} trunk`}; make the branch smaller`, [host.id]);
         }
         tapSize = narrowed;
         const choice = chooseFitting(fitSystem, rules.branch, cmd.domain, [narrowed], undefined, wide);
@@ -1385,7 +1387,8 @@ function shorterTurnFinder(fitSystem: MepSystem, domain: RunSegment["domain"], s
     }
     const at = ends.map(({ f, end }) => optionsAt(f, end));
     // What a suggestion would really route: a slot names one choice for every turn it fills, so two ends in one slot change together.
-    const swaps: Option[][] = [];
+    type Swap = readonly [Option] | readonly [Option, Option];
+    const swaps: Swap[] = [];
     const [a, b] = at;
     if (a && !b) for (const x of a.options) swaps.push([x]);
     if (a && b && a.slot === b.slot) {
@@ -1398,12 +1401,12 @@ function shorterTurnFinder(fitSystem: MepSystem, domain: RunSegment["domain"], s
       for (const y of b.options) swaps.push([y]);
       for (const x of a.options) for (const y of b.options) swaps.push([x, y]);
     }
-    const fits = (swap: readonly Option[]) => straightPiece({ ...elements, ...Object.fromEntries(swap.map((o) => [o.fittingId, o.made])) }, seg).lengthMm >= -0.5;
-    const named = (swap: readonly Option[]): readonly ShorterTurn[] => (swap.length === 2 && swap[0]!.slot === swap[1]!.slot ? [swap[0]!] : swap);
+    const fits = (swap: Swap) => straightPiece({ ...elements, ...Object.fromEntries(swap.map((o) => [o.fittingId, o.made])) }, seg).lengthMm >= -0.5;
+    const named = (swap: Swap): readonly ShorterTurn[] => (swap.length === 2 && swap[0].slot === swap[1].slot ? [swap[0]] : swap);
     const search = (allowed: (o: Option) => boolean): readonly ShorterTurn[] | null => {
-      let best: Option[] | null = null;
+      let best: Swap | null = null;
       // Fewest slots to name, then the gentlest: the longest take-outs that still fit keep the most of the original sweep. Ties keep library order.
-      const better = (x: Option[], y: Option[]) => named(x).length - named(y).length || y.reduce((t, o) => t + o.cut, 0) - x.reduce((t, o) => t + o.cut, 0);
+      const better = (x: Swap, y: Swap) => named(x).length - named(y).length || y.reduce((t, o) => t + o.cut, 0) - x.reduce((t, o) => t + o.cut, 0);
       for (const swap of swaps) if (swap.every(allowed) && (!best || better(swap, best) < 0) && fits(swap)) best = swap;
       return best ? named(best) : null;
     };

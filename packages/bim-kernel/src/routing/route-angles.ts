@@ -1,5 +1,6 @@
 import { DEFAULT_UNIT_SYSTEM, fineLengthText, lengthText, type UnitSystem } from "../display-units";
 import type { SystemKind } from "../parts";
+import { isNonEmpty, last } from "../sequences";
 import type { Vec2 } from "../types";
 import { normalizeWorkingAngleDeg } from "../work-frame";
 import { DEFAULT_PIPE_TURN_ANGLES, pipeTurnAngles, planStepsFor, turnAnglesWords } from "./pipe/turn-angles";
@@ -416,9 +417,12 @@ export function planOrthogonalLRoute(input: OrthogonalLRouteInput): readonly Vec
 
   const dedupe = (raw: readonly Vec2[]): Vec2[] => {
     const out: Vec2[] = [];
+    let prev = from;
     for (const p of raw) {
-      const prev = out.length > 0 ? out[out.length - 1]! : from;
-      if (Math.hypot(p.x - prev.x, p.y - prev.y) > 1) out.push(p);
+      if (Math.hypot(p.x - prev.x, p.y - prev.y) > 1) {
+        out.push(p);
+        prev = p;
+      }
     }
     return out;
   };
@@ -628,9 +632,9 @@ export function snapRouteWaypoint(input: SnapRouteWaypointInput): SnapRouteWaypo
       return { points: [pt], headingDeg: inDeg, autoBent: false };
     }
     const lpts = planOrthogonalLRoute({ from, to: raw, startDir: inDir, gridMm, minLegMm: minLeg, legal });
-    if (lpts && lpts.length > 0) {
-      const prevPt = lpts.length >= 2 ? lpts[lpts.length - 2]! : from;
-      const lastPt = lpts[lpts.length - 1]!;
+    if (lpts && isNonEmpty(lpts)) {
+      const prevPt = lpts.at(-2) ?? from;
+      const lastPt = last(lpts);
       const headingDeg = normalizeDeg((Math.atan2(lastPt.y - prevPt.y, lastPt.x - prevPt.x) * 180) / Math.PI);
       return { points: lpts, headingDeg, autoBent: lpts.length > 1 };
     }
@@ -691,18 +695,18 @@ export function snapRouteWaypoint(input: SnapRouteWaypointInput): SnapRouteWaypo
     const lpts = planOrthogonalLRoute({
       from,
       to: raw,
-      ...(inDir && !isLegalTurnAngle(legal, angularDiffDeg(inDeg!, rawModelDeg)) ? { startDir: { x: -inDir.y, y: inDir.x } } : {}),
+      ...(inDir && inDeg !== null && !isLegalTurnAngle(legal, angularDiffDeg(inDeg, rawModelDeg)) ? { startDir: { x: -inDir.y, y: inDir.x } } : {}),
       workFrameDeg: frameDeg,
       gridMm,
       minLegMm: minLeg,
       legal,
     });
-    if (lpts && lpts.length === 2) {
-      const [c, end] = lpts;
-      const firstLegDeg = normalizeDeg((Math.atan2(c!.y - from.y, c!.x - from.x) * 180) / Math.PI);
+    const [c, end, ...more] = lpts ?? [];
+    if (lpts && c && end && more.length === 0) {
+      const firstLegDeg = normalizeDeg((Math.atan2(c.y - from.y, c.x - from.x) * 180) / Math.PI);
       const okFirst = inDeg === null || isLegalTurnAngle(legal, angularDiffDeg(inDeg, firstLegDeg));
       if (okFirst) {
-        const headingDeg = normalizeDeg((Math.atan2(end!.y - c!.y, end!.x - c!.x) * 180) / Math.PI);
+        const headingDeg = normalizeDeg((Math.atan2(end.y - c.y, end.x - c.x) * 180) / Math.PI);
         return { points: lpts, headingDeg, autoBent: true };
       }
     }

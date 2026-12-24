@@ -307,7 +307,7 @@ function chooseCellSizeMm(items: readonly PreparedSegment[], minHorizontalCleara
   return Math.min(50_000, Math.max(floor, median));
 }
 
-function insertIntoGrid(grid: Map<number | string, number[]>, item: PreparedSegment, inflateMm: number, cellSize: number): void {
+function insertIntoGrid(grid: Map<number | string, PreparedSegment[]>, item: PreparedSegment, inflateMm: number, cellSize: number): void {
   const minCx = Math.floor((item.minX - inflateMm) / cellSize);
   const maxCx = Math.floor((item.maxX + inflateMm) / cellSize);
   const minCy = Math.floor((item.minY - inflateMm) / cellSize);
@@ -318,8 +318,8 @@ function insertIntoGrid(grid: Map<number | string, number[]>, item: PreparedSegm
   const pushCell = (cx: number, cy: number) => {
     const key = cellKey(cx, cy);
     const bucket = grid.get(key);
-    if (bucket) bucket.push(item.index);
-    else grid.set(key, [item.index]);
+    if (bucket) bucket.push(item);
+    else grid.set(key, [item]);
   };
 
   if (spanX * spanY <= MAX_AABB_CELLS_BEFORE_DDA) {
@@ -347,8 +347,8 @@ function insertIntoGrid(grid: Map<number | string, number[]>, item: PreparedSegm
         if (visited.has(key)) continue;
         visited.add(key);
         const bucket = grid.get(key);
-        if (bucket) bucket.push(item.index);
-        else grid.set(key, [item.index]);
+        if (bucket) bucket.push(item);
+        else grid.set(key, [item]);
       }
     }
   }
@@ -409,7 +409,7 @@ export function findRunCrossings(elements: Elements, opts: RunCrossingOptions = 
   if (n < 2) return [];
 
   const cellSize = opts.cellSizeMm !== undefined && opts.cellSizeMm > 0 ? opts.cellSizeMm : chooseCellSizeMm(prepared, minHoriz);
-  const grid = new Map<number | string, number[]>();
+  const grid = new Map<number | string, PreparedSegment[]>();
   const halfHoriz = minHoriz / 2;
 
   for (const item of prepared) {
@@ -427,21 +427,15 @@ export function findRunCrossings(elements: Elements, opts: RunCrossingOptions = 
   const out: RunCrossing[] = [];
 
   for (const bucket of grid.values()) {
-    const len = bucket.length;
-    if (len < 2) continue;
-    for (let p = 0; p < len; p++) {
-      const i = bucket[p]!;
-      const itemI = prepared[i]!;
-      for (let q = p + 1; q < len; q++) {
-        const j = bucket[q]!;
-        if (i === j) continue;
-        const lo = i < j ? i : j;
-        const hi = i < j ? j : i;
-        const pairKey = lo * n + hi;
+    let next = 0;
+    for (const itemI of bucket) {
+      next++;
+      // The items after it. A cell lists each item once, in index order.
+      for (let q = next, itemJ = bucket[q]; itemJ; itemJ = bucket[++q]) {
+        const pairKey = itemI.index * n + itemJ.index;
         if (tested.has(pairKey)) continue;
         tested.add(pairKey);
 
-        const itemJ = prepared[j]!;
         let a: PreparedSegment;
         let b: PreparedSegment;
         if (itemI.inA && itemJ.inB) {

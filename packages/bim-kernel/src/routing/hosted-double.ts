@@ -62,21 +62,18 @@ export function oppositeHostedOn(host: RunSegment, h: HostedOn): HostedOn {
   return { ...h, side, dir: { x: r(2 * along * ax - h.dir.x), y: r(2 * along * ay - h.dir.y) } };
 }
 
-/** Where a hosted fitting's centre and each of its openings sit for `h` on `host`. */
-export function hostedPortsAt(elements: Elements, host: RunSegment, h: HostedOn, ports: readonly RunPort[]): { readonly onAxis: RunPoint; readonly branch: RunPoint; readonly ports: RunPort[] } {
+/** Where a hosted fitting's centre and each of its openings sit for `h` on `host`. `place` seats one opening. */
+export function hostedPortsAt(elements: Elements, host: RunSegment, h: HostedOn, ports: readonly RunPort[]): { readonly onAxis: RunPoint; readonly branch: RunPoint; readonly ports: RunPort[]; readonly place: (p: RunPort) => RunPort } {
   const wAxis = h.dir ? segmentWidthAxis(elements, host) : undefined;
   const at = hostedPoints(host, h.s, h.side, h.dir, h.face, h.t, wAxis, h);
   const two = isDoubleBranch({ host: h, ports });
   const o = two ? oppositeHostedOn(host, h) : null;
   const at2 = o ? hostedPoints(host, o.s, o.side, o.dir, o.face, o.t, wAxis, o) : null;
-  return {
-    onAxis: at.onAxis,
-    branch: at.branch,
-    ports: ports.map((p) => {
-      const where = p.id === OPPOSITE_BRANCH_PORT && at2 ? at2 : at;
-      return { ...p, position: where.branch, direction: where.outward };
-    }),
+  const place = (p: RunPort): RunPort => {
+    const where = p.id === OPPOSITE_BRANCH_PORT && at2 ? at2 : at;
+    return { ...p, position: where.branch, direction: where.outward };
   };
+  return { onAxis: at.onAxis, branch: at.branch, ports: ports.map(place), place };
 }
 
 /** The families that are the double of `singleId`, in library order. */
@@ -92,14 +89,15 @@ export function doubleFamiliesOf(singleId: string): readonly FittingFamily[] {
 export function partAtBranchEnd(find: (id: string) => BimElement | undefined, ref: { readonly elementId: string; readonly port: string } | undefined, maxSteps = 64): PartInstance | null {
   let at = ref;
   for (let i = 0; at && i < maxSteps; i++) {
-    const el = find(at.elementId);
+    const { elementId, port } = at;
+    const el = find(elementId);
     if (el?.kind === "part") return el;
     if (el?.kind === "run_segment") {
-      at = at.port === "start" ? el.links.end : at.port === "end" ? el.links.start : undefined;
+      at = port === "start" ? el.links.end : port === "end" ? el.links.start : undefined;
       continue;
     }
     if (el?.kind === "run_fitting" && !el.host && el.ports.length === 2) {
-      at = el.ports.find((p) => p.id !== at!.port)?.link;
+      at = el.ports.find((p) => p.id !== port)?.link;
       continue;
     }
     return null;

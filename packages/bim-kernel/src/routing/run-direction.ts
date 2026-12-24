@@ -16,8 +16,8 @@ export function verticalRunDirection(
   const visited = new Set<string>([seg.id]);
   const queue: BimElement[] = [seg];
   let hops = 0;
-  while (queue.length > 0 && hops < 12) {
-    const cur = queue.shift()!;
+  for (const cur of queue) {
+    if (hops >= 12) break;
     hops++;
     if (cur.kind === "run_segment") {
       if (Math.hypot(cur.end.x - cur.start.x, cur.end.y - cur.start.y) >= 1) continue;
