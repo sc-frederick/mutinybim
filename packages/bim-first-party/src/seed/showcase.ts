@@ -4596,6 +4596,7 @@ function buildShowcase(modelId: string): ModelState {
         table: {
           kind: "keynotes",
           sheetId: "sheet-m101",
+          keyScope: "visible_defined",
           keyBadge: "box",
           showColumnHeaders: true,
           showGroups: true,
