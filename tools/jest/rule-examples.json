@@ -321,6 +321,11 @@
   "packages/bim-pack-structural/__tests__/c5x-two-bay-frame.test.ts": [
     "struct.footing_unsupported"
   ],
+  "packages/bim-pack-structural/__tests__/gravity-transfer-model.test.ts": [
+    "struct.gravity_transfer_coordination",
+    "struct.gravity_transfer_path",
+    "struct.gravity_transfer_review"
+  ],
   "packages/bim-pack-structural/__tests__/piles-and-pile-caps.test.ts": [
     "struct.pile_length_required"
   ],

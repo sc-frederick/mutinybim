@@ -256,6 +256,7 @@ export const SHOWCASE_OUTLINE_ROWS: {
     ["S-608","WOOD HEADER AND STUD DESIGN"],
     ["S-609","WOOD FLOOR FRAMING"],
     ["S-610","WOOD ROOF FRAMING"],
+    ["S-611","GRAVITY LOAD PATH"],
   ],
   pins: [],
 };
