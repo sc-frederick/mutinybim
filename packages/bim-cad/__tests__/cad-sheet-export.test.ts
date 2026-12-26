@@ -210,6 +210,20 @@ it.each(FORMATS)("frames a standalone %s plan in model axes even when north turn
   expect(high).toBeGreaterThanOrEqual(19500);
 });
 
+it.each(FORMATS)("opens a %s sheet on its layout, and a view or a 3D model on the drawing", (format) => {
+  const opensOnModel = (bytes: Uint8Array) => {
+    if (format === "dwg") return read(bytes, format).header?.showModelSpace;
+    // A missing DXF variable reads back as the library's default. Check the written value.
+    const lines = new TextDecoder().decode(bytes).split(/\r?\n/).map((line) => line.trim());
+    const at = lines.indexOf("$TILEMODE");
+    expect(at).toBeGreaterThan(0);
+    return lines[at + 2] === "1";
+  };
+  expect(opensOnModel(write(model, format, "sheet").bytes)).toBe(false);
+  expect(opensOnModel(write(model, format, "view").bytes)).toBe(true);
+  expect(opensOnModel((format === "dwg" ? exportDwg : exportDxf)(model, { kind: "model" }, {}, STAMP).bytes)).toBe(true);
+});
+
 it.each(FORMATS)("centres each editable %s dimension on the text in its picture", (format) => {
   const m = after(model, ...[-1, 1].map((sign): Command => ({
     type: "add_drawing_item", itemId: "radius" + sign, ownerId: "v-plan", shape: "dimension",

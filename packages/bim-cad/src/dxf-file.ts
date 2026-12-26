@@ -158,8 +158,10 @@ export function writeDxfBytes(doc: CadDocument): Uint8Array {
     },
   };
   writeWordsByNumber(doc, NOT_ASCII);
-  // The default DXF header omits the model bounds used by Zoom Extents.
   const config = new DxfWriterConfiguration();
+  // The default DXF header omits which space opens, so a sheet would open on model space.
+  config.addHeaderVariable("$TILEMODE");
+  // It also omits the model bounds used by Zoom Extents.
   const header = doc.header;
   if (header && (header.modelSpaceExtMax.x > header.modelSpaceExtMin.x || header.modelSpaceExtMax.y > header.modelSpaceExtMin.y)) {
     config.addHeaderVariable("$EXTMIN");

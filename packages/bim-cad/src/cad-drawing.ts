@@ -146,6 +146,8 @@ export class CadDrawing {
       header.universalUpdateDateTime = dt;
       header.fingerPrintGuid = deterministicGuid(`${seed}:fp`);
       header.versionGuid = deterministicGuid(`${seed}:ver`);
+      // Open on the drawing. The library's default opens an empty layout. A sheet switches to its own.
+      header.showModelSpace = true;
       // A cubic curve. The library's default of 0 is out of range, and a drawing audit reports it on every file.
       header.splineType = 6;
       // Plot by a color table (`monochrome.ctb`). In the other mode the plotter ignores the table a layout names, and plots layer colors.
