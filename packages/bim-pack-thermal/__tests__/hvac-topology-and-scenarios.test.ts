@@ -1232,6 +1232,61 @@ describe("@permitzip/bim-pack-thermal HVAC systems from product data", () => {
     expect(row?.terminals?.map((t) => t.airflow.source)).toEqual(["design_data", "design_data"]);
   });
 
+  it("sizes a shared room once across ducted units, even with a separate outdoor air terminal", () => {
+    const base = freshShowcase("shared-terminal-sizing");
+    const { zones, levelId } = zoneInputsFromShowcase(base, 2);
+    const [shared, other] = [zones[0]!.spaceId, zones[1]!.spaceId];
+    const position = { x: 0, y: 0 };
+    function compile(secondCfm: number | undefined, withDoas = false) {
+      const extras: BimElement[] = [
+        makePartType("air", {
+          familyName: "Ducted split air handler", typeName: "Split", category: "mechanical_equipment",
+          connectors: supplyAir, typeValues: { heating_type: "heat_pump" },
+        }),
+        makePartType("diff", { familyName: "Supply diffuser", typeName: "Ceiling", category: "air_terminal", connectors: neck }),
+        makePart("first", "air", levelId, "AH-1", position),
+        makePart("second", "air", levelId, "AH-2", position),
+        makePart("a", "diff", levelId, "A", position, { space_id: shared, airflow: 600 }),
+        makePart("b", "diff", levelId, "B", position, { space_id: shared, ...(secondCfm === undefined ? {} : { airflow: secondCfm }) }),
+        makePart("c", "diff", levelId, "C", position, { space_id: other, airflow: 400 }),
+        makeMechLink("first-duct", "first", ["a", "c"], "First supply"),
+        makeMechLink("second-duct", "second", ["b"], "Second supply"),
+      ];
+      if (withDoas) extras.push(
+        makePartType("oa", { familyName: "Dedicated outdoor air system", typeName: "DOAS", category: "mechanical_equipment", connectors: supplyAir }),
+        makePart("outside", "oa", levelId, "OA-1", position),
+        makeMechLink("oa-duct", "outside", [shared], "Outdoor air"),
+      );
+      return compileHvacTopologyToEpJson(withAddedElements(withoutExistingHvac(base), extras), zones);
+    }
+
+    const sizingClass = "DesignSpecification:AirTerminal:Sizing";
+    const link = "design_specification_air_terminal_sizing_object_name";
+    for (const withDoas of [false, true]) {
+      const { objects, warnings } = compile(200, withDoas);
+      const adus = Object.values(objects["ZoneHVAC:AirDistributionUnit"] ?? {});
+      expect(adus).toHaveLength(withDoas ? 4 : 3);
+      expect(Object.keys(objects[sizingClass] ?? {})).toHaveLength(withDoas ? 3 : 2);
+      for (const adu of adus) {
+        const terminal = String(adu.air_terminal_name);
+        if (terminal.includes(zones[1]!.zoneName)) {
+          expect(adu[link]).toBeUndefined();
+          continue;
+        }
+        const fraction = terminal.includes("OA-1") ? 0 : terminal.includes("AH-1") ? 0.75 : 0.25;
+        expect(objects[sizingClass]?.[String(adu[link])]).toMatchObject({
+          fraction_of_design_cooling_load: fraction,
+          fraction_of_design_heating_load: fraction,
+          fraction_of_minimum_outdoor_air_flow: withDoas ? Number(fraction === 0) : fraction,
+        });
+      }
+      expect(warnings.join(" ")).toContain("supply airflow");
+    }
+    const incomplete = compile(undefined);
+    expect(incomplete.objects[sizingClass]).toBeUndefined();
+    expect(incomplete.warnings.join(" ")).toContain("count the full zone load");
+  });
+
   it("checks DX inputs before emitting either kind of unit, including when coil airflow would autosize", () => {
     const base = freshShowcase("hvac-dx-rating-checks");
     const { zones, levelId } = zoneInputsFromShowcase(base, 1);
