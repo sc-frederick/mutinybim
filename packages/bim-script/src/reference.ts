@@ -4585,8 +4585,8 @@ export interface RegisterComparison {
 
 /** checks.buildingCode: which rules (ids from checks.rules), which stairs and slabs, which results, how many items. */
 export interface BuildingCodeSpec { readonly rules?: readonly string[]; readonly ids?: readonly string[]; readonly status?: readonly ("fail" | "pass" | "unverified")[]; readonly maxItems?: number; }
-/** One measured subject: a flight, a stair, a slab edge, a garage deck or tier. fail and pass carry measured and required; unverified says what could not be measured. at is a marker in feet. */
-export interface BuildingCodeItem { readonly rule: string; readonly section: string; readonly status: "fail" | "pass" | "unverified"; readonly elementIds: readonly string[]; readonly subject: string; readonly measured?: number; readonly required?: number; readonly unit?: "in" | "ft" | "%"; readonly message: string; readonly at: { readonly level: string; readonly x_ft: number; readonly y_ft: number; readonly z_ft: number }; readonly values?: Readonly<Record<string, number>>; }
+/** One measured subject: a flight, a stair, a slab edge, a garage deck or tier. fail and pass carry measured and required; unverified says what could not be measured. Stairs in a linked model have no elementIds; linked names them. at is a marker in feet. */
+export interface BuildingCodeItem { readonly rule: string; readonly section: string; readonly status: "fail" | "pass" | "unverified"; readonly elementIds: readonly string[]; readonly linked?: readonly { readonly modelId: string; readonly globalId: string; readonly name: string; readonly ifcClass: string }[]; readonly subject: string; readonly measured?: number; readonly required?: number; readonly unit?: "in" | "ft" | "%"; readonly message: string; readonly at: { readonly level: string; readonly x_ft: number; readonly y_ft: number; readonly z_ft: number }; readonly values?: Readonly<Record<string, number>>; }
 /** One building-code rule as it ran: its section, whether a setting turned it off, and every limit in force. */
 export interface BuildingCodeRuleState { readonly id: string; readonly section: string; readonly enabled: boolean; readonly severity: "error" | "warning" | "info"; readonly parameters: readonly { readonly name: string; readonly value: number | string | boolean | readonly string[]; readonly default: number | string | boolean | readonly string[]; readonly unit?: string; readonly overridden: boolean }[]; }
 export interface BuildingCodeReport { readonly code: string; readonly summary: { readonly fail: number; readonly pass: number; readonly unverified: number }; readonly by_rule: Readonly<Record<string, { readonly fail: number; readonly pass: number; readonly unverified: number }>>; readonly rules: readonly BuildingCodeRuleState[]; readonly shown: number; readonly items: readonly BuildingCodeItem[]; readonly note: string; }
@@ -6185,7 +6185,7 @@ export interface KeynoteListOptions {
   readonly id?: string; readonly title?: string; readonly tableId?: string; readonly tableName?: string;
   readonly keynotes: readonly { readonly key: string; readonly text: string; readonly group?: string }[];
   readonly textSize?: Measure;
-  readonly keyBadge?: KeynoteBadgeShape; readonly showGroups?: boolean; readonly showColumnHeaders?: boolean;
+  readonly keyScope?: "visible" | "visible_defined" | "all_defined"; readonly keyBadge?: KeynoteBadgeShape; readonly showGroups?: boolean; readonly showColumnHeaders?: boolean;
   readonly graphics?: SheetTableGraphics;
 }
 /** Specification for a static custom-rows schedule view (source.kind === "static"). */
@@ -8187,6 +8187,7 @@ export interface BuildingEnvelopeScheduleResult {
   readonly issues: readonly { readonly severity: string; readonly message: string }[];
   readonly raw: CalcRun;
 }
+/** Each room keeps omitted shares. Include the spaces in reads for partial edits to lighting or equipment shares. Each split may total at most 100%. */
 export interface SpaceThermalLoadsSpec {
   readonly spaceId?: string;
   readonly spaceIds?: readonly string[];
@@ -9755,13 +9756,14 @@ export interface ViewAtmosphere {
   readonly emitterDimmer?: number; readonly emitterColorTempK?: number | null;
   readonly interiorSpotShadows?: boolean;
   readonly siteContext?: ViewSiteContextVisibility;
+  /** How much daylight, sky and fill light is taken away, 0 to 1. Lamps and the flashlight stay. */
   readonly darkness?: number;
+  /** How far you can see, mm (500 to 1,000,000). null: clear air. */
   readonly fog?: { readonly visibilityMm: number; readonly color?: string } | null;
+  /** How far lamps dip as they flicker, 0 to 1. Never more than three flashes a second. */
   readonly flicker?: number;
-  readonly flashlight?: {
-    readonly on?: boolean; readonly beamDeg?: number; readonly reachMm?: number;
-    readonly brightness?: number; readonly color?: string;
-  } | null;
+  /** What a person may carry while walking (1 switches it). {} is an ordinary one, off. null: none. */
+  readonly flashlight?: { readonly on?: boolean; readonly beamDeg?: number; readonly reachMm?: number; readonly brightness?: number; readonly color?: string } | null;
 }
 export interface RenderingRealisticViewSpec {
   readonly id?: string; readonly name: string;

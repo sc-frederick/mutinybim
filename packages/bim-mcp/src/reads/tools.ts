@@ -97,7 +97,7 @@ export function registerBimSummaryReadTools(server: McpServer, rawHost: ReadTool
       try {
         const targetArgs = validateBranchModelArgs(args);
         const ask = args.questions && args.questions.toLowerCase() !== "all" ? args.questions : null;
-        return await host.withArea(extra, targetArgs, async (s) => {
+        return await host.withArea(extra, targetArgs, async (s, level) => {
           const projectName = (ask && host.reads?.projectLabel ? await host.reads.projectLabel(extra, args.project_id) : "") || "this project";
           const model = s.model();
           const questions = questionsList(model, args.questions?.toLowerCase() === "all" ? "all" : undefined);
@@ -169,7 +169,7 @@ export function registerBimSummaryReadTools(server: McpServer, rawHost: ReadTool
           }
           const linkedModels = summarizeLinkedModelsForSummary(model, linkedSources);
           return text({
-            ...summarizeModel(model, args.level || args.zone ? "visible-slice" : "whole-model"),
+            ...summarizeModel(model, level === undefined ? "whole-model" : "visible-slice"),
             ...(servedFrom.count > 0 ? { serviceLinks: servedFrom } : {}),
             ...(linkedNote ? { linked_note: linkedNote } : {}),
             ...(linkedModels.length > 0 ? { linked_models: linkedModels } : {}),
@@ -279,7 +279,7 @@ export function registerBimNetworkReadTools(server: McpServer, rawHost: ReadTool
     async (args, extra) => {
       try {
         const targetArgs = validateBranchModelArgs(args);
-        return await host.withArea(extra, targetArgs, async (s) => text(validationIssues(s.model(), args.limit, args.level || args.zone ? "visible-slice" : "whole-model")));
+        return await host.withArea(extra, targetArgs, async (s, level) => text(validationIssues(s.model(), args.limit, level === undefined ? "whole-model" : "visible-slice")));
       } catch (err) {
         return explain(err, "bim_validation_issues");
       }

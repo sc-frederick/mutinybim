@@ -3834,6 +3834,59 @@ export default defineScript({
 });
 ```
 
+## Stairs checked, and linked stairs that weren't
+
+Runs the building code stair checks and reports our own stairs (pass, fail or missing evidence) apart from the stairs in each linked model, which are never passed or failed. Read only.
+
+Run it: `npm run example -- linked-stair-check`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/linked-stair-check.ts`](../../packages/bim-script/examples/linked-stair-check.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Check the stairs against the building code, and list the linked stairs the
+ * checks could not measure. Read only.
+ *
+ * Only a stair in this model can pass or fail. A stair in a linked IFC file
+ * is reported once per linked model as not checked. Bring it in with Propose
+ * changes to have it measured. If the link is updated after that, its stairs
+ * are listed here again, because our copy still has the old shape.
+ */
+import { checks, defineScript } from "@permitzip/bim-script";
+
+const STAIR_RULES = [
+  "architecture.stair_riser_tread", "architecture.stair_width", "architecture.stair_landing",
+  "architecture.stair_flight_rise", "architecture.stair_headroom",
+];
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true, linked: true },
+  parameters: {},
+  run(ctx) {
+    // The report lists 200 items unless asked for more, so passes are only counted. A linked stair never passes or fails.
+    const { items, summary, by_rule: byRule } = checks.buildingCode(ctx, { rules: STAIR_RULES, status: ["fail", "unverified"], maxItems: 1000 });
+    // The counts cover every result, even those past the list's limit. This rule reports only linked stairs, once per linked model.
+    const unchecked = byRule["architecture.building_code_unverified"]?.unverified ?? 0;
+    // Reports share 16 KiB. Leave space for the counts and the notice when another report is too big.
+    let remaining = 14 * 1024;
+    const linked = items.flatMap((item) => {
+      if (!item.linked) return [];
+      const row = { modelId: item.linked[0]?.modelId, status: item.status, message: item.message, at: item.at, globalIds: item.linked.map((stair) => stair.globalId) };
+      // A non-ASCII code unit takes at most three UTF-8 bytes. Include a comma for each row.
+      const bytes = JSON.stringify(row).replace(/[^ -~]/g, "xxx").length + 1;
+      if (bytes > remaining) return [];
+      remaining -= bytes;
+      return [row];
+    });
+    ctx.report("Our stairs", { pass: summary.pass, fail: summary.fail, unverified: summary.unverified - unchecked });
+    ctx.report("Linked stairs not checked", unchecked > 0 ? linked : "None in the linked models this run read, by the stair rules that are on. linked_note says if any could not be read.");
+    if (linked.length < unchecked) ctx.report("Linked models not listed", `${unchecked - linked.length} more with unchecked stairs. This model has more results than one run can list.`);
+    // Last, because a long list can fill the report and push out what comes after it.
+    ctx.report("Our stairs that fail", items.filter((item) => item.status === "fail").map((item) => `${item.section} ${item.subject}: ${item.message}`));
+  },
+});
+```
+
 ## Linked wall receptacle
 
 Locks a duplex to the nearest linked finish face on the first level and reports its IFC GlobalId and station.
@@ -9262,6 +9315,80 @@ export default defineScript({
 });
 ```
 
+## Look of a place: time of day, dark, fog, lamps, flashlight
+
+One room with four lamps and two walks: an afternoon, and after hours with nearly no daylight, fog, warm dim lamps that dip now and then, and a flashlight the walker switches with 1. Each setting is a number to change.
+
+Run it: `npm run example -- after-hours-walk`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/after-hours-walk.ts`](../../packages/bim-script/examples/after-hours-walk.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Set the look of a place: the time of day, how dark and foggy it is, the
+ * color and strength of its lamps, how bright the picture is, and the light a
+ * person carries.
+ *
+ * One room with four lamps, and two walks through it. The first is an
+ * afternoon. The second is after hours: nearly no daylight, fog, warm dim
+ * lamps that dip now and then, and a flashlight, on when the walk starts. The
+ * look is saved on the view, so the drawings and every other view stay as they
+ * are.
+ *
+ * Lamps never flash more than three times a second, and hold steady for
+ * people who ask their computer for less motion.
+ *
+ * Run it: `npm run example -- after-hours-walk`. Press W in 3D to walk, and 1
+ * to switch the flashlight.
+ */
+import { building, defineScript, equipment, rendering, units } from "@permitzip/bim-script";
+
+const { m, mm } = units;
+// Keep this hall clear of the Showcase reception and its two walks on G-450.
+const at = (x: number, y: number) => ({ x: m(260 + x), y: m(200 + y) });
+
+export default defineScript({
+  kind: "layout",
+  notes: { publicNote: "Added one room with a daytime walk and an after-hours walk." },
+  reads: { levels: true },
+  parameters: {
+    darkness: { type: "number", default: 0.9, min: 0, max: 1, label: "Darkness, 0 to 1" },
+    visibility: { type: "number", default: 9, min: 0.5, max: 1000, label: "How far you can see, m" },
+    lampColor: { type: "number", default: 2700, min: 1800, max: 6500, label: "Lamp color, K (low is warm)" },
+    lampLevel: { type: "number", default: 0.5, min: 0, max: 2, label: "Lamp level, 1 is as built" },
+    flicker: { type: "number", default: 0.5, min: 0, max: 1, label: "Lamp flicker, 0 to 1" },
+    exposure: { type: "number", default: 0, min: -4, max: 4, label: "Brighter or darker picture" },
+  },
+  run(ctx, { darkness, visibility, lampColor, lampLevel, flicker, exposure }) {
+    const level = building.level(ctx, { name: "After hours", elevation: m(0) });
+    const outline = [at(0, 0), at(10, 0), at(10, 7), at(0, 7)];
+    building.floor(ctx, { level, points: outline, thickness: mm(150) });
+    outline.forEach((from, i) => building.wall(ctx, { level, from, to: outline[(i + 1) % outline.length]!, thickness: mm(150), height: m(3) }));
+    const roomId = building.room(ctx, { level, number: "101", name: "Hall", outline });
+
+    for (const [x, y] of [[2.5, 2], [7.5, 2], [2.5, 5], [7.5, 5]] as const) {
+      equipment.place(ctx, { level, type: "builtin:troffer-2x4-led@1", at: at(x, y), height: m(2.7), mark: "Light" });
+    }
+
+    const day = rendering.walkthroughPreset(ctx, { roomId, name: "Hall walk, daytime" });
+    rendering.setViewAtmosphere(ctx, day, { lightingPreset: "afternoon", useSolarTime: true, localTimeHours: 15.5, dayOfYear: 172 });
+    const night = rendering.walkthroughPreset(ctx, { roomId, name: "Hall walk, after hours" });
+    rendering.setViewAtmosphere(ctx, night, {
+      lightingPreset: "night",
+      darkness,
+      fog: { visibilityMm: visibility * 1000, color: "#5b6470" },
+      emitterColorTempK: lampColor,
+      emitterDimmer: lampLevel,
+      flicker,
+      exposureOffset: exposure,
+      flashlight: { on: true, beamDeg: 38, reachMm: 16_000 },
+    });
+    const view = ctx.model.get(night);
+    ctx.report("Walks", { day, night, look: view.kind === "view" ? view.props?.atmosphere : null });
+    ctx.label("Add a daytime walk and an after-hours walk of one room");
+  },
+});
+```
+
 ## Avatars to wear while walking
 
 A site worker in a hi-vis vest and hard hat, a robot with a jet pack and a dragon that flaps its wings, each a part with bodies, joints and an avatar that says how it stands, walks, crouches and flies. Press W in 3D and choose one under Avatar.
@@ -9594,6 +9721,126 @@ export default defineScript({
     // Wearing one needs no placed part. These stand here to be looked at, facing the camera.
     for (const { typeId, mark, x } of avatars) equipment.place(ctx, { level, type: typeId, mark, at: at(x, 0), rotationDeg: -90 });
     ctx.label("Make three avatars: press W in 3D, then choose one under Avatar");
+  },
+});
+```
+
+## Make a room something people can play with
+
+A bare room gets a door, a caretaker with a look of its own who walks a round through it, and a toy chest that opens when anyone comes close. The plan and its sheet show the same door and chest. All in one script, tried out without a viewer.
+
+Run it: `npm run example -- play-in-a-room`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/play-in-a-room.ts`](../../packages/bim-script/examples/play-in-a-room.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Make a room something people can play with, in one script.
+ *
+ * Somebody walking in a bare room asks: "Put a door here, a little caretaker who walks through it, and a chest that
+ * opens when anyone comes close. And show it on the sheet." This is the whole answer: a door, a character with a look
+ * of its own, a part that reacts, and the plan and sheet that say so.
+ *
+ * The room is made here so the script runs in an empty model. In a real one, read the level and the wall instead.
+ *
+ * Run it: `npm run example -- play-in-a-room`. In the editor, open Caretaker's round, press W and walk to the chest.
+ */
+import { building, defineScript, documents, equipment, games, parts, units, type PartBuilder } from "@permitzip/bim-script";
+
+const mm = units.mm;
+const at = (x: number, y: number) => ({ x: mm(x), y: mm(y) });
+
+/** A character is a part with an avatar: anything you can shape, with a value that moves it. This one bobs as it goes. */
+function caretaker(): PartBuilder {
+  const one = parts.part("Caretaker", { type: "Round, in overalls", category: "generic" });
+  one.instanceParam("bob", { label: "Bob", kind: "length", min: 0, max: 80, default: 0 });
+  one.cylinder({ diameter: mm(420), height: mm(700) }, { base: mm(120), id: "overalls", material: one.material({ id: "overalls", color: "#2f6fb5" }) });
+  one.cylinder({ diameter: mm(300), height: mm(280) }, { base: mm(850), id: "head", material: one.material({ id: "face", color: "#f0c9a4" }) });
+  one.cylinder({ diameter: mm(340), height: mm(60) }, { base: mm(1130), id: "cap", material: one.material({ id: "cap", color: "#d9482b" }) });
+  one.mechanism({
+    bodies: [{ id: "body", name: "Body", features: ["overalls", "head", "cap"] }],
+    joints: [{ kind: "prismatic", id: "up", name: "Bob", parent: "ground", child: "body", axis: { at: { x: 0, y: 0, z: 0 }, along: "z" }, value: { param: "bob" } }],
+    closures: [],
+  });
+  return one.avatar({
+    eyeHeight: mm(1000),
+    motions: [
+      { when: "still", seconds: 3, poses: [{ values: { bob: 0 } }, { values: { bob: 15 } }] },
+      { when: "walk", stride: mm(700), poses: [{ values: { bob: 0 } }, { values: { bob: 70 } }] },
+    ],
+  });
+}
+
+/** A chest with a lid. People open it by hand, and a rule can open it too. */
+function chest(): PartBuilder {
+  const box = parts.part("Toy chest", { type: "900 wide", category: "generic" });
+  box.instanceParam("lid", { label: "Lid angle", kind: "angle", min: 0, max: 100, default: 0 });
+  box.box({ length: mm(900), width: mm(500), height: mm(450) }, { id: "case" });
+  box.box({ length: mm(900), width: mm(500), height: mm(60) }, { base: mm(450), id: "lid" });
+  box.mechanism({
+    bodies: [{ id: "lid", name: "Lid", features: ["lid"] }],
+    joints: [{ kind: "revolute", id: "hinge", name: "Lid hinge", parent: "ground", child: "lid", axis: { at: { x: 0, y: 250, z: 450 }, along: "x" }, value: { formula: "-lid" } }],
+    closures: [],
+  });
+  box.interaction({ id: "lid", name: "Toy chest", trigger: "use", body: "lid", seconds: 0.6, states: [{ name: "Shut", action: "Shut", values: { lid: 0 } }, { name: "Open", action: "Open", values: { lid: 100 } }] });
+  return box;
+}
+
+export default defineScript({
+  kind: "layout",
+  notes: { publicNote: "Added a door, a caretaker who walks a round through it, and a toy chest that opens when someone comes close. The plan and its sheet show the door and the chest." },
+  reads: { levels: true },
+  parameters: {},
+  run(ctx) {
+    // The bare room, cut in two by a wall.
+    const level = building.level(ctx, { name: "Playroom", elevation: mm(0) });
+    building.floor(ctx, { level, points: [at(0, 0), at(8000, 0), at(8000, 6000), at(0, 6000)], thickness: mm(150) });
+    const wall = (from: ReturnType<typeof at>, to: ReturnType<typeof at>) => building.wall(ctx, { level, from, to, thickness: mm(150), height: mm(2700) });
+    wall(at(0, 0), at(8000, 0)); wall(at(8000, 0), at(8000, 6000)); wall(at(8000, 6000), at(0, 6000)); wall(at(0, 6000), at(0, 0));
+    const middle = wall(at(4000, 0), at(4000, 6000));
+
+    // The door. It can be opened by hand like any other, and stands open for whoever walks up to it.
+    const door = building.door(ctx, { wall: middle, along: mm(3000), width: mm(914), height: mm(2134), mark: "P-1" });
+
+    ctx.edit({ type: "save_part_types", types: [
+      { typeId: "example.caretaker", definition: caretaker().build() },
+      { typeId: "example.toy-chest", definition: chest().build() },
+    ] });
+    const toys = equipment.place(ctx, { level, type: "example.toy-chest", mark: "Toy chest", at: at(6800, 5300) });
+
+    // What everyone does is data on a 3D view: nobody has to win anything, and no script runs while they play.
+    const round = games.save(ctx, {
+      name: "Caretaker's round",
+      intro: "Follow the caretaker, or go and see what is in the chest.",
+      level,
+      parts: { door, toys },
+      places: { desk: at(1000, 3000), window: at(6800, 1200), stop: at(6800, 4300), byChest: { part: "toys", ...at(0, 0), radius: mm(1200) }, doorway: { ...at(4000, 3000), radius: mm(1300) } },
+      roles: [
+        { id: "you", name: "Visitor", start: at(1200, 1200), many: 8 },
+        { id: "caretaker", name: "Caretaker", start: "desk", npc: true, avatar: "example.caretaker", does: [
+          { kind: "patrol", places: ["window", "stop"] }, { kind: "say", text: "All in order" }, { kind: "wait", seconds: 4 }, { kind: "patrol", places: ["desk"] },
+        ] },
+      ],
+      // One person leaving must not shut the lid on someone still there. Count the caretaker too.
+      counters: [{ id: "nearby" }],
+      rules: [
+        { id: "door-opens", when: { kind: "enter", place: "doorway" }, do: { kind: "set", part: "door", interaction: "door", state: "Open" } },
+        { id: "chest-opens", when: { kind: "enter", place: "byChest" }, do: [{ kind: "count", counter: "nearby", by: 1 }, { kind: "set", part: "toys", interaction: "lid", state: "Open" }, { kind: "sound", sound: "chime", place: "byChest" }] },
+        { id: "step-away", when: { kind: "leave", place: "byChest" }, do: { kind: "count", counter: "nearby", by: -1 } },
+        { id: "chest-shuts", when: { kind: "counter", counter: "nearby", atMost: 0 }, do: { kind: "set", part: "toys", interaction: "lid", state: "Shut" } },
+      ],
+      // Through the door, not through the wall.
+      aisles: [[at(1000, 3000), at(6800, 3000)], [at(6800, 1200), at(6800, 4300)]],
+    });
+
+    // The drawings say the same thing: they are views of the model, so there is nothing to draw twice.
+    const plan = documents.planView(ctx, { level, name: "Playroom plan", scale: 50 });
+    const sheet = documents.sheet(ctx, { number: "A-901", name: "PLAYROOM", discipline: "architecture" });
+    documents.place(ctx, sheet, plan, { x: mm(300), y: mm(250) });
+
+    // Try it before anyone walks in: does the caretaker get to the chest, and does it open?
+    const played = games.simulate(ctx, round, { maxSeconds: 30 });
+    ctx.report("What happened in 30 seconds", played.log);
+    ctx.label("Add a door, a caretaker and a toy chest, and show them on A-901");
   },
 });
 ```
@@ -23656,6 +23903,8 @@ export default defineScript({
         title: "PLAN REFERENCE NOTES (KEYNOTES)",
         keyBadge: "hex",
         showGroups: true,
+        // Other lists on a shared plan can use their own dictionaries.
+        keyScope: "all_defined",
         showColumnHeaders: true,
         graphics: {
           border: "box",

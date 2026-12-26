@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { recordsOfKinds, type BimElement, type ModelState } from "@permitzip/bim-kernel";
-import { resolveRuleConfig, type RuleContext, type RuleDef } from "@permitzip/bim-lint";
-import { BUILDING_CODE_CHECKS, type BuildingCodeCheck, type CodeCheckItem, type CodeParams, type CodeStatus, type Once } from "./building-code";
+import { resolveRuleConfig, type LinkedModelIndex, type RuleContext, type RuleDef } from "@permitzip/bim-lint";
+import { BUILDING_CODE_CHECKS, CODE_EDITION, type BuildingCodeCheck, type CodeCheckItem, type CodeParams, type CodeStatus, type Once } from "./building-code";
 import { lintScene, modelScene } from "./building-code-geometry";
+import { STAIR_KIND } from "./kinds";
+import { MAX_NAMED_STAIRS, uncheckedLinkedStairs } from "./linked-stairs";
 
 /** Both lint claims share one measurement per check and subject, even when the info rule runs first. */
 function measurements(ctx: RuleContext, check: BuildingCodeCheck, el: BimElement, params: CodeParams) {
@@ -44,9 +46,13 @@ const measured = BUILDING_CODE_CHECKS.map((check): RuleDef => ({
 // Several checks can lack evidence on the very same slab, so keep the check
 // id in the subject. The originating check owns all limits and its off switch.
 export const BUILDING_CODE_UNVERIFIED_RULE = "architecture.building_code_unverified";
+const enabledChecks = (ctx: RuleContext) => ctx.once("architecture.code.enabled", () => measured.flatMap((rule, index) => {
+  const { enabled, params } = resolveRuleConfig(rule, ctx.config);
+  return enabled ? [{ check: BUILDING_CODE_CHECKS[index]!, params }] : [];
+}));
 const unverified: RuleDef = {
   id: BUILDING_CODE_UNVERIFIED_RULE,
-  title: "Missing model evidence for stair, guard or parking garage checks",
+  title: "Missing model evidence for stair, guard or parking garage checks, or linked stairs they can't check",
   version: 1,
   pack: "architecture",
   severity: "info",
@@ -54,12 +60,13 @@ const unverified: RuleDef = {
   kinds: [...new Set(measured.flatMap((rule) => rule.kinds ?? []))],
   reads: ["level"],
   limits: "Uses the enabled building-code checks and their configured limits. checks.buildingCode lists missing evidence alongside passes and failures.",
+  // A linked stair is no element of ours to run on.
+  runOnModel(ctx) {
+    if (!enabledChecks(ctx).some(({ check }) => check.kinds.includes(STAIR_KIND))) return;
+    for (const found of uncheckedLinkedStairs(ctx.model, ctx.linked)) ctx.emit({ rule: BUILDING_CODE_UNVERIFIED_RULE, severity: "info", elementIds: [], ...found });
+  },
   run(ctx, el) {
-    const enabled = ctx.once("architecture.code.enabled", () => measured.flatMap((rule, index) => {
-      const { enabled, params } = resolveRuleConfig(rule, ctx.config);
-      return enabled ? [{ check: BUILDING_CODE_CHECKS[index]!, params }] : [];
-    }));
-    for (const { check, params } of enabled) {
+    for (const { check, params } of enabledChecks(ctx)) {
       if (!check.kinds.includes(el.kind)) continue;
       for (const item of measurements(ctx, check, el, params)) {
         if (item.status !== "unverified") continue;
@@ -86,9 +93,11 @@ export interface BuildingCodeReviewOptions {
   readonly rules?: readonly string[];
   /** Only these stairs and slabs. Absent: every one. */
   readonly ids?: readonly string[];
+  /** Linked models the caller can read. The stairs left in each are one unverified item. */
+  readonly linked?: readonly LinkedModelIndex[];
 }
 
-/** Every item, passes included, for each stair and slab the checks read. One scan of the model, shared by every check. */
+/** Every item, passes included, for each stair and slab the checks read, then the linked stairs they can't. One scan of the model, shared by every check. */
 export function reviewBuildingCode(model: ModelState, options: BuildingCodeReviewOptions): readonly CodeCheckItem[] {
   const scene = modelScene(model);
   const memo = new Map<string, unknown>();
@@ -117,6 +126,12 @@ export function reviewBuildingCode(model: ModelState, options: BuildingCodeRevie
         seen.add(key);
         out.push(item);
       }
+    }
+  }
+  // One item for each linked model, however many stair checks were asked for. `ids` can name a linked stair by GlobalId.
+  if (BUILDING_CODE_CHECKS.some((c) => c.kinds.includes(STAIR_KIND) && (!only || only.has(c.id)))) {
+    for (const { linked, subject, at, message } of uncheckedLinkedStairs(model, options.linked ?? [], ids ?? undefined)) {
+      out.push({ rule: BUILDING_CODE_UNVERIFIED_RULE, section: `${CODE_EDITION} 1011, 1015`, status: "unverified", elementIds: [], linked: linked.slice(0, MAX_NAMED_STAIRS), subject, at, message });
     }
   }
   return out;

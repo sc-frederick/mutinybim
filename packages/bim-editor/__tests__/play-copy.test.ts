@@ -71,9 +71,6 @@ function differences(full: ReadonlyMap<string, string>, own: ReadonlyMap<string,
   return [...new Set([...full.keys(), ...own.keys()])].filter((id) => full.get(id) !== own.get(id)).map((id) => `${of.elements[id]?.kind} ${id}: ${full.get(id)?.slice(0, 160)} | ${own.get(id)?.slice(0, 160)}`);
 }
 
-/** The Civil add-on says what a walk needs of its kinds in a change of its own. Until then guests don't see them. */
-const civil = (of: ModelState) => elementValues(of.elements).filter((el) => (el.kind as string).startsWith("civil.")).map((el) => el.id);
-
 test("a guest's copy draws exactly what the model does, but for files they can't fetch", () => {
   const full = drawn(modelSolids(model));
   const own = drawn(modelSolids(copy.model));
@@ -81,7 +78,7 @@ test("a guest's copy draws exactly what the model does, but for files they can't
     const type = el.kind === "part" ? model.elements[el.typeId] : undefined;
     return type?.kind === "part_type" && ((type.definition.visualAsset && !type.definition.visualAsset.uri.startsWith("data:")) || type.definition.model?.features.some((f) => f.kind === "imported"));
   }).map((el) => el.id));
-  for (const id of [...fromFile, ...civil(model)]) for (const map of [full, own]) map.delete(id);
+  for (const id of fromFile) for (const map of [full, own]) map.delete(id);
   expect(differences(full, own, model)).toEqual([]);
   expect(full.size).toBeGreaterThan(500);
 });
@@ -111,6 +108,24 @@ test("a finish that looks different is seen to be different, and never shares it
   expect(new Set([asMade, ...others].map((one) => one.number)).size).toBe(looks.length + 1);
 });
 
+test("graded ground reaches a guest with every face on its own points, or not at all", () => {
+  const ground = elementValues(model.elements).find((el) => (el.kind as string) === "civil.grading_surface");
+  if (!ground) throw new Error("the Showcase lost its graded ground");
+  const { points, faces } = ground as unknown as { points: { easting: number; northing: number; elevation: number }[]; faces: { a: number; b: number; c: number }[] };
+  const guests = (own: object) => playCopy({ ...model, elements: { [ground.id]: { ...ground, ...own } } } as unknown as ModelState).model.elements[ground.id];
+  const got = guests({}) as unknown as { points: object[]; faces: unknown };
+  expect(got.faces).toEqual(Reflect.get(ground, "faces"));
+  expect(got.points).toEqual(points.map(({ easting, northing, elevation }, i) => ({ id: String(i + 1), easting, northing, elevation })));
+  // A readable triangle may carry other fields a surveyor added. Only its indices belong in the walk.
+  const annotated = guests({ faces: faces.map((face) => ({ ...face, note: "Surveyor only" })) });
+  expect(annotated).toEqual(got);
+  expect(guests({ faces: faces.map((face, i) => i === 0 ? { ...face, a: points.length } : face) })).toBeUndefined();
+  expect(guests({ role: "Surveyor only" })).toBeUndefined();
+  expect(guests({ linearUnit: "Surveyor only" })).toBeUndefined();
+  // Left out, one bad point would move every point after it to another face's corner.
+  expect(guests({ points: points.map((point, i) => (i === 1 ? { ...point, elevation: null } : point)) })).toBeUndefined();
+});
+
 test("a part whose drawing can't be read is counted, never lost in silence", () => {
   const truck = elementsOfKind(model.elements, "part").find((el) => el.id === "showcase-drive-truck");
   const type = truck && model.elements[truck.typeId];
@@ -126,9 +141,7 @@ test("the view a guest starts in shows the same levels", () => {
   const own = copy.model.elements[copy.startViewId ?? ""];
   if (view?.kind !== "view" || own?.kind !== "view") throw new Error("no starting view");
   const shown = (of: ModelState, v: typeof view) => new Set(modelSolids(of, undefined, liveView(of, v).levels ?? undefined).map((s) => s.elementId));
-  const everyone = shown(model, view);
-  for (const id of civil(model)) everyone.delete(id);
-  expect(shown(copy.model, own)).toEqual(everyone);
+  expect(shown(copy.model, own)).toEqual(shown(model, view));
   expect(own.name).toBe("Walk");
   // Nothing asked for and nothing saved for them: what everyone sees who opens the 3D model.
   expect(playCopy({ ...model, elements: { [view.id]: view } } as ModelState).startViewId).toBeNull();
@@ -466,11 +479,10 @@ test("only what someone can use keeps its mark, and only who someone can walk as
 });
 
 test("the copy says what it leaves out, and has none of the project's paperwork", () => {
-  // The Civil add-on says what a walk needs of its kinds in a change of its own.
-  expect(Object.keys(copy.leftOut.kinds).filter((kind) => !kind.startsWith("civil."))).toEqual([]);
+  expect(copy.leftOut.kinds).toEqual({});
   expect(copy.leftOut.fileParts).toBeGreaterThan(0);
   const strange = { id: "thing", kind: "acme.thing", version: 1, authoredRev: {}, note: "x" } as unknown as ModelState["elements"][string];
-  expect(playCopy({ ...model, elements: { ...model.elements, thing: strange } }).leftOut.kinds).toEqual({ ...copy.leftOut.kinds, "acme.thing": 1 });
+  expect(playCopy({ ...model, elements: { ...model.elements, thing: strange } }).leftOut.kinds).toEqual({ "acme.thing": 1 });
   expect(new Set(elementValues(copy.model.elements).filter((el) => el.kind === "view").map((el) => el.id))).toEqual(new Set([copy.startViewId]));
   for (const kind of ["sheet", "annotation", "issue", "record", "zone", "drawing"]) expect(elementValues(copy.model.elements).some((el) => (el.kind as string) === kind)).toBe(false);
   expect(copy.model.modelId).toBe("play");
