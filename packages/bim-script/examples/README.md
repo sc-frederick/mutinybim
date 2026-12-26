@@ -17,6 +17,7 @@ check and apply (`bim_run_script` → check → `bim_apply_output`).
 | [`opening-effective-sill.ts`](opening-effective-sill.ts) | Fits two windows with no instance sill override, then shows how to reproduce a head-over-wall refusal. |
 | [`plumbing-plan-tags.ts`](plumbing-plan-tags.ts) | Read a linked fixture schedule and plan, place the tagged fixtures and compare their marks in a model schedule. |
 | [`storefront-door.ts`](storefront-door.ts) | A storefront wall that frames the double door and window hosted in it. |
+| [`view-annotations.ts`](view-annotations.ts) | Read drawing items by exact owner ID, in pages of at most 100 (`start`, `page_size`; the report gives `count` and `next`). On Showcase compare `view-plan-l1` with `sheet-a101`. |
 | [`door-type-tag.ts`](door-type-tag.ts) | A plan tag and a door schedule share the assigned type name. |
 | [`typed-detail-lengths.ts`](typed-detail-lengths.ts) | Two lines match Showcase G-024. Start a detail line, type `150mm` or `204mm` and press Enter. Press `0` after entry to fit the view. |
 | [`zone-airflow-splits.ts`](zone-airflow-splits.ts) | Compares two-zone outdoor air checks with and without people and area splits on Showcase M-301. |
