@@ -49,7 +49,7 @@ export function showcaseDwvFittingRuleRuns(): readonly Command[] {
     { type: "route_run", ...base, idPrefix: DWV_RULES_BRANCH, size: pvc(2), from: { kind: "run_branch", segmentId: `${DWV_RULES_TRUNK}-s1` }, points: [pt(X0 + 2550, Y0), pt(X0 + 2550, Y0 + 1500), pt(X0 + 1000, Y0 + 1500)] },
     { type: "resize_stretch", idPrefix: DWV_RULES_RESIZE, segmentIds: [`${DWV_RULES_TRUNK}-s1`, `${DWV_RULES_TRUNK}-s2`], size: pvc(6), slideHosted: true },
     // 4. A cast iron stretch inside a PVC drain, each end joined by a named transition coupling.
-    { type: "route_run", levelId: "L1", domain: "pipe", system: { id: DWV_MATERIAL_SYSTEM, kind: "sanitary" as const, name: "Material change demo" }, idPrefix: DWV_MATERIAL_RUN, size: pvc(2), elevationMm: 1000, points: [pt(X0 + 300, Y0 + 700), pt(X0 + 2300, Y0 + 700)] },
+    { type: "route_run", levelId: "L1", domain: "pipe", system: { id: DWV_MATERIAL_SYSTEM, kind: "sanitary" as const, name: "Material change demo" }, idPrefix: DWV_MATERIAL_RUN, size: pvc(2), elevationMm: 1000, points: [pt(X0 - 150, Y0 + 700), pt(X0 + 1850, Y0 + 700)] },
     { type: "resize_stretch", idPrefix: DWV_MATERIAL_CHANGE, segmentIds: [`${DWV_MATERIAL_RUN}-s1`], fromMm: 600, toMm: 1400, size: castIron(2), transition: { family: DWV_MATERIAL_COUPLING } },
     // Then the whole drain to 3": keepMaterial leaves the PVC and the cast iron as they are.
     { type: "resize_stretch", idPrefix: DWV_MATERIAL_RESIZE, segmentIds: [`${DWV_MATERIAL_RUN}-s1`, `${DWV_MATERIAL_CHANGE}-s1`, `${DWV_MATERIAL_CHANGE}-s2`], size: pvc(3), keepMaterial: true },
