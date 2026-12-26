@@ -1122,6 +1122,37 @@ describe("@permitzip/bim-pack-thermal HVAC systems from product data", () => {
   const supplyAir = [{ id: "sa", label: "Supply", domain: "duct" as const, systemKind: "supply_air", position: [0, 0, 0] as [number, number, number], direction: [0, 0, 1] as [number, number, number], shape: "round" as const, diameter: 254 }];
   const neck = [{ ...supplyAir[0]!, id: "neck", flowDirection: "in" as const }];
 
+  it.each([
+    ["return grille", [{ ...neck[0]!, systemKind: "return_air", flowDirection: "out" }], false],
+    ["exhaust grille", [{ ...neck[0]!, systemKind: "exhaust_air", flowDirection: "out" }], false],
+    ["relief grille", [{ ...neck[0]!, systemKind: "relief_air", flowDirection: "out" }], false],
+    ["outdoor intake hood", [
+      { ...neck[0]!, systemKind: "outside_air", flowDirection: "out", role: "source" },
+      { ...neck[0]!, id: "mouth", systemKind: "outside_air", endType: "mechanical.atmosphere" },
+    ], false],
+    ["outdoor-air diffuser", [{ ...neck[0]!, systemKind: "outside_air" }], true],
+    ["mixed grille", [...neck, { ...neck[0]!, id: "return", systemKind: "return_air", flowDirection: "out" }], true],
+  ] as const)("maps a %s to supply only when it serves the room", (_name, connectors, servesHall) => {
+    const base = freshShowcase("hvac-grille");
+    const { zones, levelId } = zoneInputsFromShowcase(base, 2);
+    const [office, hall] = [zones[0]!, zones[1]!];
+    const model = withAddedElements(withoutExistingHvac(base), [
+      makePartType("pt-ahu", { familyName: "Ducted split heat pump air handler", typeName: "2 ton", category: "mechanical_equipment", connectors: [{ ...supplyAir[0]!, id: "out" }] }),
+      makePartType("pt-diffuser", { familyName: "Supply diffuser", typeName: "10 in", category: "air_terminal", connectors: [{ ...neck[0]!, id: "in" }] }),
+      makePartType("pt-grille", { familyName: "Grille", typeName: "10 in", category: "air_terminal",
+        connectors: [...connectors] }),
+      makePart("ahu", "pt-ahu", levelId, "AHU-1", { x: 0, y: 0 }),
+      makePart("supply", "pt-diffuser", levelId, "SD-1", { x: 0, y: 0 }, { space_id: office.spaceId, airflow: 400 }),
+      makePart("grille", "pt-grille", levelId, "G-1", { x: 0, y: 0 }, { space_id: hall.spaceId, airflow: 400 }),
+      makeMechLink("link", "ahu", ["supply", "grille"], "AHU-1 supply"),
+    ]);
+    const { summary, objects } = compileHvacTopologyToEpJson(model, zones);
+    const served = servesHall ? [office.zoneName, hall.zoneName].sort() : [office.zoneName];
+    expect(summary.equipment.find((e) => e.equipmentMark === "AHU-1")?.zoneNames).toEqual(served);
+    expect(summary.idealLoadsFallbackZones).toEqual(servesHall ? [] : [hall.zoneName]);
+    expect(Object.keys(objects["ZoneHVAC:AirDistributionUnit"] ?? {})).toHaveLength(served.length);
+  });
+
   it("models a ducted split heat pump serving two rooms as ONE air loop: one UnitarySystem, one fan, a terminal per zone, hard-sized from its ratings", () => {
     const base = freshShowcase("hvac-unitary-split");
     const { zones: found, levelId } = zoneInputsFromShowcase(base, 2);
