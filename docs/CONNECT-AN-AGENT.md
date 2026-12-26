@@ -45,7 +45,7 @@ assistant learns the kit instead of a hundred tools.
 | `bim_run_script` | Runs a script and checks its output: a preview. Saves nothing; returns what would change, `apply_with` and the script's `script_id`. |
 | `bim_apply_output` | Lands the preview as one undo step after you approve. Re-runs the script, with what the preview ran with, and lands only exactly what was previewed. |
 | `bim_save_part_type` | Saves a part script's part types and the script to the library after you approve. |
-| `bim_model_summary` | Counts by kind, levels, zones, systems, open issues, questions (also those on other branches), and the revision read. |
+| `bim_model_summary` | Counts by kind, levels, zones, systems, open issues, questions (also those on other branches), and the revision read. With `wait_for_requests`, waits instead for what you [ask in a meeting](#ask-your-assistant-from-inside-a-meeting). |
 | `bim_query_elements` | Elements by kind (the kernel's, like `wall`, or an add-on's, like `architecture.sweep`), class, area and discipline, with the facts an edit needs. |
 | `bim_inspect_network` | One element's connected system, up to its equipment. |
 | `bim_validation_issues` | Open validation issues with the elements involved. |
@@ -372,6 +372,29 @@ The receipt shows which selected IDs the preview would change. A report-only
 result changes nothing. An edit still needs approval through the normal
 `apply_with.args` flow. Once a pinned preview is approved, it won't rebase
 onto a newer model revision.
+
+### Ask your assistant from inside a meeting
+
+While you walk a model in a meeting, press `/` or choose **Ask your assistant**
+and type what you want changed. Your own connected assistant gets your words,
+where you stand and what you look at. Everyone signed in to the meeting sees
+what you asked and how it is going. You need to be able to edit the project.
+
+Your assistant has to be listening. If it isn't, the meeting says so and gives
+you a message to paste into it. To listen, an assistant calls
+`bim_model_summary` with `wait_for_requests: true`:
+
+- The call returns when you ask for something, or after 45 seconds with nothing.
+  The assistant then makes the same call again. It sends no summary and loads no
+  elements.
+- It previews a script for the request with `bim_run_script` and passes the
+  request's id as `request`. The meeting then shows that a change is ready.
+- You approve it the usual way. Asking for a change never approves it. The
+  request ends when the change is saved, or when the assistant listens again.
+
+A request is kept in memory for up to 30 minutes and is never saved. Each person
+has one at a time, and only their own assistant hears it. On a local server
+without sign-in, any assistant connected to that server hears it.
 
 ### Leave a message for an agent on another branch
 

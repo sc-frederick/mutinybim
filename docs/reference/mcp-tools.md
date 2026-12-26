@@ -26,7 +26,7 @@ Input: `project_id`?, `model_id`?, `branch`?, `level`?, `zone`?, `script`?, `sel
 
 Preview a script on this thread's sealed machine (no network, 1 GB memory, 30 s, 2 MB output) without saving edits. Review changes, requested clashes and planned exports. Keep script_id and apply_with for later calls. Read-only scripts can export the saved revision. If a limit stops the run, change the script or values before retrying.
 
-Input: `project_id`?, `model_id`?, `branch`?, `level`?, `zone`?, `script`, `values`?, `selection`?, `selection_context`?, `clashes`?
+Input: `project_id`?, `model_id`?, `branch`?, `level`?, `zone`?, `script`, `values`?, `selection`?, `selection_context`?, `clashes`?, `request`?
 
 ### bim_apply_output
 
@@ -44,7 +44,7 @@ Input: `project_id`?, `model_id`?, `branch`?, `base_revision`?, `script`, `value
 
 Start here to choose one area to read. Get the revision, counts by kind, areas, systems, issues and unplaced items (notPlacedYet). When available, see serviceLinks, linked_models, decisions, questions and branches. If model_id already names a branch, a different branch argument is refused.
 
-Input: `project_id`?, `model_id`, `branch`?, `level`?, `zone`?, `questions`?
+Input: `project_id`?, `model_id`, `branch`?, `level`?, `zone`?, `questions`?, `wait_for_requests`?
 
 ### bim_query_elements
 

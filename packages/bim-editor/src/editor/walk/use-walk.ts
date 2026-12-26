@@ -28,7 +28,8 @@ export interface Walk {
   /** Start walking here, or stop. */
   readonly toggle: () => void
   readonly panelOpen: boolean
-  readonly setPanelOpen: (open: boolean) => void
+  readonly openPanel: () => void
+  readonly closePanel: () => void
 }
 
 export function useWalking(viewer: ModelViewer3D | null): boolean {
@@ -65,6 +66,8 @@ export function useWalk({ viewer, me, view, ready, showModel, ...meeting }: Walk
 
   const meet = useMeet({ ...meeting, walking, goWalk: setWanted })
   const [panelOpen, setPanelOpen] = useState(true)
+  const openPanel = useCallback(() => setPanelOpen(true), [])
+  const closePanel = useCallback(() => setPanelOpen(false), [])
   const toggle = useCallback(() => {
     if (!viewer) return
     if (viewer.gameWalking?.()) viewer.setGameWalk(false)
@@ -72,6 +75,6 @@ export function useWalk({ viewer, me, view, ready, showModel, ...meeting }: Walk
     else viewer.enterWalk()
   }, [viewer])
   const together = online && !meet.room ? session : null
-  return useMemo(() => ({ viewer, me, view, walking, meet, together, toggle, panelOpen, setPanelOpen }),
-    [viewer, me, view, walking, meet, together, toggle, panelOpen])
+  return useMemo(() => ({ viewer, me, view, walking, meet, together, toggle, panelOpen, openPanel, closePanel }),
+    [viewer, me, view, walking, meet, together, toggle, panelOpen, openPanel, closePanel])
 }

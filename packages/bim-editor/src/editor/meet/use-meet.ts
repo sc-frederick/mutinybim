@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
+import type { AskPlace } from '@permitzip/bim-sync/meetings'
+import type { ModelSession } from '../model-session'
 import type { WalkLine } from '../walk/walk-line'
 import type { MeetRoom, Relay } from './room'
 
@@ -8,6 +10,8 @@ type Target = { readonly kind: 'come' | 'follow'; readonly id: string }
 export interface MeetInput {
   /** The open model's connection, kept through a dropped line and a change of branch. */
   readonly session: Pick<WalkLine, 'watchMeeting' | 'meet' | 'servesMeetings' | 'shareWalk' | 'followWalker' | 'comeToWalker' | 'hearWalker'> | null
+  /** Asks this person's own assistant for a change. Absent for a guest, who has none here. */
+  readonly asker?: Pick<ModelSession, 'mayAsk' | 'askPlace'> | null
   /** Each branch has its own meeting. */
   readonly branch: string | null
   /** The line is up, to the branch shown. */
@@ -46,6 +50,8 @@ export interface Meet {
   readonly join: () => void
   readonly follow: (id: string) => void
   readonly stopFollowing: () => void
+  /** Where this person stands and looks, to go with what they ask their assistant. Null when they can't ask here. */
+  readonly askPlace: (() => AskPlace | undefined) | null
 }
 
 /** This person's slot in the meeting, in the order people joined. */
@@ -58,7 +64,7 @@ function placeOf(room: MeetRoom | null): number {
  * The project's meeting, as the editor sees it. This part loads with the editor, so it only knows how many
  * are in. Voice and chat (`room.ts`, `MeetPanel`) load the first time someone joins.
  */
-export function useMeet({ session, branch, online, denied, walking, goWalk, relay, relayInside, joinOnly = false, voiceWorker, joinOnOpen, onJoined }: MeetInput): Meet {
+export function useMeet({ session, asker, branch, online, denied, walking, goWalk, relay, relayInside, joinOnly = false, voiceWorker, joinOnOpen, onJoined }: MeetInput): Meet {
   const [people, setPeople] = useState(0)
   const [room, setRoom] = useState<MeetRoom | null>(null)
   const [joining, setJoining] = useState(false)
@@ -217,6 +223,8 @@ export function useMeet({ session, branch, online, denied, walking, goWalk, rela
 
   const follow = useCallback((id: string) => goTo({ kind: 'follow', id }), [goTo])
   const inside = you ? room : null
-  return useMemo(() => ({ available, canStart: !joinOnly, people, joining, turnedAway, room: inside, walking, following, join, follow, stopFollowing }),
-    [available, joinOnly, people, joining, turnedAway, inside, walking, following, join, follow, stopFollowing])
+  const mayAsk = available && (asker?.mayAsk() ?? false)
+  const askPlace = useMemo(() => (mayAsk && asker ? () => asker.askPlace() : null), [mayAsk, asker])
+  return useMemo(() => ({ available, canStart: !joinOnly, people, joining, turnedAway, room: inside, walking, following, join, follow, stopFollowing, askPlace }),
+    [available, joinOnly, people, joining, turnedAway, inside, walking, following, join, follow, stopFollowing, askPlace])
 }

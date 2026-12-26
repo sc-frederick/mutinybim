@@ -27,6 +27,7 @@ import {
 } from "@permitzip/bim-kernel";
 import { withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { PointReadsBuilder } from "./point-reads-idle";
+import { ASK_SERVER_TYPES, ASKS_FEATURE, type AskClientMessage, type AskServerMessage, type HeardAsks } from "./meetings/ask-protocol";
 import { MEETINGS_FEATURE, meetingServerMessageSchema, type MeetingAct, type MeetingServerMessage } from "./meetings/protocol";
 import { presenceSchema, type ClientMessage, type Presence, type ServerMessage } from "./protocol";
 import { clientProtocol, peerHas, PROTOCOL_FEATURES, type Protocol } from "./protocol-version";
@@ -192,7 +193,7 @@ export interface SubmitOptions {
 const MERGE_SERVER_TYPES: readonly MergeServerMessage["type"][] = ["merge_preview_result", "merge_apply_result", "merge_refused"];
 const QUANTITY_DELTA_SERVER_TYPES: readonly QuantityDeltaServerMessage["type"][] = ["quantity_delta_result", "quantity_delta_refused"];
 
-const SERVER_TYPES = new Set<string>(["welcome", "welcome_part", "model_access", "changeset", "outcome", "save_receipt", "head", "advance", "area", "presence", "left", "error", "denied", "unsaved", "unavailable", "branch_state", "meeting", "meeting_status", ...SCHEDULE_SERVER_TYPES, ...BRANCH_SERVER_TYPES, ...MERGE_SERVER_TYPES, ...QUANTITY_DELTA_SERVER_TYPES, ...LINEAGE_SERVER_TYPES]);
+const SERVER_TYPES = new Set<string>(["welcome", "welcome_part", "model_access", "changeset", "outcome", "save_receipt", "head", "advance", "area", "presence", "left", "error", "denied", "unsaved", "unavailable", "branch_state", "meeting", "meeting_status", ...SCHEDULE_SERVER_TYPES, ...BRANCH_SERVER_TYPES, ...MERGE_SERVER_TYPES, ...QUANTITY_DELTA_SERVER_TYPES, ...LINEAGE_SERVER_TYPES, ...ASK_SERVER_TYPES]);
 
 /** What this server can pass on. An older one refuses a whole message over an action it can't read, and the walker would vanish. */
 function presenceFor(server: Protocol | undefined, activity: Presence["activity"]): Presence["activity"] {
@@ -213,8 +214,8 @@ function presenceFor(server: Protocol | undefined, activity: Presence["activity"
 }
 
 /** Every answer that carries the requestId of the request it answers. */
-type RequestAnswer = BranchServerMessage | MergeServerMessage | QuantityDeltaServerMessage | LineageServerMessage;
-type RequestMessage = BranchClientMessage | MergeClientMessage | QuantityDeltaRequest | LineageClientMessage;
+type RequestAnswer = BranchServerMessage | MergeServerMessage | QuantityDeltaServerMessage | LineageServerMessage | AskServerMessage;
+type RequestMessage = BranchClientMessage | MergeClientMessage | QuantityDeltaRequest | LineageClientMessage | AskClientMessage;
 type WithoutRequestId<M> = M extends { readonly requestId: string } ? Omit<M, "requestId"> : never;
 
 function isBranchAnswer(msg: RequestAnswer): msg is BranchServerMessage {
@@ -501,6 +502,24 @@ export class SyncClient implements SyncAdapter {
     // Older clients assume every listed branch lands on Main.
     const request = msg.type === "branch_list" && this.mergeIntoAvailable() ? { includeNested: true, ...msg } : msg;
     return this.ask(request, timeoutMs, isBranchAnswer);
+  }
+
+  /** People in a meeting on this server can ask their assistant for a change. */
+  servesAsks(): boolean {
+    return peerHas(this.serverProtocol, ASKS_FEATURE);
+  }
+
+  /** For an assistant: what its person asked for, as soon as there is something or after `waitMs`. */
+  async listenForAsks(waitMs: number): Promise<HeardAsks> {
+    const answer = await this.ask({ type: "asks_listen", waitMs }, waitMs + BRANCH_REQUEST_TIMEOUT_MS, (a): a is Extract<RequestAnswer, { type: "asks_heard" | "request_refused" }> => a.type === "asks_heard" || a.type === "request_refused");
+    if (answer.type === "request_refused") throw new BranchRequestError(answer.reason);
+    return { asks: answer.asks, replaced: answer.replaced === true };
+  }
+
+  /** For an assistant: how the change its person asked for is going. False when they no longer want it. */
+  async reportAsk(id: string, state: "working" | "ready", change?: string): Promise<boolean> {
+    const answer = await this.ask({ type: "ask_report", id, state, ...(change ? { change } : {}) }, BRANCH_REQUEST_TIMEOUT_MS, (a): a is Extract<RequestAnswer, { type: "ask_reported" | "request_refused" }> => a.type === "ask_reported" || a.type === "request_refused");
+    return answer.type === "ask_reported" && answer.open;
   }
 
   /** The server previews and lands merges of this branch into Main (its welcome advertised `branches:merge`). */
@@ -894,7 +913,9 @@ export class SyncClient implements SyncAdapter {
       case "lineage_saved":
       case "lineage_compare_result":
       case "lineage_act_recorded":
-      case "lineage_delta_result": {
+      case "lineage_delta_result":
+      case "asks_heard":
+      case "ask_reported": {
         const pending = this.requests.get(msg.requestId);
         if (!pending) {
           console.error("[bim-sync] answer to a request this client is not waiting for", { type: msg.type, requestId: msg.requestId });

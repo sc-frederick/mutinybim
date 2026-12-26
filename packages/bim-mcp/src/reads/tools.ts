@@ -11,6 +11,7 @@ import { BRANCH_ARG, PROJECT_SCHEMAS, area, type CoreSchemas } from "../schemas"
 import { readBranchQuestions, SUMMARY_BRANCH_QUESTION_LIMITS } from "../branch-questions";
 import { notPlacedYet, otherBranchQuestions, questionsList, servedFromLinks, withDesignFacts } from "./design-reads";
 import { agentImpactOfRemoving, agentWhy } from "./graph";
+import { waitForRequests } from "./asked";
 
 /**
  * The core reads: what is in the model, by kind, area and discipline; one
@@ -91,11 +92,13 @@ export function registerBimSummaryReadTools(server: McpServer, rawHost: ReadTool
         ...BRANCH_ARG,
         ...area,
         questions: z.string().trim().min(1).max(60).optional().describe('Use "all" for every status or an audience like "architect" to draft an email about open questions. Nothing is sent.'),
+        wait_for_requests: z.boolean().optional().describe("Instead of a summary, wait up to 45 s for what your person asks for in a meeting."),
       },
     },
     async (args, extra) => {
       try {
         const targetArgs = validateBranchModelArgs(args);
+        if (args.wait_for_requests) return await waitForRequests(host, extra, targetArgs);
         const ask = args.questions && args.questions.toLowerCase() !== "all" ? args.questions : null;
         return await host.withArea(extra, targetArgs, async (s, level) => {
           const projectName = (ask && host.reads?.projectLabel ? await host.reads.projectLabel(extra, args.project_id) : "") || "this project";

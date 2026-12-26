@@ -6,6 +6,7 @@ import { branchClientMessageSchemas, type BranchServerMessage } from "./branches
 import { mergeClientMessageSchemas, type MergeServerMessage } from "./merge/messages";
 import { quantityDeltaRequestSchema, type QuantityDeltaServerMessage } from "./delta/messages";
 import { lineageClientMessageSchemas, type LineageServerMessage } from "./lineages/protocol";
+import { askClientMessageSchemas, type AskServerMessage } from "./meetings/ask-protocol";
 import { meetingClientMessageSchema, type MeetingServerMessage } from "./meetings/protocol";
 
 /** The names a walk action had before anything could be used by any add-on. A new reader still takes them, with the limits they had. */
@@ -149,6 +150,8 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("presence"), presence: presenceSchema }),
   /** The meeting on this model (meetings/protocol.ts): never persisted, never a model edit. */
   meetingClientMessageSchema,
+  /** An assistant hearing what its person asked for in a meeting (meetings/ask-protocol.ts). */
+  ...askClientMessageSchemas,
   /** What this session measured (regional sessions); the server logs it and shows totals on /metrics. */
   z.object({ type: z.literal("report"), report: z.lazy(() => sessionReportSchema) }),
   /** Schedule subscriptions and cell holds (schedules/protocol.ts). */
@@ -266,7 +269,8 @@ export type ServerMessage =
   /** Round 11 W11: answers to the lineage messages. */
   | LineageServerMessage
   /** The meeting on this model (servers advertising `presence:meetings`, to people whose page reads it). */
-  | MeetingServerMessage;
+  | MeetingServerMessage
+  | AskServerMessage;
 
 export type UnsavedReason = "storage_unavailable" | "not_owner";
 

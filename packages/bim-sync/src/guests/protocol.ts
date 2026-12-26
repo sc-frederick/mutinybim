@@ -15,7 +15,12 @@ export const GUEST_MAY_SEND = ["hello", "heartbeat", "presence", "meeting"] as c
 /** What a guest may do in the meeting. Muting, removing, gathering and ending are for members. */
 export const GUEST_MAY_DO = ["join", "leave", "flags", "signal", "chat"] as const satisfies readonly MeetingAct["kind"][];
 
-export type GuestClientMessage = Extract<ClientMessage, { type: (typeof GUEST_MAY_SEND)[number] }>;
+export type GuestAct = Extract<MeetingAct, { kind: (typeof GUEST_MAY_DO)[number] }>;
+const guestMayDo = (act: MeetingAct): act is GuestAct => (GUEST_MAY_DO as readonly string[]).includes(act.kind);
+
+export type GuestClientMessage =
+  | Extract<ClientMessage, { type: Exclude<(typeof GUEST_MAY_SEND)[number], "meeting"> }>
+  | { readonly type: "meeting"; readonly act: GuestAct };
 
 /** A voice note between two browsers is the longest thing a guest has to say. */
 export const GUEST_MESSAGE_CHARS = 48 * 1024;
@@ -94,7 +99,7 @@ export function readGuestMessage(raw: string): GuestRead {
       return presence ? { ok: true, message: { type: "presence", presence } } : refused;
     }
     case "meeting":
-      return (GUEST_MAY_DO as readonly string[]).includes(message.act.kind) ? { ok: true, message } : refused;
+      return guestMayDo(message.act) ? { ok: true, message: { type: "meeting", act: message.act } } : refused;
     default:
       return refused;
   }

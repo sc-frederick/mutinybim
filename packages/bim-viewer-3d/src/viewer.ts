@@ -4331,6 +4331,15 @@ export class ModelViewer3D {
     return true;
   }
 
+  /** Where the walker stands and what is in the middle of their view, in the model's millimetres. Null outside a walk. */
+  walkPlace(): { readonly at: Point3; readonly toward?: Point3; readonly elementId?: string } | null {
+    const pose = this.gameWalk.pose();
+    if (!pose) return null;
+    const hit = this.gameWalk.firstHit(this.perspective.getWorldDirection(new THREE.Vector3()), POINT_REACH_M, { near: this.perspective.near, planes: this.renderer.clippingPlanes });
+    const elementId = hit && this.hitElementId(hit);
+    return { at: sceneToPoint(pose), ...(hit ? { toward: sceneToPoint(hit.point) } : {}), ...(elementId ? { elementId } : {}) };
+  }
+
   /** The part types a person can wear while walking: the model's own and the built-in ones. */
   avatarChoices(): AvatarChoice[] {
     return this.avatars.wardrobe.choices();
@@ -5860,7 +5869,7 @@ export const READS: ReadonlySet<string> = new Set([
   "getPlanUp", "planEye", "ndc", "pickNative", "isSeeThroughPick", "markPlanFootprintsStale", "syncPlanFootprints", "pickPlanNearMiss",
   "pickNativeInFront", "pickPlanOverlaps", "pickNativeExact", "pick", "pickMarker", "verticalPointAt", "pickSurface", "pickSurfaceAsync",
   "surfaceSettledAt", "surfaceQuery", "nativeSurfaceAlong", "linkedSurfaceAlong", "viewPitchDeg", "facingPointAt", "planPointAt",
-  "selectedBoxMm", "pickBoxMm", "pointerClaimed",
+  "selectedBoxMm", "pickBoxMm", "pointerClaimed", "walkPlace",
 ]);
 announceCalls(ModelViewer3D, READS, viewer => viewer.requestRedraw());
 

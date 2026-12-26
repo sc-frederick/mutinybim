@@ -32,7 +32,7 @@ import { agentOnBehalfOf } from "./agent-principal";
 import { Budget } from "./budget";
 import { GuestRoom } from "./guests/room";
 import type { GuestLink, GuestOut } from "./guests/protocol";
-import { MEETINGS_FEATURE, MeetingRoom, type MeetingActor } from "./meetings";
+import { ASKS_FEATURE, AskBook, MEETINGS_FEATURE, MeetingRoom, type MeetingActor } from "./meetings";
 import { messageErrorReply, readClientMessage, type ClientMessage, type Presence, type ServerMessage, type SessionReport } from "./protocol";
 import { peerHas, peerProtocol, PROTOCOL_FEATURES, serverProtocol, type Protocol } from "./protocol-version";
 import { CellHoldBoard } from "./schedules/cell-holds";
@@ -276,6 +276,15 @@ export class SyncHub {
     },
     now: () => Date.now(),
     voice: () => this.options.meetingVoice !== false,
+    moved: () => this.asks.show(),
+  });
+  private readonly asks: AskBook = new AskBook({
+    people: () => this.meeting.members(),
+    send: (id, event) => {
+      const conn = this.connections.get(id);
+      if (conn) this.sendTo(conn, { type: "meeting", event });
+    },
+    now: () => Date.now(),
   });
   private readonly guests: GuestRoom;
   private link: GuestLink | null = null;
@@ -304,6 +313,7 @@ export class SyncHub {
       ...(options.readSaveReceipt ? [PROTOCOL_FEATURES.saveReceipts] : []),
       HISTORY_UNDO_READS_FEATURE,
       MEETINGS_FEATURE,
+      ASKS_FEATURE,
       ...(options.branches ? [BRANCHES_SESSIONS_FEATURE, HISTORY_REVISION_READS_FEATURE, BRANCHES_STATE_BROADCAST_FEATURE, BRANCHES_DISCARD_CHANGES_FEATURE] : []),
       ...(options.branches?.servesCoverage() ? [HISTORY_COVERAGE_READ_FEATURE] : []),
       ...(options.branches?.servesMergeInto() ? [BRANCHES_MERGE_INTO_FEATURE] : []),
@@ -525,6 +535,7 @@ export class SyncHub {
     this.scheduleHeld.delete(conn.id);
     this.releaseHolds(conn.id);
     this.meeting.gone(conn.id);
+    this.asks.gone(conn.id);
     this.actors.delete(conn.id);
     this.broadcast({ type: "left", connectionId: conn.id });
   }
@@ -617,6 +628,14 @@ export class SyncHub {
   /** How many people are in a meeting on this copy (0: none on). */
   meetingPeople(): number {
     return this.meeting.people();
+  }
+
+  /** The run of a person's assistant this connection is, and whose requests it hears: null for someone the server can't name. */
+  private assistantRun(connectionId: string, principal: ConnectionPrincipal): { readonly id: string; readonly hearer: string | null } | null {
+    const verified = principal.actorId !== "*";
+    const id = verified ? principal.actorId : this.actors.get(connectionId)?.id ?? "";
+    const person = agentOnBehalfOf(id);
+    return person === null ? null : { id, hearer: verified ? person : null };
   }
 
   /** Meetings are for people: a script or an agent on the same model hears nothing about them. */
@@ -843,8 +862,11 @@ export class SyncHub {
         }
         if (this.origin.get(key) === conn.id) this.origin.delete(key);
         this.metrics.commitMs.push(performance.now() - started);
-        if (outcome.status === "committed") this.metrics.commits += 1;
-        else this.metrics.rejections += 1;
+        if (outcome.status === "committed") {
+          this.metrics.commits += 1;
+          const run = this.assistantRun(conn.id, principal);
+          if (run && "label" in request.command && request.command.label) this.asks.landed(run.id, run.hearer, request.command.label);
+        } else this.metrics.rejections += 1;
         let savedSnapshot = false;
         if (outcome.status === "committed" && this.wantsSavedSnapshot(conn)) {
           try { savedSnapshot = await conn.confirmSavedSnapshot?.(outcome.revision) ?? false; }
@@ -938,8 +960,21 @@ export class SyncHub {
       }
       case "meeting": {
         const actor = this.meetsAs(conn.id);
-        if (actor) this.meeting.handle(conn.id, actor, msg.act);
+        if (actor && (msg.act.kind === "ask" || msg.act.kind === "withdraw")) {
+          const me = this.meeting.member(conn.id);
+          const refused = !me ? "You aren't in the meeting."
+            : me.guest || !principal.canWrite ? "You need to be able to edit this project to ask for a change."
+              : this.asks.act(me, msg.act);
+          if (refused) this.sendTo(conn, { type: "meeting", event: { kind: "refused", act: msg.act.kind, message: refused } });
+        } else if (actor && msg.act.kind !== "ask" && msg.act.kind !== "withdraw") this.meeting.handle(conn.id, actor, msg.act);
         else this.sendTo(conn, { type: "meeting", event: { kind: "refused", act: msg.act.kind, message: "Meetings are for people signed in to this model." } });
+        return;
+      }
+      case "asks_listen":
+      case "ask_report": {
+        const run = this.assistantRun(conn.id, principal);
+        if (!run) this.sendTo(conn, { type: "request_refused", requestId: msg.requestId, reason: "Only a person's own assistant can hear what they ask for." });
+        else this.asks.handle(conn.id, run.id, run.hearer, msg, (answer) => this.sendTo(conn, answer));
         return;
       }
       case "schedule_open":
