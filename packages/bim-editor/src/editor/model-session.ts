@@ -29,7 +29,7 @@ import { hostForPlacement, placementOnSurface, routeStartOnSurface, type RouteSt
 import { toast } from 'sonner'
 import { isStructuralMember, leftBehindNotice, snapMemberMove } from './architecture/member-move'
 import { LOW_VIEW_DEG, connectEndToSideCommand, grabFor, grabHint, isVerticalAxis, isVerticalSegment, sideUnderEnd, type RunGrab } from './run-grab'
-import { resizeRequestFor } from './resize-scope'
+import { resizeRequestFor, type SelectionSize } from './resize-scope'
 import { faceHandleSides, isDrainService, isVerticalDirection, plusSpots, slopedSideHandles, tapOffsetFor, verticalStubElevationMm, type BranchFace } from './plus-tee'
 import type { FaceHandle } from './PlusHandles'
 import { riseHint, type RiseStyle } from './route-rise'
@@ -2393,7 +2393,7 @@ export class ModelSession {
   }
 
   /** Resize or reshape what is selected (one piece, or every routed piece of a group) in one edit, with transitions where neighbours keep their size. */
-  resizeGroup(ids: readonly string[], size: RunSize, transition?: FittingChoice): string | null {
+  resizeGroup(ids: readonly string[], size: SelectionSize, transition?: FittingChoice): string | null {
     const view = this.view
     if (!view) return "Live editing isn't connected, so nothing can be resized."
     const req = resizeRequestFor(view, ids, size, newElementId('rs'), transition)
