@@ -3,7 +3,7 @@ import { DEFAULT_WALKER_BODY, walkerBody, type WalkerAbility, type WalkerBody, t
 import { ColliderSpatialIndex, interactionHit } from "./collider-index";
 import { firstKeptHit } from "./crop-box";
 import { standsAcross, supportAcross } from "./footing";
-import { isInstancedMesh } from "./scene-objects";
+import { placeOfHit } from "./solid-batch";
 import type { HandHold } from "./walk-grip";
 import { clearAhead, findHold, findLedge, GUARD_M, handhold, HOLD_DISTANCE_M, holds, ledgeHold, roomNear, roomOf, type Climbable, type Climber, type HandRange, type Hold, type Ledge, type Standing } from "./walk-climb";
 import { WALK_SPEED_WHEEL_LOG_STEP } from "./walk";
@@ -283,12 +283,7 @@ function sweepHorizontalRays(
 
         const worldNormal = new THREE.Vector3();
         if (hit.face) {
-          let world = hit.object.matrixWorld;
-          if (hit.instanceId !== undefined && isInstancedMesh(hit.object)) {
-            hit.object.getMatrixAt(hit.instanceId, SHARED_INSTANCE_WORLD);
-            world = SHARED_INSTANCE_WORLD.premultiply(world);
-          }
-          SHARED_NORMAL_MATRIX.getNormalMatrix(world);
+          SHARED_NORMAL_MATRIX.getNormalMatrix(placeOfHit(hit, SHARED_INSTANCE_WORLD));
           worldNormal.copy(hit.face.normal).applyMatrix3(SHARED_NORMAL_MATRIX);
           // A band can meet a ramp inside the body's clearance radius. Let the
           // ground probe handle floor-like faces within reach at the end of

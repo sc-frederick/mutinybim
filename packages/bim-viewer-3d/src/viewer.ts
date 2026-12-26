@@ -5,7 +5,7 @@
  * discipline visibility and picking.
  */
 import * as THREE from "three";
-import { holdStill, isInstancedMesh, isLineSegments, isMesh } from "./scene-objects";
+import { holdStill, isLineSegments, isMesh } from "./scene-objects";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import type { HighlightLook } from "./adaptive-ink";
@@ -20,7 +20,7 @@ import { announceCalls, IdlePace } from "./idle-pace";
 import { captureViewerStill, type StillCaptureProgress, type StillCaptureResult } from "./still-capture";
 import { recordCameraFlythrough, type FlythroughFrame, type FlythroughHost, type FlythroughProgress, type FlythroughResult } from "./camera-path";
 import { recordFlythroughStoryboard, type FlythroughStoryboardResult } from "./flythrough-storyboard";
-import { PlanarReflectionController } from "./planar-reflections";
+import { hasPlanarReflectionFlag, PlanarReflectionController } from "./planar-reflections";
 import { SurfaceDecalRenderer } from "./surface-decals";
 import {
   DEFAULT_ATMOSPHERE_STATE,
@@ -58,7 +58,7 @@ import { SolidGrid } from "./solid-grid";
 import { DEFAULT_ELEVATIONS, elementSolids, modelSolids, partBodySolids, partCarriedSolids, partFeatureSolids, partPlace, partTypeMeshes, partTypeSkins, partTypeSkinSteps, routeJoinSolids, type ElevationRules, type RenderGroup, type Solid } from "./native-geometry";
 import { DrawMeshes } from "./draw-meshes";
 import { batchMeshSolids, batchOwnerAt, type MeshBatch } from "./mesh-batches";
-import { broadFirst, shadeInstances } from "./instance-shadows";
+import { bySquare, drawnAlike, placeOfHit, SolidBatch, type Piece } from "./solid-batch";
 import { layingKey } from "./paint-uvs";
 import { paintedGeometry } from "./paint-geometry";
 import { PaintTextures, type PictureReader } from "./paint-textures";
@@ -219,6 +219,8 @@ export interface ViewerOptions {
   readonly pictures?: PictureReader;
   /** Told once for each picture that can't be drawn, and why. */
   readonly onPictureProblem?: (ref: PictureRef, why: string) => void;
+  /** False draws every solid on its own, however many there are: the way out where a browser draws groups of them wrong. Slow in a big building. */
+  readonly groupSolids?: boolean;
 }
 
 /** Plan symbols sit this far under the cut, so the cut never clips them. */
@@ -322,13 +324,20 @@ interface NativeEntry {
   readonly elementId: ElementId;
   /** One mesh for many elements (walls per level): `elementId` is only its first; picks read the triangle's owner. */
   readonly batch?: { readonly owners: MeshBatch["owners"]; readonly triangleOwner: MeshBatch["triangleOwner"] };
-  /** Many solids in one draw, the broad ones first: how many of each breadth (`broadFirst`). */
-  readonly breadths?: readonly number[];
 }
 
-interface NativeInstanceSlot {
-  readonly object: THREE.InstancedMesh;
-  readonly index: number;
+/** One solid's place among many in one draw. */
+interface NativePiece {
+  readonly batch: SolidBatch;
+  readonly piece: number;
+}
+
+/** Solids drawn many at a time cast and take shadows in a realistic picture and in a walk. In a plain 3D view shaped ones always did, and boxes and pipes never. */
+function shadeBatch(batch: SolidBatch, shaded: boolean): void {
+  const [first] = batch.solids;
+  batch.receiveShadow = shaded || first?.shape === "mesh";
+  batch.castShadow = batch.receiveShadow && castsShadow(first?.group);
+  batch.leaveOutThin = shaded && first?.shape !== "mesh";
 }
 
 /** A drawing view's visual style, as the live model shows it. */
@@ -737,12 +746,11 @@ export class ModelViewer3D {
   private nativeEntries: NativeEntry[] = [];
   /** Where the batched ones stand. Null until someone drives in this drawing. */
   private batchGrid: SolidGrid | null = null;
-  private instancesShaded = false;
+  private batchesShaded = false;
   /** Native objects owned by each id, rebuilt with `nativeEntries` on every authored draw. */
   private readonly nativeEntriesByElement = new Map<ElementId, NativeEntry[]>();
-  private readonly instanceLookup = new Map<THREE.InstancedMesh, ElementId[]>();
   /** Instance matrices for one id, so private previews never walk unrelated slots. */
-  private readonly instanceSlotsByElement = new Map<ElementId, NativeInstanceSlot[]>();
+  private readonly piecesByElement = new Map<ElementId, NativePiece[]>();
   /** `drawnIn` is the authored draw that last used the material (`authoredDraw`). */
   private readonly materials = new Map<string, { group: RenderGroup; tint?: number; material: THREE.MeshStandardMaterial; drawnIn: number }>();
   private authoredDraw = 0;
@@ -1659,8 +1667,7 @@ export class ModelViewer3D {
     this.nativeEntries = [];
     this.batchGrid = null;
     this.nativeEntriesByElement.clear();
-    this.instanceLookup.clear();
-    this.instanceSlotsByElement.clear();
+    this.piecesByElement.clear();
     this.batchedIds = new Set();
 
     const solids = modelSolids(view, this.elevations, levels ?? undefined, liveStandingOf(view, this.displayContext));
@@ -1724,9 +1731,19 @@ export class ModelViewer3D {
     for (const b of batches) this.drawBatch(b, b.group === "wall" || !instance);
 
     const meshes = new DrawMeshes();
+    // Edge lines are see-through and all alike, so where none hides another the picture is the same in any order.
+    // Groups are drawn in an order that changes as the camera turns, and lines that cross would flicker.
+    this.palette.edge.depthWrite = !instance;
     if (instance) {
-      this.drawInstanced(rest.filter((s) => !provisional.has(s.elementId) && !skip(s) && s.shape !== "mesh" && !needsIndividualSolid(s)), (s) => tones.get(s.elementId) ?? "normal", materialFor);
-      for (const s of rest) if ((s.shape === "mesh" || needsIndividualSolid(s)) && !provisional.has(s.elementId) && !skip(s)) this.drawSolid(s, materialFor(s), true, tones.get(s.elementId) === "dashed", meshes);
+      // A detailed model takes the place of everything drawn for its element.
+      const modeled = new Set(rest.filter((s) => s.visualAsset).map((s) => s.elementId));
+      const drawnAlone = (s: Solid, material: THREE.Material) => this.options?.groupSolids === false || needsIndividualSolid(s) || (s.shape === "mesh" && (
+        // See-through shapes are sorted by distance one by one, and a dashed outline is measured along each.
+        !s.mesh || material.transparent || tones.get(s.elementId) === "dashed" || modeled.has(s.elementId) ||
+        view.elements[s.elementId]?.kind === "ceiling" || hasPlanarReflectionFlag(material)));
+      const drawn = rest.filter((s) => !provisional.has(s.elementId) && !skip(s)).map((s) => ({ s, material: materialFor(s) }));
+      this.drawTogether(drawn.filter(({ s, material }) => !drawnAlone(s, material)), meshes);
+      for (const { s, material } of drawn) if (drawnAlone(s, material)) this.drawSolid(s, material, s.shape === "mesh" || needsIndividualSolid(s), tones.get(s.elementId) === "dashed", meshes);
       for (const s of rest) if (provisional.has(s.elementId) && !skip(s)) this.drawSolid(s, this.palette.provisional, false);
     } else {
       for (const s of rest) {
@@ -2028,20 +2045,14 @@ export class ModelViewer3D {
   private hidePartForPreview(id: ElementId): Array<() => void> {
     const restore: Array<() => void> = [];
     for (const { object, batch } of this.nativeEntriesByElement.get(id) ?? []) {
-      if (!object.visible || batch || object instanceof THREE.InstancedMesh) continue;
+      if (!object.visible || batch) continue;
       object.visible = false;
       restore.push(() => { object.visible = true; });
     }
-    for (const { object, index } of this.instanceSlotsByElement.get(id) ?? []) {
-      if (!object.visible) continue;
-      const matrix = new THREE.Matrix4();
-      object.getMatrixAt(index, matrix);
-      object.setMatrixAt(index, new THREE.Matrix4().makeScale(0, 0, 0));
-      object.instanceMatrix.needsUpdate = true;
-      restore.push(() => {
-        object.setMatrixAt(index, matrix);
-        object.instanceMatrix.needsUpdate = true;
-      });
+    for (const { batch, piece } of this.piecesByElement.get(id) ?? []) {
+      if (!batch.getVisibleAt(piece)) continue;
+      batch.showPiece(piece, false);
+      restore.push(() => { batch.showPiece(piece, true); });
     }
     return restore;
   }
@@ -2754,7 +2765,7 @@ export class ModelViewer3D {
   private aimLights(cam: THREE.Camera, sunCascades: boolean): void {
     if (this.mode !== "3d" || !this.lightingController) return;
     const shaded = sunCascades || this.gameWalkOn;
-    if (shaded !== this.instancesShaded) this.shadeAllInstances(shaded);
+    if (shaded !== this.batchesShaded) this.shadeAllBatches(shaded);
     if (this.gameWalkOn) cam.getWorldDirection(this.lightFocusScratch).multiplyScalar(4).add(cam.position);
     else this.controls.getTarget(this.lightFocusScratch);
     const lamps = this.lightingController.updateCameraFocus(cam, this.lightFocusScratch);
@@ -2762,16 +2773,10 @@ export class ModelViewer3D {
     if (lamps || sun) this.renderer.shadowMap.needsUpdate = true;
   }
 
-  /**
-   * Solids drawn many at a time cast and take shadows in a realistic picture
-   * and in a walk, as the ones drawn alone do. A plain 3D view keeps the look
-   * it always had. Grows with the batches, once at each change.
-   */
-  private shadeAllInstances(shaded: boolean): void {
-    this.instancesShaded = shaded;
-    for (const { object, solids, breadths } of this.nativeEntries) {
-      if (isInstancedMesh(object)) shadeInstances(object, breadths ?? [], shaded && castsShadow(solids[0]?.group), shaded);
-    }
+  /** Grows with the batches, once at each change (`shadeBatch`). */
+  private shadeAllBatches(shaded: boolean): void {
+    this.batchesShaded = shaded;
+    for (const { object } of this.nativeEntries) if (object instanceof SolidBatch) shadeBatch(object, shaded);
     this.invalidateShadows();
   }
 
@@ -3125,7 +3130,7 @@ export class ModelViewer3D {
   private hitElementId(h: THREE.Intersection): string | null {
     const doorId: unknown = h.object.userData.walkDoorId;
     if (typeof doorId === "string") return doorId;
-    if (isInstancedMesh(h.object)) return this.instanceLookup.get(h.object)?.[h.instanceId ?? -1] ?? null;
+    if (h.object instanceof SolidBatch) return h.object.elementAt(h.batchId);
     if (h.object.userData.positionPreview === true) {
       const previewId: unknown = h.object.userData.elementId;
       return typeof previewId === "string" ? previewId : null;
@@ -3141,45 +3146,57 @@ export class ModelViewer3D {
     return null;
   }
 
-  private drawInstanced(solids: Solid[], toneOf: (s: Solid) => string, materialFor: (s: Solid) => THREE.Material) {
-    const byKey = new Map<string, Solid[]>();
-    for (const s of solids) {
-      // A painting keeps its real size, so painted solids share a shape only at one size.
-      const size = this.finishOf(s)?.textures?.paint ? s.size.join() : "";
-      const key = `${s.group}:${s.shape}:${toneOf(s)}:${s.tint ?? ""}:${s.materialId ?? ""}:${this.waterDepthM(s) ?? ""}:${size}`;
-      const list = byKey.get(key) ?? [];
-      list.push(s);
-      byKey.set(key, list);
-    }
+  /**
+   * Many solids in few draws: one for each finish and square of the plan
+   * (`bySquare`). See-through boxes stay in one draw in the order of the
+   * model. Grows with the solids.
+   */
+  private drawTogether(drawn: readonly { readonly s: Solid; readonly material: THREE.Material }[], meshes: DrawMeshes) {
+    const units = new Map<string, THREE.BufferGeometry>();
+    /** Boxes and pipes are one shape, stretched. A painting keeps its real size, so painted ones share a shape only at one size. */
+    const unitOf = (s: Solid, painted: boolean): THREE.BufferGeometry => {
+      const key = painted ? `${s.shape}:${s.materialId ?? ""}:${s.size.join()}` : s.shape;
+      let unit = units.get(key);
+      if (!unit) units.set(key, (unit = painted ? this.surface(s) : s.shape === "box" ? new THREE.BoxGeometry(1, 1, 1) : new THREE.CylinderGeometry(0.5, 0.5, 1, 12)));
+      return unit;
+    };
+    const looks = new Map<string, { readonly material: THREE.Material; readonly pieces: Piece[] }>();
     const dummy = new THREE.Object3D();
-    for (const alike of byKey.values()) {
-      const { solids: list, counts } = broadFirst(alike);
-      const first = list[0]!;
-      const shape = first.shape;
-      const painted = this.finishOf(first)?.textures?.paint !== undefined;
-      const unit = painted ? this.surface(first) : shape === "box" ? new THREE.BoxGeometry(1, 1, 1) : new THREE.CylinderGeometry(0.5, 0.5, 1, 12);
-      const mesh = new THREE.InstancedMesh(unit, materialFor(first), list.length);
-      list.forEach((s, i) => {
-        placeSolid(dummy, s);
-        if (!painted) dummy.scale.set(shape === "box" ? s.size[0] : s.size[1], shape === "box" ? s.size[1] : s.size[0], shape === "box" ? s.size[2] : s.size[1]);
-        dummy.updateMatrix();
-        mesh.setMatrixAt(i, dummy.matrix);
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      mesh.computeBoundingBox();
-      mesh.computeBoundingSphere();
-      if (this.instancesShaded) shadeInstances(mesh, counts, castsShadow(first.group), true);
-      const owners = list.map((s) => s.elementId);
-      this.instanceLookup.set(mesh, owners);
-      this.nativeRoot.add(holdStill(mesh));
-      const entry = { object: mesh, elementId: list[0]!.elementId, solids: list, breadths: counts };
-      this.nativeEntries.push(entry);
-      list.forEach((solid, index) => {
-        const slots = this.instanceSlotsByElement.get(solid.elementId);
-        const slot = { object: mesh, index };
-        if (slots) slots.push(slot);
-        else this.instanceSlotsByElement.set(solid.elementId, [slot]);
-      });
+    for (const { s, material } of drawn) {
+      const textures = this.finishOf(s)?.textures;
+      let shape: THREE.BufferGeometry, edges: THREE.BufferGeometry | undefined;
+      placeSolid(dummy, s);
+      dummy.scale.setScalar(1);
+      if (s.shape === "mesh" && s.mesh) {
+        shape = meshes.body(s.mesh, () => this.surface(s), layingKey(textures));
+        ensureBoxUVs(shape);
+        edges = meshes.outline(shape, s.mesh);
+      } else {
+        const painted = textures?.paint !== undefined;
+        shape = unitOf(s, painted);
+        const [x, y, z] = s.size;
+        if (!painted) dummy.scale.set(...(s.shape === "box" ? [x, y, z] as const : [y, x, y] as const));
+      }
+      dummy.updateMatrix();
+      const key = `${material.id}:${s.group}:${s.shape === "mesh"}:${drawnAlike(shape)}`;
+      let look = looks.get(key);
+      if (!look) looks.set(key, (look = { material, pieces: [] }));
+      look.pieces.push({ solid: s, shape, matrix: dummy.matrix.clone(), ...(edges ? { edges } : {}) });
+    }
+    for (const { material, pieces } of looks.values()) {
+      for (const square of material.transparent ? [pieces] : bySquare(pieces)) {
+        const batch = new SolidBatch(square, material, this.palette.edge);
+        const [first] = batch.solids;
+        if (!first) continue;
+        shadeBatch(batch, this.batchesShaded);
+        this.nativeRoot.add(holdStill(batch));
+        this.nativeEntries.push({ object: batch, elementId: first.elementId, solids: batch.solids });
+        batch.solids.forEach(({ elementId }, piece) => {
+          const own = this.piecesByElement.get(elementId);
+          if (own) own.push({ batch, piece });
+          else this.piecesByElement.set(elementId, [{ batch, piece }]);
+        });
+      }
     }
   }
 
@@ -3691,11 +3708,8 @@ export class ModelViewer3D {
     if (!view) return;
     const showTerrain = this.atmosphere?.siteContext.terrain ?? true;
     for (const surf of recordsOfKinds(view.elements, ["civil.grading_surface"])) {
-      const entries = this.nativeEntriesByElement.get(surf.id);
-      if (!entries) continue;
-      for (const entry of entries) {
-        this.setWalkColliderVisible(entry.object, showTerrain);
-      }
+      for (const entry of this.nativeEntriesByElement.get(surf.id) ?? []) this.setWalkColliderVisible(entry.object, showTerrain);
+      for (const { batch, piece } of this.piecesByElement?.get(surf.id) ?? []) batch.showPiece(piece, showTerrain);
     }
     if (this.groundShadowPlane) {
       this.groundShadowPlane.visible = this.mode === "3d" && this.shadowsEnabled && showTerrain;
@@ -4137,8 +4151,8 @@ export class ModelViewer3D {
   private drawnNear({ x, z, reach }: { readonly x: number; readonly z: number; readonly reach: number }): Set<string> {
     const ids = new Set<string>();
     for (const target of this.gameWalk.collidersNear(x, z, reach)) {
-      const { object, instanceId } = colliderSource(target);
-      const id: unknown = instanceId === undefined ? object.userData.elementId : isInstancedMesh(object) ? this.instanceLookup.get(object)?.[instanceId] : null;
+      const { object, piece } = colliderSource(target);
+      const id: unknown = object instanceof SolidBatch ? object.elementAt(piece) : object.userData.elementId;
       if (typeof id === "string") ids.add(id);
     }
     return ids;
@@ -4178,7 +4192,7 @@ export class ModelViewer3D {
       markOf: (id) => this.markOf(id),
       solids: (id) => this.solidsById.get(id),
       shown: (id) => this.nativeEntriesByElement.get(id)?.some(e => e.object.visible) ||
-        this.instanceSlotsByElement.get(id)?.some(e => e.object.visible) || false,
+        this.piecesByElement.get(id)?.some(({ batch, piece }) => batch.getVisibleAt(piece)) || false,
       open: (id, use, solids, mover) => this.takeOverDrawing(id, use, solids, mover),
     })) ?? [];
   }
@@ -5553,12 +5567,7 @@ export class ModelViewer3D {
       if (typeof id === "string" && accept && !accept(id)) continue;
       let normal: THREE.Vector3 | null = null;
       if (h.face) {
-        const world = new THREE.Matrix4().copy(h.object.matrixWorld);
-        if (h.object instanceof THREE.InstancedMesh && h.instanceId !== undefined) {
-          const instance = new THREE.Matrix4();
-          h.object.getMatrixAt(h.instanceId, instance);
-          world.multiply(instance);
-        }
+        const world = placeOfHit(h, new THREE.Matrix4());
         normal = facingRay(h.face.normal.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(world)), ray);
       }
       return { point: h.point.clone(), normal, distance: h.distance, elementId: typeof id === "string" ? id : null, linked: null };
@@ -5667,7 +5676,12 @@ export class ModelViewer3D {
     const box = new THREE.Box3();
     if (pick.source === "native") {
       for (const entry of this.nativeEntries) {
-        if (entry.elementId === pick.elementId && !entry.batch && !(entry.object instanceof THREE.InstancedMesh)) box.expandByObject(entry.object);
+        if (entry.elementId === pick.elementId && !entry.batch && !(entry.object instanceof SolidBatch)) box.expandByObject(entry.object);
+      }
+      const place = new THREE.Matrix4(), one = new THREE.Box3();
+      for (const { batch, piece } of this.piecesByElement?.get(pick.elementId) ?? []) {
+        const bounds = batch.shapeOf(piece).boundingBox;
+        if (bounds) box.union(one.copy(bounds).applyMatrix4(batch.worldOf(piece, place)));
       }
       // A batched element contributes only its own solids, built in world axes.
       if (this.batchedIds.has(pick.elementId)) {
@@ -5860,6 +5874,7 @@ function placeSolid(object: THREE.Object3D, s: Solid) {
 
 function disposeObject(object: THREE.Object3D, disposed?: Set<THREE.BufferGeometry>) {
   object.traverse((child) => {
+    if (child instanceof THREE.BatchedMesh) child.dispose();
     if ((!isMesh(child) && !isLineSegments(child)) || disposed?.has(child.geometry)) return;
     disposed?.add(child.geometry);
     child.geometry.dispose();

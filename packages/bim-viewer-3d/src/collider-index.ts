@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { isInstancedMesh, isMesh } from "./scene-objects";
+import { SolidBatch } from "./solid-batch";
 
 export const CELL_M = 4;
 /** A collider over more cells than this is tested by its bounds on every query instead of being listed in each cell. */
@@ -14,21 +15,23 @@ export const cellKey = (cx: number, cz: number) => (cx + AXIS / 2) * AXIS + (cz 
 
 // Only interaction picks need the mesh and triangle that were drawn. Keep the stand-in and its
 // world transform intact for motion sweeps, which use its local face normals.
-const instanceOwners = new WeakMap<THREE.Object3D, { object: THREE.InstancedMesh; instanceId: number }>();
+const instanceOwners = new WeakMap<THREE.Object3D, { object: THREE.InstancedMesh | SolidBatch; piece: number }>();
 /** The mesh a piece was cut from, and that mesh's number for each of the piece's triangles. */
 const pieceOwners = new WeakMap<THREE.Object3D, { object: THREE.Mesh; faces: readonly number[] }>();
 
 export function interactionHit(hit: THREE.Intersection | undefined): THREE.Intersection | undefined {
   if (!hit) return;
-  const owner = instanceOwners.get(hit.object);
-  if (owner) return { ...hit, ...owner };
-  const piece = pieceOwners.get(hit.object);
-  return piece ? { ...hit, object: piece.object, faceIndex: piece.faces[hit.faceIndex ?? -1] ?? null } : hit;
+  const cut = pieceOwners.get(hit.object);
+  const whole = cut ? { ...hit, object: cut.object, faceIndex: cut.faces[hit.faceIndex ?? -1] ?? null } : hit;
+  const owner = instanceOwners.get(whole.object);
+  if (!owner) return whole;
+  const { object, piece } = owner;
+  return { ...whole, object, ...(object instanceof SolidBatch ? { batchId: piece } : { instanceId: piece }) };
 }
 
-/** What a target from `ColliderSpatialIndex.query` was drawn as: the instanced mesh and its slot, or the mesh itself. */
-export function colliderSource(target: THREE.Object3D): { readonly object: THREE.Object3D; readonly instanceId?: number } {
-  return instanceOwners.get(target) ?? { object: target };
+/** What a target from `ColliderSpatialIndex.query` was drawn as: one of many in a draw and its place there, or the mesh itself. */
+export function colliderSource(target: THREE.Object3D): { readonly object: THREE.Object3D; readonly piece?: number } {
+  return instanceOwners.get(pieceOwners.get(target)?.object ?? target) ?? { object: target };
 }
 
 /** One collider's plan bounds. Its raycast target is only made when a walker comes near it. */
@@ -65,6 +68,9 @@ class Entry {
   shown(): boolean {
     const { source, instance } = this;
     if (!source.visible) return false;
+    const owner = instanceOwners.get(source);
+    if (owner?.object instanceof SolidBatch) return owner.object.visible && owner.object.getVisibleAt(owner.piece);
+    if (source instanceof SolidBatch) return source.getVisibleAt(instance);
     if (instance < 0 || !isInstancedMesh(source)) return true;
     // One instance is hidden by shrinking it to nothing.
     const { array } = source.instanceMatrix;
@@ -79,11 +85,12 @@ class Entry {
   private build(): readonly THREE.Object3D[] {
     const { source, instance, corners, faces } = this;
     if (corners) return pieces(source, this.material, corners, faces);
+    if (source instanceof SolidBatch) return [standInFor(source, instance)];
     if (instance >= 0 && isInstancedMesh(source)) {
       const world = new THREE.Matrix4();
       source.getMatrixAt(instance, world);
       const collider = standIn(source, source.geometry, source.material, world.premultiply(source.matrixWorld));
-      instanceOwners.set(collider, { object: source, instanceId: instance });
+      instanceOwners.set(collider, { object: source, piece: instance });
       return [collider];
     }
     return [source];
@@ -115,6 +122,13 @@ export function forEachColliderRange(mesh: THREE.Mesh, count: number, visit: (fi
     const from = Math.max(first, group.start), to = Math.min(last, group.start + group.count);
     if (assigned && from < to) visit(from, to, assigned);
   }
+}
+
+/** One piece of a batch as a mesh of its own. */
+function standInFor(batch: SolidBatch, piece: number): THREE.Mesh {
+  const mesh = standIn(batch, batch.shapeOf(piece), batch.material, batch.worldOf(piece, new THREE.Matrix4()));
+  instanceOwners.set(mesh, { object: batch, piece });
+  return mesh;
 }
 
 /**
@@ -315,6 +329,7 @@ export class ColliderSpatialIndex {
     this.clear();
     this.builds++;
     const box = new THREE.Box3();
+    const pieceBox = new THREE.Box3();
     const instance = new THREE.Matrix4();
     const whole = (mesh: THREE.Mesh, at: number, bounds: THREE.Box3, world: THREE.Matrix4) => {
       box.copy(bounds).applyMatrix4(world);
@@ -326,6 +341,21 @@ export class ColliderSpatialIndex {
     const visit = (obj: THREE.Object3D) => {
       if (!obj.visible || obj.userData?.nonPickable === true) return;
       if (isMesh(obj) && obj.geometry) {
+        if (obj instanceof SolidBatch) {
+          obj.solids.forEach((_, piece) => {
+            const id = obj.getGeometryIdAt(piece);
+            const long = obj.getGeometryRangeAt(id).count > SPLIT_TRIANGLES * 3;
+            if (!long) {
+              const bounds = obj.getBoundingBoxAt(id, pieceBox);
+              if (bounds) whole(obj, piece, bounds, obj.worldOf(piece, instance));
+              return;
+            }
+            let added = false;
+            for (const chunk of split(standInFor(obj, piece))) added = this.insert(chunk) || added;
+            if (added) this.meshCount++;
+          });
+          return;
+        }
         if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
         const bounds = obj.geometry.boundingBox;
         if (!bounds) return;
