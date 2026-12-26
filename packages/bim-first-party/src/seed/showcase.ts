@@ -227,6 +227,7 @@ import { showcaseSteelConnectivity } from "./showcase-steel-connectivity";
 import { DOUBLE_TEE_TROUGH_GROUP, showcaseDoubleTeeTroughs } from "./showcase-double-tee-trough";
 import { showcaseWoodTrusses } from "./showcase-wood-trusses";
 import { showcaseWallFraming } from "./showcase-wall-framing";
+import { showcaseWoodDesign, showcaseWoodDesignSheet } from "./showcase-wood-design";
 import { STRUCTURAL_FRAME_PARTS_SYSTEMS, showcaseStructuralFrameParts } from "./showcase-structural-frame-parts";
 import { showcaseSecondaryGirder } from "./showcase-secondary-girder";
 import { showcaseShellCrossings } from "./showcase-shell-crossings";
@@ -8596,6 +8597,9 @@ function buildShowcase(modelId: string): ModelState {
   m = runCmds(m, showcaseWoodTrusses());
   // S-607: wood wall framing derived from a room's walls: studs, plates, headers, corners and an opening override.
   m = runCmds(m, showcaseWallFraming());
+  // S-608: a window header designed and a wall's studs checked from the framing, saved beside it, the header size applied.
+  m = runCmds(m, showcaseWoodDesign());
+  m = runCmds(m, showcaseWoodDesignSheet(m));
   // A-202: partitions whose tops stop short of the slab or flat roof over them (wall-top-structure-gap).
   m = runCmds(m, showcaseWallHeadGap());
   // A-203: a ceiling out through a roof, a truss through brick and one through a roof, each beside a clear one.

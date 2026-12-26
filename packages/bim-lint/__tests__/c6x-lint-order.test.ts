@@ -23,7 +23,7 @@ const ADDED_STRUCTURE_1226 = ["struct.member_clash", "struct.bearing_length", "s
 /** Structural's base plate and anchor rod assembly checks: an error rule and a warning rule under their own ids, unranked, after the column head contact check. */
 const ADDED_ANCHOR_ASSEMBLY = ["struct.anchor_assembly_geometry", "struct.anchor_assembly_review"];
 // Wood wall framing: the Structural pack's inputs and review checks, after the anchor assembly ones.
-const ADDED_WALL_FRAMING = ["struct.wall_framing_inputs", "struct.wall_framing_review"];
+const ADDED_WALL_FRAMING = ["struct.wall_framing_inputs", "struct.wall_framing_review", "struct.wood_design_review"];
 
 /** Plumbing WS-2 (#206) clear-water, backflow taxonomy and code lint rules (IPC 604.8 / 607.3 / 608 / 803.2 / 903.5 / 1003.3, IFGC 402.4 / 408.4 / 501.2). */
 const ADDED_PLUMBING_WS2 = [

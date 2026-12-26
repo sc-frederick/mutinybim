@@ -113,15 +113,15 @@ const OVERRIDE_OPTIONS = knownOptionKeys<WallFramingOpeningOverride>({ headerSiz
 
 const fail = (call: string, message: string): never => { throw new ScriptRunError(`${call}: ${message}`); };
 /** The model's units for lengths in findings, when the script runs on a model. */
-const unitsOf = (ctx: ScriptContext): UnitSystem | undefined => onWorkingIfAny(ctx, (model) => unitSystemOf(model));
+export const unitsOf = (ctx: ScriptContext): UnitSystem | undefined => onWorkingIfAny(ctx, (model) => unitSystemOf(model));
 const len = (mm: number): Measure => measure("length", mm, "mm");
 
 /** The model the script can see: the working copy when there is one, else the elements it read. */
-function elementsOf(ctx: ScriptContext): Readonly<Record<string, BimElement>> {
+export function elementsOf(ctx: ScriptContext): Readonly<Record<string, BimElement>> {
   const working = onWorkingIfAny(ctx, (m: ModelState) => m.elements);
   if (working) return working;
   const out: Record<string, BimElement> = {};
-  for (const kind of ["wall", "opening", "component", "part"]) {
+  for (const kind of ["wall", "opening", "component", "part", "struct.wood_design_record"]) {
     try {
       for (const el of ctx.model.ofKind(kind)) out[el.id] = el;
     } catch {
@@ -131,7 +131,7 @@ function elementsOf(ctx: ScriptContext): Readonly<Record<string, BimElement>> {
   return out;
 }
 
-function framingElement(ctx: ScriptContext, call: string, idOrWall: string): BimElement {
+export function framingElement(ctx: ScriptContext, call: string, idOrWall: string): BimElement {
   const elements = elementsOf(ctx);
   const el = elements[idOrWall];
   if (el && el.kind === "component" && (el as { classId?: string }).classId === WALL_FRAMING_CLASS) return el;

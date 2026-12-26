@@ -129,7 +129,9 @@ import { proofViewports, type ProofViewports, type ProofViewport } from "./proof
 import { inkGreyTextOnFills } from "./text-ground";
 import { typicalCopiesOf } from "../organization/typicals";
 import { fieldBlockTextBlock, type FrozenBlocks } from "../blocks/sheet-block";
+import { BLOCK_DEPENDENCY_POINT } from "../blocks/dependency-point";
 import { renderFieldBlock } from "../blocks/render";
+import { hostIdOf } from "../qto/hosted";
 import type { PartInstance } from "../types";
 import type { Ceiling } from "../ceilings/types";
 import { ceilingForm, ceilingGrid, ceilingHeightText, ceilingSlope, isOpenToStructure, TILE_2FT_MM, TILE_4FT_MM } from "../ceilings";
@@ -3977,6 +3979,11 @@ export function sheetDependsOn(
   let allLevels = false;
   let allDisciplines = false;
   let sheetList = false;
+  /** Whether a block on this sheet would read an element it did not list (it was not in the model when it was drawn). */
+  const newReads: ((el: BimElement) => boolean)[] = [];
+  /** What the blocks on this sheet listed. Something new hosted on one of them (an opening in a framed wall) changes what they read. */
+  const blockReads = new Set<string>();
+  const blockRows = activePackSet().items(BLOCK_DEPENDENCY_POINT);
   /** Whether a change reaches a chart on this sheet, by what each says it read. */
   const charts: ((elementId: string, el: BimElement | undefined) => boolean)[] = [];
   // Callouts read the sheet their view is on: moving that view or renumbering its sheet reprints this one.
@@ -4041,7 +4048,13 @@ export function sheetDependsOn(
         allLevels = true;
         allDisciplines = true;
       }
-      for (const id of renderFieldBlock(model, item.block).dependsOn) owned.add(id);
+      for (const id of renderFieldBlock(model, item.block).dependsOn) {
+        owned.add(id);
+        blockReads.add(id);
+      }
+      // An element that joins what the block reads has no id to list yet: the block's own dependency rows say.
+      const subjectId = item.block.subjectId;
+      if (subjectId !== undefined) for (const row of blockRows) if (row.couldRead) newReads.push((el) => row.couldRead?.(model.elements, subjectId, el) === true);
     }
   }
   if (includeMarkups) {
@@ -4051,6 +4064,7 @@ export function sheetDependsOn(
     if (!includeMarkups && el?.kind === "drawing_item" && el.shape === "markup") return false;
     if (owned.has(elementId) || charts.some((reaches) => reaches(elementId, el))) return true;
     if (!el) return false;
+    if (blockReads.has(hostIdOf(el) ?? "") || newReads.some((reads) => reads(el))) return true;
     // Something new drawn on this sheet or in one of its views, or an incoming callout pointing at one of its views.
     if (el.kind === "drawing_item") return owned.has(el.ownerId) || (el.shape === "callout" && !!el.callout?.viewId && owned.has(el.callout.viewId));
     if (el.kind === "viewport") return owned.has(el.sheetId) || referenced.has(el.viewId);

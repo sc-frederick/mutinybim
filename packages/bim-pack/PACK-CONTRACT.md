@@ -110,7 +110,7 @@ are gone: what they installed is a contribution read per model.
 | `kernel.link_type_catalog` | `LINK_TYPE_CATALOG_POINT` | `LinkTypeCatalogRow` (`id`, `read`) | What a link-type mark means, from model data. The last row in set order is in force. |
 | `kernel.diagram_graph` | `DIAGRAM_GRAPH_POINT` | `DiagramGraphDef` (`kind`, `build`, `roots?`) | By stored diagram kind. The layouts (`layout/one-line.ts` and the piping layouts) stay generic kernel code. |
 | `kernel.block_hop` | `BLOCK_HOP_POINT` | `BlockHopDef` (`id`, `target`) | A token path's first word (`{service.name}`). |
-| `kernel.block_dependency` | `BLOCK_DEPENDENCY_POINT` | `BlockDependencyDef` (`id`, `collect`) | What else a block that read an element depends on. |
+| `kernel.block_dependency` | `BLOCK_DEPENDENCY_POINT` | `BlockDependencyDef` (`id`, `collect`, `couldRead?`) | What else a block that read an element depends on, and (1.34.0) which new elements it would read. |
 | `kernel.form_schedule` | `FORM_SCHEDULE_POINT` | `FormScheduleDef` (`kind`, `evaluate`) | By stored form kind. |
 | `kernel.system_label` | `SYSTEM_LABEL_POINT` | `SystemLabelDef` (`id`, `label(system)` → words or null) | What a system is, in words, beyond its kind's word (a gas system's fuel). `systemKindLabel` takes the first row that answers, else the kind's word. |
 | `kernel.pipe_run_check` | `PIPE_RUN_CHECK_POINT` | `PipeRunCheckDef` (`id`, `segment?`, `fitting?` → `RunIssue[]`) | A trade's checks on pipe runs (drainage slope and flow direction). Run with the shared pipe checks: segment issues before hosted-item spacing, fitting issues after the accessory check and before joints. |
@@ -1256,6 +1256,16 @@ own words. Every name is trade-neutral.
   one more kind. The built-in part behaviour `avatar` may say which points stay planted (`plants`),
   small movements on top of the others (`layers`), a parameter that turns the head first (`turn`),
   what its hands hold (`holds`) and a `sit` motion. A reader that doesn't know them keeps them.
+- 1.34.0 (Dec 24 2026), additive: the structural edition catalogue on `@permitzip/bim-pack/runtime`.
+  `resolveStructuralEdition(family, record)` turns a confirmed Code of Record into one edition, or a
+  reason (no confirmed record, another instrument, an edition outside the catalogue, no source).
+  `requireStructuralRule(resolved, rule, implemented)` lets a calc run a rule only for an edition it
+  lists as implemented, and refuses every other. Exported with `STRUCTURAL_CODE_EDITIONS` and
+  `STRUCTURAL_CODE_IDENTITIES`. No model record changes.
+  Also additive: a `kernel.block_dependency` row may say `couldRead`, which elements not in the model
+  yet its block would read (a second Code of Record), so adding one redraws a sheet that holds the
+  block. A row without it behaves as before. Anything new hosted on an element the block lists (an
+  opening in a framed wall) redraws it too.
 - 1.33.0 (Dec 24 2026), additive: what someone with a guest link gets of an add-on. They walk in a copy
   of the building that holds only what a walk reads. `ElementKindItem.play` says it for a kind: the
   `fields` that go as they are, `blank` for fields a reader expects, and `shape` for the rest. `false`
