@@ -665,7 +665,10 @@ export class WalkPlay implements SharedDriving {
     // The walker may have turned since the last look.
     this.aim(walker, camera);
     const prompt = this.prompt;
-    if (prompt?.interactionId === DRIVE_USE_ID) return delta || !this.getOn(prompt.partId, walker, camera) ? null : { prompt, state: 1, local: true };
+    if (prompt?.interactionId === DRIVE_USE_ID) {
+      if (delta || this.allows?.(prompt.partId, prompt.interactionId) === false) return null;
+      return this.getOn(prompt.partId, walker, camera) ? { prompt, state: 1, local: true } : null;
+    }
     const use = prompt && this.interaction(prompt.partId, prompt.interactionId);
     if (!prompt || !use || (delta && !use.level) || this.allows?.(prompt.partId, prompt.interactionId) === false) return null;
     const { level } = use;

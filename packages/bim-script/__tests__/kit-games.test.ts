@@ -120,6 +120,20 @@ it("plays with the building's own doors and thermostats", async () => {
     ctx.report("run", games.simulate(ctx, games.save(ctx, heat), { people: { me: [{ kind: "use", part: "d1", interaction: "door", state: "Open" }] } }));
   });
   expect(out.report?.[0]?.value).toMatchObject({ phase: "complete" });
+  // Exercise the slice advertised to a fresh client. A hosted door is an opening, not a Part.
+  const entry = searchReference("games.list").find((hit) => hit.name === "games.list");
+  if (entry?.kind !== "function") throw new Error("Missing games.list example");
+  const kinds = /kinds: (\[[^\]]+\])/.exec(entry.example)?.[1];
+  if (!kinds) throw new Error("The games.list example must declare its element kinds");
+  const list = defineScript({
+    kind: "layout",
+    reads: { levels: true, kinds: JSON.parse(kinds) as string[] },
+    parameters: {},
+    run(ctx) { ctx.report("Games", games.list(ctx)); },
+  });
+  const slice = sliceModel(applied(base, out), list.manifest.reads, [], [VIEW_WALK_GAME_FEATURE]);
+  const listed = await runScript(list, { slice, values: {}, scriptHash: "sha256:list-games" });
+  expect(listed.report?.[0]?.value).toMatchObject([{ name: "Heat", missing: [] }]);
   const asked = (change: Partial<GameSpec>) => run(base, (ctx) => { games.save(ctx, { ...heat, ...change }); });
   await expect(asked({ rules: [{ when: { kind: "begin" }, do: { kind: "set", part: "t1", interaction: "thermostat", state: "Hot" } }] })).rejects.toThrow(/turns from 60 to 85 °F and has no states/);
   await expect(asked({ rules: [{ when: { kind: "reading", part: "d1", interaction: "door", atLeast: 1 }, do: { kind: "end" } }] })).rejects.toThrow(/isn't a dial.*Closed, Open/);

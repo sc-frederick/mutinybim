@@ -3599,7 +3599,7 @@ export default defineScript({
     name: "games.list",
     summary: "The games saved in the model, with their roles, objectives, rules and any name with nothing behind it.",
     signature: "list(ctx: ScriptContext): readonly GameInfo[]",
-    example: gameLayout(`    ctx.report("Games", games.list(ctx));`).replace("{ levels: true }", '{ kinds: ["view", "part"], levels: true }').replace(/ {4}const at = .*\n/, ""),
+    example: gameLayout(`    ctx.report("Games", games.list(ctx));`).replace("{ levels: true }", '{ kinds: ["view", "part", "opening", "wall"], levels: true }').replace(/ {4}const at = .*\n/, ""),
     topics: ["game", "saved games", "3d view", "objective", "role", "missing"],
   },
   {
