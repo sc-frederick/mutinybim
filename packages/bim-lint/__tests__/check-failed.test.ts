@@ -59,25 +59,28 @@ it("connector integrity: a failure isn't remembered, so checking the same model 
   expect(check(m, [stock(id)])).toEqual([]);
 });
 
-it("clash-hard: a part whose body breaks in an edit leaves its clash unknown, not resolved", () => {
+it.each([
+  { rule: "clash-hard", distance: 100 },
+  { rule: "clash-soft", distance: 310 }, // 10 mm gap, less than the default inch of clearance
+])("$rule: a part whose body breaks in an edit leaves its clash unknown, not resolved", ({ rule, distance }) => {
   const m = new Model();
   m.put(piece("ta"), piece("tb"));
   place(m, "A", "ta", 0);
-  place(m, "B", "tb", 100);
-  const engine = new LintEngine([stock("clash-hard")]);
+  place(m, "B", "tb", distance);
+  const engine = new LintEngine([stock(rule)]);
   engine.build(m.head);
   const options = { config: config({ ruleset: "issue", include_linked: false }) };
-  expect(engine.check(options)).toMatchObject([{ rule: "clash-hard", elementIds: ["A", "B"] }]);
+  expect(engine.check(options)).toMatchObject([{ rule, elementIds: ["A", "B"] }]);
   const edit = (el: BimElement) => {
     const before = m.head;
     m.put(el);
     return lintEdit(engine, { before, after: m.head, changedIds: [el.id], options, budgetMs: Infinity });
   };
   const block = edit(piece("ta", { geometry: [{ kind: "box", center: [0, 0, 0], size: [broken, 300, 300] }] }));
-  expect(block).toMatchObject({ status: "ok", resolved: [], new: [{ rule: "clash-hard" }], reason: expect.stringMatching(/^A not checked for clashes\. The check failed: .*missing/) });
+  expect(block).toMatchObject({ status: "ok", resolved: [], new: [{ rule }], reason: expect.stringMatching(/^A not checked for clashes\. The check failed: .*missing/) });
   // Mended, the failure clears and the clash is back.
   edit(piece("ta"));
-  expect(engine.check(options)).toMatchObject([{ rule: "clash-hard", elementIds: ["A", "B"] }]);
+  expect(engine.check(options)).toMatchObject([{ rule, elementIds: ["A", "B"] }]);
   expect(engine.check(options).some(isNotChecked)).toBe(false);
 });
 
