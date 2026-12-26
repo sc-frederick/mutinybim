@@ -481,7 +481,13 @@ export function parseAnnualEnergyResults(
     if (!summaryJson && !tabularCsv) source = "energyplus_csv";
     const lines = meterCsv.split(/\r?\n/).filter((l) => l.trim().length > 0);
     if (lines.length >= 2) {
-      const headers = splitCsvLine(lines[0]!);
+      // Exclude power before selecting a column so a later energy reading
+      // for the same facility stays eligible and keeps its original CSV index.
+      const headers = splitCsvLine(lines[0]!).map((header) => {
+        if (!/:facility\s*\[\s*(?:k|m|g)?w\s*\]/i.test(header)) return header;
+        warnings.push(`Skipped ${header} because it reports power. Supply meter energy in J or kWh.`);
+        return "";
+      });
       const elecIdx = headers.findIndex((h) => /electricity:facility/i.test(h));
       const gasIdx = headers.findIndex((h) => /naturalgas:facility|gas:facility/i.test(h));
       const distCoolIdx = headers.findIndex((h) => /districtcooling:facility/i.test(h));
@@ -512,7 +518,7 @@ export function parseAnnualEnergyResults(
       }
 
       // Replace prior summary/tabular monthly bins with authoritative meter CSV values (no double-counting).
-      if (hasMeterMonthly) {
+      if (hasMeterMonthly && [elecIdx, gasIdx, distCoolIdx, distHeatIdx].some((i) => i >= 0)) {
         for (let i = 0; i < 12; i += 1) {
           monthly[i] = meterMonthly[i]!;
         }
