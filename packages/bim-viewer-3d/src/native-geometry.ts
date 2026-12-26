@@ -36,8 +36,10 @@ import {
   partMaterialMeshes,
   partDrawnMeshes,
   partDrawnSkins,
+  partSkinSteps,
   partModelHasSkins,
   type PartDrawnSkin,
+  type Steps,
   partFeatureMeshes,
   partMesh,
   lyingMesh,
@@ -514,6 +516,13 @@ export function partTypeSkins(definition: PartTypeDefinition, modelId: ModelStat
       })),
     }));
   });
+}
+
+/** What `partTypeSkins` builds, in small steps: after the last, it finds them built. */
+export function* partTypeSkinSteps(definition: PartTypeDefinition, modelId: ModelState["modelId"], values: PartInstance["values"] = {}): Steps<void> {
+  if (!partModelHasSkins(definition.model) || !partModelReady(definition)) return;
+  const steps = partSkinSteps(definition, values, SKIN_LEVELS);
+  while (!withModelPacks(modelId, () => steps.next()).done) yield;
 }
 const SKIN_LEVELS = ["fine", "medium", "coarse"] as const;
 

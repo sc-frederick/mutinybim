@@ -6,6 +6,7 @@ import { importedBodyGeometryKey } from "./bodies";
 import type { DetailLevel } from "./schema";
 import type { ImportedBodyRef } from "./schema-2";
 import { isSolidProgramModel, type AnyPartModel } from "./schema-3";
+import { skinText } from "./skin";
 
 export interface PartMeshProvider {
   get(key: string, program: () => SolidProgram): TriangleMesh;
@@ -30,9 +31,12 @@ const modelKeys = new WeakMap<AnyPartModel, { readonly shape: string; readonly i
 export function modelMeshKey(model: AnyPartModel, detail: DetailLevel): string {
   let key = modelKeys.get(model);
   if (!key) {
-    const { types: _sizes, ...shape } = model;
+    const { types: _sizes, ...rest } = model;
+    // A skin is thousands of points, so its text is written once and shared.
+    const skins = isSolidProgramModel(model) ? model.features.flatMap((f) => (f.kind === "skin" ? [skinText(f)] : [])) : [];
+    const shape = skins.length > 0 ? { ...rest, features: model.features.map((f) => (f.kind === "skin" ? f.id : f)) } : rest;
     const imports = isSolidProgramModel(model) ? model.features.flatMap((f) => f.kind === "imported" ? [f.body] : []) : [];
-    key = { shape: canonicalJson(shape), imports };
+    key = { shape: [canonicalJson(shape), ...skins].join("|"), imports };
     modelKeys.set(model, key);
   }
   if (key.imports.length === 0) return key.shape;

@@ -1,4 +1,4 @@
-import { AvatarGait, AvatarReach, avatarOf, exampleFoldingLeaves, materialOf, partBodyPoses, partPoser, partTypeDefinitionSchema, partTypeIssues, partTypeProtocolFeatures, PARTS_BEHAVIORS_FEATURE, type AvatarStep, type PartAvatar, type PartTypeDefinition } from "../src";
+import { AvatarGait, AvatarReach, avatarOf, avatarSteps, exampleFoldingLeaves, materialOf, partBodyPoses, partPoser, partTypeDefinitionSchema, partTypeIssues, partTypeProtocolFeatures, PARTS_BEHAVIORS_FEATURE, type AvatarStep, type PartAvatar, type PartTypeDefinition } from "../src";
 import { motionCycle } from "../src/part-model/avatar-cycle";
 
 const leaves = exampleFoldingLeaves();
@@ -177,6 +177,18 @@ describe("feet that stay where they land", () => {
     expect(held.z).toBeLessThan(4);
     // Half the speed that is fully walking: shorter steps, and the foot still stays put.
     expect(slips(walk(true), 450).x).toBeLessThan(20);
+  });
+
+  it("is worked out in small steps to the same walk, and places only the bodies asked for on the way", () => {
+    const [one, two] = [worn(walk(true), hopper), worn(walk(true), hopper)];
+    let steps = 0;
+    for (const _ of avatarSteps(one, avatarOf(one)!)) steps++;
+    expect(steps).toBeGreaterThan(40);
+    const [stepped, atOnce] = [one, two].map((def) => motionCycle(def, avatarOf(def)!, avatarOf(def)!.motions![0]!));
+    expect(stepped).toEqual(atOnce);
+    const pose = partPoser(one)!;
+    const values = { hip: 12, knee: 30 };
+    expect(pose(values, new Set(["foot"]))).toEqual(pose(values)!.filter((b) => b.id === "foot"));
   });
 
   it("works a walk out once for a type, whoever wears it", () => {

@@ -572,7 +572,7 @@ export function solidModelIssues(model: SolidProgramModel, sketches: ReadonlyMap
 export function resolveSkins(model: SolidProgramModel, num: (d: Dim, field: string) => number, options: ResolveOptions, bodies: ReadonlyMap<string, SkinBody>, issues: ModelIssue[]): ResolvedSkin[] {
   const safe = safeNum(num, issues);
   const place = (p: Vec3Tuple) => p.map((v) => lengthText(v, options.units)).join(", ");
-  return model.features.flatMap((f) => (f.kind === "skin" ? resolveSkin(f, { num: safe, bodies, shows: shows(f, options.detail ?? "fine"), place }, issues) ?? [] : []));
+  return model.features.flatMap((f) => (f.kind === "skin" ? resolveSkin(f, { num: safe, bodies, shows: shows(f, options.detail ?? "fine"), place, later: options.later }, issues) ?? [] : []));
 }
 
 export function resolvePartModel2(model: PartModel2, num: (d: Dim, field: string) => number, options: ResolveOptions = {}): ResolvedPartModel {

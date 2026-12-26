@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { SKIN_INFLUENCES, type MaterialTextureMaps } from "@permitzip/bim-kernel";
+import { finishSteps, inBlocks, SKIN_INFLUENCES, type MaterialTextureMaps, type Steps } from "@permitzip/bim-kernel";
 import type { PartTypeSkin } from "./native-geometry";
 import { laidUVs } from "./paint-uvs";
 
@@ -142,13 +142,16 @@ export class SkinShapes {
   private readonly bodies: readonly string[];
   private readonly balls: readonly BodyBall[];
   private readonly sizeM: number;
-  /** Finest first. */
-  private readonly levels: readonly SkinLevel[];
+  /** Finest first. Empty until they are asked for. */
+  private readonly levels: SkinLevel[] = [];
+  /** What they are still to be made from. */
+  private skins: readonly PartTypeSkin[];
   /** Made here, for surfaces that differ only in colour. */
   private readonly blends = new Map<string, THREE.MeshStandardMaterial>();
 
   /** `textures` says what its material's painting is, so one that names sides is laid on them. */
   constructor(skins: readonly PartTypeSkin[], private readonly material: (of: SkinFinish) => THREE.Material, private readonly textures?: (of: SkinFinish) => MaterialTextureMaps | undefined) {
+    this.skins = skins;
     this.bodies = [...new Set(skins.flatMap((s) => s.bodies))];
     const place = new Map(this.bodies.map((id, i) => [id, i]));
     const boxes = this.bodies.map(() => new THREE.Box3());
@@ -163,22 +166,32 @@ export class SkinShapes {
     const all = boxes.reduce((sum, box) => sum.union(box), new THREE.Box3());
     this.topM = all.isEmpty() ? 0 : all.max.z;
     this.sizeM = Math.max(LEAST_SIZE_M, all.isEmpty() ? 0 : all.getSize(point).length());
-    this.levels = LEVEL_AWAY.map((_, level) => this.level(skins, level, place));
   }
 
-  private level(skins: readonly PartTypeSkin[], level: number, bodyAt: ReadonlyMap<string, number>): SkinLevel {
-    const surfaces = skins.flatMap(({ group, bodies, levels }) => {
+  /** Make what is drawn, in small steps. `worn` makes what is left at once. */
+  *steps(): Steps<void> {
+    while (this.levels.length < LEVEL_AWAY.length) this.levels.push(yield* this.level(this.levels.length));
+    this.skins = [];
+  }
+
+  private *level(level: number): Steps<SkinLevel> {
+    const bodyAt = new Map(this.bodies.map((id, i) => [id, i]));
+    const surfaces = [];
+    for (const { group, bodies, levels } of this.skins) {
       const surface = levels[Math.min(level, levels.length - 1)];
-      if (!surface) return [];
-      const parts = surface.parts.map(({ indices, materialId, finish }) => {
+      if (!surface) continue;
+      const parts = [];
+      for (const { indices, materialId, finish } of surface.parts) {
         const of = { group, ...(materialId ? { materialId } : {}), ...(finish ? { finish } : {}) };
         const textures = this.textures?.(of);
         // Laid on the sides it names; without them it goes as the surface unrolls.
         const laid = textures?.paint && textures.fit === "once" && textures.faces ? laidUVs([{ positions: surface.positions, indices }], textures) : null;
-        return { indices, own: this.material(of), laid };
-      });
-      return [{ surface, parts, bodies: bodies.map((id) => bodyAt.get(id) ?? 0) }];
-    });
+        parts.push({ indices, own: this.material(of), laid });
+        // The first to ask for a material has its pattern or painting drawn.
+        yield;
+      }
+      surfaces.push({ surface, parts, bodies: bodies.map((id) => bodyAt.get(id) ?? 0) });
+    }
     const most = surfaces.flatMap(({ surface, parts }) => parts.map(({ indices, laid }) => (laid ? indices.length : Math.min(indices.length, surface.positions.length / 3))));
     const all = new Vertices(most.reduce((n, m) => n + m, 0));
     /** Triangles by the material they are drawn with. */
@@ -197,7 +210,7 @@ export class SkinShapes {
         // A vertex on the line between two materials is one in each, and one for each side it is laid on.
         const start = all.count;
         const bySide = laid ? new Map<string, number>() : null;
-        for (let corner = 0; corner < indices.length; corner++) {
+        yield* inBlocks(indices.length, (corner) => {
           const v = indices[corner] ?? 0;
           const side = laid ? `${v}|${laid[corner * 2]}|${laid[corner * 2 + 1]}` : "";
           let k = bySide ? (bySide.get(side) ?? -1) : (at[v] ?? 0) - 1;
@@ -223,10 +236,10 @@ export class SkinShapes {
             all.pictured[k] = blend ? 0 : 1;
           }
           into[corner] = k;
-        }
+        });
       }
     }
-    return assembled(all, drawn, this.sizeM * (LEVEL_GRAIN[level] ?? 0));
+    return yield* assembled(all, drawn, this.sizeM * (LEVEL_GRAIN[level] ?? 0));
   }
 
   /**
@@ -250,6 +263,7 @@ export class SkinShapes {
 
   /** These skins on one set of bodies. */
   worn(): WornSkins {
+    finishSteps(this.steps());
     return new WornSkins(new BodySkeleton(this.bodies), this.balls, this.levels, this.sizeM);
   }
 
@@ -261,34 +275,35 @@ export class SkinShapes {
 
 const WHITE = new THREE.Color(1, 1, 1);
 
-function assembled(all: Vertices, drawn: ReadonlyMap<THREE.Material, readonly Uint32Array[]>, grain: number): SkinLevel {
-  const thin = grain > 0 ? thinned(all, grain) : null;
+function* assembled(all: Vertices, drawn: ReadonlyMap<THREE.Material, readonly Uint32Array[]>, grain: number): Steps<SkinLevel> {
+  const thin = grain > 0 ? yield* thinned(all, grain) : null;
   const geometry = new THREE.BufferGeometry();
-  const count = thin ? thin.kept.length : all.count;
+  const count = thin ? thin.kept : all.count;
   for (const name of EACH) {
     const width = WIDTH[name];
     const from = all[name];
     const array = from.slice(0, count * width);
     const source = name === "position" || name === "skinIndex" || name === "skinWeight" ? "at" : "vertex";
-    thin?.kept.forEach((point, i) => { for (let c = 0; c < width; c++) array[i * width + c] = from[point[source] * width + c] ?? 0; });
+    if (thin) yield* inBlocks(count, (i) => { const v = thin[source][i] ?? 0; for (let c = 0; c < width; c++) array[i * width + c] = from[v * width + c] ?? 0; });
+    yield;
     geometry.setAttribute(name, new THREE.BufferAttribute(array, width));
   }
   let end = 0;
   const index = new Uint32Array([...drawn.values()].flat().reduce((n, { length }) => n + length, 0));
   const materials: THREE.Material[] = [];
   const point = (v: number) => (thin ? (thin.sameAs[v] ?? 0) : v);
-  const place = (v: number) => thin?.kept[v]?.at ?? v;
+  const place = (v: number) => thin?.at[v] ?? v;
   for (const [material, lists] of drawn) {
     const start = end;
     for (const list of lists) {
-      for (let i = 0; i + 2 < list.length; i += 3) {
-        const a = point(list[i] ?? 0), b = point(list[i + 1] ?? 0), c = point(list[i + 2] ?? 0);
+      yield* inBlocks(list.length / 3, (i) => {
+        const a = point(list[i * 3] ?? 0), b = point(list[i * 3 + 1] ?? 0), c = point(list[i * 3 + 2] ?? 0);
         const p = place(a), q = place(b), r = place(c);
-        if (p === q || q === r || r === p) continue;
+        if (p === q || q === r || r === p) return;
         index[end++] = a;
         index[end++] = b;
         index[end++] = c;
-      }
+      });
     }
     geometry.addGroup(start, end - start, materials.length);
     materials.push(material);
@@ -308,16 +323,26 @@ function followsLike({ skinIndex, skinWeight }: Vertices, a: number, b: number):
   return shared;
 }
 
+interface Thinned {
+  /** How many points are kept. */
+  readonly kept: number;
+  /** The vertex each has its looks from, and the one it stands at and follows as. */
+  readonly vertex: Uint32Array;
+  readonly at: Uint32Array;
+  /** The point each vertex became. */
+  readonly sameAs: Uint32Array;
+}
+
 /**
  * The points left when all those of one skin in one small cube that follow
  * the same bodies become one of them. Two skins stay two however alike they
  * are, so what only touches here comes apart when the bodies do. Each colour
  * keeps a point of its own there, standing at the same place and following
- * the same bodies, so colours still meet without a gap. So does each side of a seam in what is painted, or the whole painting
- * would be squeezed into the seam, and each side of a sheet, or its front
- * would be lit as its back.
+ * the same bodies, so colours still meet without a gap. So does each side of
+ * a seam in what is painted, or the whole painting would be squeezed into the
+ * seam, and each side of a sheet, or its front would be lit as its back.
  */
-function thinned(all: Vertices, grain: number): { kept: { vertex: number; at: number }[]; sameAs: Uint32Array } {
+function* thinned(all: Vertices, grain: number): Steps<Thinned> {
   const { position, normal, color, uv, uv1, pictured } = all;
   const facesLike = (a: number, b: number) => (normal[a * 3] ?? 0) * (normal[b * 3] ?? 0) + (normal[a * 3 + 1] ?? 0) * (normal[b * 3 + 1] ?? 0) + (normal[a * 3 + 2] ?? 0) * (normal[b * 3 + 2] ?? 0) > 0;
   const near = (from: Float32Array, a: number, b: number, reach: number) => Math.hypot((from[a * 2] ?? 0) - (from[b * 2] ?? 0), (from[a * 2 + 1] ?? 0) - (from[b * 2 + 1] ?? 0)) < reach;
@@ -332,29 +357,45 @@ function thinned(all: Vertices, grain: number): { kept: { vertex: number; at: nu
     return least;
   });
   const step = (v: number, c: number) => Math.floor(((position[v * 3 + c] ?? 0) - (low[c] ?? 0)) / grain);
-  const cells = new Map<number, number[]>();
-  /** The points kept at each place, by the vertex that gave the place. */
-  const points = new Map<number, number[]>();
-  const kept: { vertex: number; at: number }[] = [];
-  for (let v = 0; v < count; v++) {
+  /** The first vertex to give each cube a place, and from each place the next one there. */
+  const cells = new Map<number, number>();
+  const nextPlace = new Int32Array(count).fill(-1);
+  /** The first point kept at each place, and from each point the next one there. */
+  const firstPoint = new Int32Array(count).fill(-1);
+  const nextPoint = new Int32Array(count).fill(-1);
+  const vertex = new Uint32Array(count);
+  const at = new Uint32Array(count);
+  let kept = 0;
+  yield* inBlocks(count, (v) => {
     if (skins.has(v)) cells.clear();
     const cell = step(v, 0) + CELLS * (step(v, 1) + CELLS * step(v, 2));
-    let here = cells.get(cell);
-    if (!here) cells.set(cell, (here = []));
-    let at = here.find((other) => followsLike(all, other, v) >= FOLLOWS_ALIKE);
-    if (at === undefined) {
-      here.push((at = v));
-      points.set(v, []);
+    let place = cells.get(cell) ?? -1;
+    let before = -1;
+    while (place >= 0 && followsLike(all, place, v) < FOLLOWS_ALIKE) {
+      before = place;
+      place = nextPlace[place] ?? -1;
     }
-    const there = points.get(at) ?? [];
-    let point = there.find((k) => looksLike(kept[k]?.vertex ?? 0, v));
-    if (point === undefined) {
-      there.push((point = kept.length));
-      kept.push({ vertex: v, at });
+    if (place < 0) {
+      place = v;
+      if (before < 0) cells.set(cell, v);
+      else nextPlace[before] = v;
+    }
+    let point = firstPoint[place] ?? -1;
+    before = -1;
+    while (point >= 0 && !looksLike(vertex[point] ?? 0, v)) {
+      before = point;
+      point = nextPoint[point] ?? -1;
+    }
+    if (point < 0) {
+      point = kept++;
+      if (before < 0) firstPoint[place] = point;
+      else nextPoint[before] = point;
+      vertex[point] = v;
+      at[point] = place;
     }
     sameAs[v] = point;
-  }
-  return { kept, sameAs };
+  });
+  return { kept, vertex, at, sameAs };
 }
 
 /** A part's skins on the bodies of one that stands or is worn. `root` is in the part's frame, in metres. */

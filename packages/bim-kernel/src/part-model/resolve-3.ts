@@ -249,8 +249,12 @@ function skinBodies(bodies: PreparedPartModel3["baseBodies"], jointOfBody: Reado
   }));
 }
 
-/** Pose a prepared schema 3 mechanism at the parameter values read by `num`, without re-solving sketches or solid features. */
-export function posePreparedPartModel3(prepared: PreparedPartModel3, num: (d: Dim, field: string) => number, options: ResolveOptions = {}, computeFeatureBounds = true): ResolvedPartModel {
+/**
+ * Pose a prepared schema 3 mechanism at the parameter values read by `num`, without re-solving sketches or solid features.
+ * With `only`, just those bodies and the ones they ride on are placed, and nothing else is worked out or checked: for a
+ * search that tries many poses of one limb.
+ */
+export function posePreparedPartModel3(prepared: PreparedPartModel3, num: (d: Dim, field: string) => number, options: ResolveOptions = {}, computeFeatureBounds = true, only?: ReadonlySet<string>): ResolvedPartModel {
   const { model, sketches, boundsBy, order, notes, unloaded, bodyNames, bodyOfFeature, jointOfBody, jointById, closureList, solverOf, solvers, baseBodies, skins, prePlaceIssues, postPlaceIssues } = prepared;
   const issues: ModelIssue[] = [...prePlaceIssues];
   const safe = safeNum(num, issues);
@@ -447,6 +451,10 @@ export function posePreparedPartModel3(prepared: PreparedPartModel3, num: (d: Di
     places.set(body, place);
     return place;
   };
+  if (only) {
+    const bodies = baseBodies.filter((b) => only.has(b.id)).map((b) => ({ ...b, transform: placeOf(b.id) }));
+    return { sketches, program: { steps: [], circularSegments: prepared.segments }, bodies, joints: [], closures: [], featureBounds: [], issues, notes, unloaded };
+  }
   for (const b of model.bodies) if (bodyNames.has(b.id) && b.id !== GROUND_BODY) placeOf(b.id);
 
   const featureBounds: Bounds[] = [];

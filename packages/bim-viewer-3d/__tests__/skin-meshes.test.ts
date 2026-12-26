@@ -36,11 +36,19 @@ function draped(): PartTypeDefinition {
 }
 
 const material = new THREE.MeshStandardMaterial();
+/** What the wardrobes below were asked to keep. */
+const claims: (() => void)[] = [];
+const giveUpClaims = () => claims.splice(0).forEach((giveUp) => giveUp());
+afterEach(giveUpClaims);
+/** A wardrobe that has made these already. */
 const wardrobeOf = (types: Record<string, PartTypeDefinition>) => {
   const from: WardrobeHost = {
     definition: (id) => types[id] ?? null, types: () => Object.entries(types), meshes: (d) => partTypeMeshes(d, "skins"), skins: (d) => partTypeSkins(d, "skins"), material: () => material,
   };
-  return new Wardrobe(from);
+  const wardrobe = new Wardrobe(from);
+  for (const definition of Object.values(types)) claims.push(wardrobe.claim(definition));
+  wardrobe.step(() => true);
+  return wardrobe;
 };
 const skinned = (root: THREE.Object3D): THREE.SkinnedMesh[] => {
   const out: THREE.SkinnedMesh[] = [];
@@ -110,6 +118,7 @@ describe("a worn skin", () => {
     a.step(STILL);
     expect(only(twos).skeleton.boneMatrices).toEqual(held);
     expect(only(ones).skeleton.boneMatrices).not.toEqual(held);
+    giveUpClaims();
     const freed = jest.fn();
     for (const m of ones) m.geometry.addEventListener("dispose", freed);
     a.dispose();
@@ -190,8 +199,9 @@ describe("a worn skin", () => {
       const seen: SkinFinish[] = [];
       const cloth = new THREE.MeshStandardMaterial({ map: new THREE.Texture() });
       const shapes = new SkinShapes(partTypeSkins(definition, "painted"), (of) => { seen.push(of); return of.finish ? cloth : material; }, (of) => of.finish?.textures);
+      const { root } = shapes.worn();
       expect(seen.map((of) => of.finish?.name)).toEqual(expect.arrayContaining(["Cloth", undefined]));
-      return skinned(shapes.worn().root).map((mesh) => {
+      return skinned(root).map((mesh) => {
         const { groups, index, attributes } = mesh.geometry;
         const group = groups.find((g) => [mesh.material].flat()[g.materialIndex!] === cloth)!;
         return { uv: attributes.uv!, uv1: attributes.uv1!, corners: Array.from(index!.array.slice(group.start, group.start + group.count)) };

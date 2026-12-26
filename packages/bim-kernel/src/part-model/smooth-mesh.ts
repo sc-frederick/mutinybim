@@ -5,8 +5,11 @@
  * Each step cuts a face into one face per corner. Pure arithmetic: the same
  * mesh gives the same bytes in every host.
  *
- * One step costs its faces. Nothing here knows what the surface is of.
+ * One step costs its faces. A fine surface has hundreds of thousands of
+ * numbers, so each of these is done in steps (`steps.ts`). Nothing here knows
+ * what the surface is of.
  */
+import { inBlocks, type Steps } from "../steps";
 
 export interface FaceMesh {
   /** `stride` numbers per vertex, x y z first. */
@@ -24,6 +27,8 @@ export interface FaceMesh {
   readonly sharp: ReadonlySet<number>;
 }
 
+/** Faces done in one step. */
+const FACES = 2048;
 const KEY = 2 ** 26;
 export const edgeKey = (a: number, b: number): number => (a < b ? a * KEY + b : b * KEY + a);
 
@@ -43,25 +48,34 @@ export interface FaceEdges {
 
 export const NO_SIDE = 0xffffffff;
 
-export function edgesOf({ starts, corners, sharp }: Pick<FaceMesh, "starts" | "corners" | "sharp">): FaceEdges {
+export function* edgesOf({ starts, corners, sharp }: Pick<FaceMesh, "starts" | "corners" | "sharp">): Steps<FaceEdges> {
   const faces = starts.length - 1;
-  const known = new Map<number, number>();
+  let vertices = 0;
+  for (const v of corners) vertices = Math.max(vertices, v + 1);
+  // Each edge is kept with the lower of its ends, in a list as long as that vertex has edges: numbers in arrays, as a
+  // surface has hundreds of thousands.
+  const firstAt = new Int32Array(vertices).fill(-1);
+  const nextAt = new Int32Array(corners.length);
   const ends = new Uint32Array(corners.length * 2);
   const sides = new Uint32Array(corners.length * 2).fill(NO_SIDE);
   const ofCorner = new Uint32Array(corners.length);
   const faceOfCorner = new Uint32Array(corners.length);
+  let count = 0;
   let crowded = -1;
-  for (let f = 0; f < faces; f++) {
+  yield* inBlocks(faces, (f) => {
     const first = starts[f] ?? 0;
     const end = starts[f + 1] ?? 0;
     for (let c = first; c < end; c++) {
       const a = corners[c] ?? 0;
       const b = corners[c + 1 < end ? c + 1 : first] ?? 0;
-      const key = edgeKey(a, b);
-      let e = known.get(key);
-      if (e === undefined) {
-        e = known.size;
-        known.set(key, e);
+      const low = Math.min(a, b);
+      const pair = a + b;
+      let e = firstAt[low] ?? -1;
+      while (e >= 0 && (ends[e * 2] ?? 0) + (ends[e * 2 + 1] ?? 0) !== pair) e = nextAt[e] ?? -1;
+      if (e < 0) {
+        e = count++;
+        nextAt[e] = firstAt[low] ?? -1;
+        firstAt[low] = e;
         ends[e * 2] = a;
         ends[e * 2 + 1] = b;
         sides[e * 2] = c;
@@ -70,30 +84,30 @@ export function edgesOf({ starts, corners, sharp }: Pick<FaceMesh, "starts" | "c
       ofCorner[c] = e;
       faceOfCorner[c] = f;
     }
-  }
-  const broken = new Uint8Array(known.size);
-  for (const [key, e] of known) broken[e] = sides[e * 2 + 1] === NO_SIDE || sharp.has(key) ? 1 : 0;
-  return { count: known.size, ends, sides, ofCorner, faceOfCorner, broken, crowded };
+  }, FACES);
+  const broken = new Uint8Array(count);
+  for (let e = 0; e < count; e++) broken[e] = sides[e * 2 + 1] === NO_SIDE || (sharp.size > 0 && sharp.has(edgeKey(ends[e * 2] ?? 0, ends[e * 2 + 1] ?? 0))) ? 1 : 0;
+  return { count, ends, sides, ofCorner, faceOfCorner, broken, crowded };
 }
 
 /** One step's new points, `stride` numbers each: the old vertices moved, then a point per edge, then one per face. */
-function stepPoints({ starts, corners }: Pick<FaceMesh, "starts" | "corners">, values: Float64Array, stride: number, edges: FaceEdges): Float64Array {
+function* stepPoints({ starts, corners }: Pick<FaceMesh, "starts" | "corners">, values: Float64Array, stride: number, edges: FaceEdges): Steps<Float64Array> {
   const vertices = values.length / stride;
   const faces = starts.length - 1;
   const { ends, sides, faceOfCorner, broken } = edges;
   const out = new Float64Array((vertices + edges.count + faces) * stride);
   const edgeAt = vertices * stride;
   const faceAt = (vertices + edges.count) * stride;
-  for (let f = 0; f < faces; f++) {
+  yield* inBlocks(faces, (f) => {
     const n = (starts[f + 1] ?? 0) - (starts[f] ?? 0);
     for (let c = starts[f] ?? 0; c < (starts[f + 1] ?? 0); c++) for (let k = 0; k < stride; k++) out[faceAt + f * stride + k] = (out[faceAt + f * stride + k] ?? 0) + ((values[(corners[c] ?? 0) * stride + k] ?? 0) / n);
-  }
+  }, FACES);
   const valence = new Uint16Array(vertices);
   const around = new Uint16Array(vertices);
   const breaks = new Uint16Array(vertices);
   const smooth = new Float64Array(vertices * stride);
   const crease = new Float64Array(vertices * stride);
-  for (let e = 0; e < edges.count; e++) {
+  yield* inBlocks(edges.count, (e) => {
     const a = ends[e * 2] ?? 0;
     const b = ends[e * 2 + 1] ?? 0;
     const cut = broken[e] === 1;
@@ -116,13 +130,13 @@ function stepPoints({ starts, corners }: Pick<FaceMesh, "starts" | "corners">, v
       breaks[a] = (breaks[a] ?? 0) + 1;
       breaks[b] = (breaks[b] ?? 0) + 1;
     }
-  }
-  for (let c = 0; c < corners.length; c++) {
+  }, FACES);
+  yield* inBlocks(corners.length, (c) => {
     const v = corners[c] ?? 0;
     around[v] = (around[v] ?? 0) + 1;
     for (let k = 0; k < stride; k++) smooth[v * stride + k] = (smooth[v * stride + k] ?? 0) + (out[faceAt + (faceOfCorner[c] ?? 0) * stride + k] ?? 0);
-  }
-  for (let v = 0; v < vertices; v++) {
+  });
+  yield* inBlocks(vertices, (v) => {
     const n = valence[v] ?? 0;
     for (let k = 0; k < stride; k++) {
       const i = v * stride + k;
@@ -132,20 +146,20 @@ function stepPoints({ starts, corners }: Pick<FaceMesh, "starts" | "corners">, v
         : breaks[v] === 2 ? (6 * p + (crease[i] ?? 0)) / 8
         : ((smooth[i] ?? 0) / n + (n - 3) * p) / n;
     }
-  }
+  });
   return out;
 }
 
 /** The mesh after one step: four-sided faces, one for each corner there was. */
-export function refineMesh(mesh: FaceMesh): FaceMesh {
+export function* refineMesh(mesh: FaceMesh): Steps<FaceMesh> {
   const { values, stride, starts, corners, uvs, tags } = mesh;
-  const edges = edgesOf(mesh);
+  const edges = yield* edgesOf(mesh);
   const vertices = values.length / stride;
   const faces = starts.length - 1;
   const next = new Uint32Array(corners.length * 4);
   const nextUvs = new Float64Array(corners.length * 8);
   const nextTags = new Uint16Array(corners.length);
-  for (let f = 0; f < faces; f++) {
+  yield* inBlocks(faces, (f) => {
     const first = starts[f] ?? 0;
     const end = starts[f + 1] ?? 0;
     let u = 0;
@@ -173,14 +187,14 @@ export function refineMesh(mesh: FaceMesh): FaceMesh {
       nextUvs[c * 8 + 7] = (cv + (uvs[before * 2 + 1] ?? 0)) / 2;
       nextTags[c] = tags[f] ?? 0;
     }
-  }
+  }, FACES);
   const sharp = new Set<number>();
   for (let e = 0; e < edges.count; e++) {
     if (!edges.broken[e]) continue;
     sharp.add(edgeKey(edges.ends[e * 2] ?? 0, vertices + e));
     sharp.add(edgeKey(edges.ends[e * 2 + 1] ?? 0, vertices + e));
   }
-  return { values: stepPoints(mesh, values, stride, edges), stride, starts: Uint32Array.from({ length: corners.length + 1 }, (_, i) => i * 4), corners: next, uvs: nextUvs, tags: nextTags, sharp };
+  return { values: yield* stepPoints(mesh, values, stride, edges), stride, starts: Uint32Array.from({ length: corners.length + 1 }, (_, i) => i * 4), corners: next, uvs: nextUvs, tags: nextTags, sharp };
 }
 
 /**
@@ -194,16 +208,16 @@ function limitOf(p: number, near: number, crease: number, valence: number, faces
 }
 
 /** Every vertex moved to the smooth surface itself. All faces four-sided. */
-export function limitMesh(mesh: FaceMesh): FaceMesh {
+export function* limitMesh(mesh: FaceMesh): Steps<FaceMesh> {
   const { values, stride, corners } = mesh;
   const count = values.length / stride;
-  const edges = edgesOf(mesh);
+  const edges = yield* edgesOf(mesh);
   const near = new Float64Array(values.length);
   const crease = new Float64Array(values.length);
   const valence = new Uint16Array(count);
   const faces = new Uint16Array(count);
   const breaks = new Uint16Array(count);
-  for (let i = 0; i < edges.count * 2; i++) {
+  yield* inBlocks(edges.count * 2, (i) => {
     const v = edges.ends[i] ?? 0;
     const other = edges.ends[i ^ 1] ?? 0;
     const cut = edges.broken[i >> 1] === 1;
@@ -213,18 +227,17 @@ export function limitMesh(mesh: FaceMesh): FaceMesh {
       near[v * stride + k] = (near[v * stride + k] ?? 0) + 4 * (values[other * stride + k] ?? 0);
       if (cut) crease[v * stride + k] = (crease[v * stride + k] ?? 0) + (values[other * stride + k] ?? 0);
     }
-  }
-  for (let c = 0; c < corners.length; c++) {
+  });
+  yield* inBlocks(corners.length, (c) => {
     const v = corners[c] ?? 0;
     faces[v] = (faces[v] ?? 0) + 1;
     const across = corners[c - (c % 4) + ((c + 2) % 4)] ?? 0;
     for (let k = 0; k < stride; k++) near[v * stride + k] = (near[v * stride + k] ?? 0) + (values[across * stride + k] ?? 0);
-  }
+  });
   const out = new Float64Array(values.length);
-  for (let v = 0; v < count; v++) for (let k = 0; k < stride; k++) {
-    const i = v * stride + k;
-    out[i] = limitOf(values[i] ?? 0, near[i] ?? 0, crease[i] ?? 0, valence[v] ?? 0, faces[v] ?? 0, breaks[v] ?? 0);
-  }
+  yield* inBlocks(count, (v) => {
+    for (let i = v * stride; i < (v + 1) * stride; i++) out[i] = limitOf(values[i] ?? 0, near[i] ?? 0, crease[i] ?? 0, valence[v] ?? 0, faces[v] ?? 0, breaks[v] ?? 0);
+  });
   return { ...mesh, values: out };
 }
 
@@ -237,9 +250,9 @@ const FIT_PUSH = 1.5;
  * were written at, instead of inside them. Costs `FIT_STEPS` steps of the
  * coarse mesh, whatever it is drawn at.
  */
-export function fitMesh(mesh: FaceMesh): FaceMesh {
+export function* fitMesh(mesh: FaceMesh): Steps<FaceMesh> {
   const { values, stride, corners } = mesh;
-  const edges = edgesOf(mesh);
+  const edges = yield* edgesOf(mesh);
   const vertices = values.length / stride;
   const goal = new Float64Array(vertices * 3);
   for (let v = 0; v < vertices; v++) for (let k = 0; k < 3; k++) goal[v * 3 + k] = values[v * stride + k] ?? 0;
@@ -255,7 +268,7 @@ export function fitMesh(mesh: FaceMesh): FaceMesh {
   }
   for (const v of corners) faces[v] = (faces[v] ?? 0) + 1;
   for (let step = 0; step < FIT_STEPS; step++) {
-    const points = stepPoints(mesh, places, 3, edges);
+    const points = yield* stepPoints(mesh, places, 3, edges);
     near.fill(0);
     crease.fill(0);
     for (let i = 0; i < edges.count * 2; i++) {
@@ -290,12 +303,21 @@ export interface SplitVertices {
 }
 
 /** Normals smooth across every edge that isn't a break, and vertices split where the normals, uvs or tags part. */
-export function splitVertices(mesh: FaceMesh): SplitVertices {
+export function* splitVertices(mesh: FaceMesh): Steps<SplitVertices> {
   const { values, stride, starts, corners, uvs, tags } = mesh;
-  const edges = edgesOf(mesh);
+  const edges = yield* edgesOf(mesh);
   const { faceOfCorner } = edges;
-  const after = (c: number) => (c + 1 < (starts[(faceOfCorner[c] ?? 0) + 1] ?? 0) ? c + 1 : (starts[faceOfCorner[c] ?? 0] ?? 0));
-  const group = Uint32Array.from(corners, (_, c) => c);
+  const faces = starts.length - 1;
+  const after = new Uint32Array(corners.length);
+  const group = new Uint32Array(corners.length);
+  yield* inBlocks(faces, (f) => {
+    const first = starts[f] ?? 0;
+    const end = starts[f + 1] ?? 0;
+    for (let c = first; c < end; c++) {
+      after[c] = c + 1 < end ? c + 1 : first;
+      group[c] = c;
+    }
+  }, FACES);
   const root = (from: number): number => {
     let c = from;
     while (group[c] !== c) c = group[c] = group[group[c] ?? 0] ?? 0;
@@ -306,55 +328,62 @@ export function splitVertices(mesh: FaceMesh): SplitVertices {
     const rb = root(b);
     group[Math.max(ra, rb)] = Math.min(ra, rb);
   };
-  for (let e = 0; e < edges.count; e++) {
-    if (edges.broken[e]) continue;
+  yield* inBlocks(edges.count, (e) => {
+    if (edges.broken[e]) return;
     const a = edges.sides[e * 2] ?? 0;
     const b = edges.sides[e * 2 + 1] ?? 0;
-    join(a, after(b));
-    join(after(a), b);
-  }
+    join(a, after[b] ?? 0);
+    join(after[a] ?? 0, b);
+  });
+  // A corner's group is its lowest corner, so one pass up settles them all.
+  for (let c = 0; c < corners.length; c++) group[c] = group[group[c] ?? 0] ?? 0;
   const sums = new Float64Array(corners.length * 3);
-  for (let f = 0; f + 1 < starts.length; f++) {
+  yield* inBlocks(faces, (f) => {
     let x = 0;
     let y = 0;
     let z = 0;
     for (let c = starts[f] ?? 0; c < (starts[f + 1] ?? 0); c++) {
       const p = (corners[c] ?? 0) * stride;
-      const q = (corners[after(c)] ?? 0) * stride;
+      const q = (corners[after[c] ?? 0] ?? 0) * stride;
       x += ((values[p + 1] ?? 0) - (values[q + 1] ?? 0)) * ((values[p + 2] ?? 0) + (values[q + 2] ?? 0));
       y += ((values[p + 2] ?? 0) - (values[q + 2] ?? 0)) * ((values[p] ?? 0) + (values[q] ?? 0));
       z += ((values[p] ?? 0) - (values[q] ?? 0)) * ((values[p + 1] ?? 0) + (values[q + 1] ?? 0));
     }
     for (let c = starts[f] ?? 0; c < (starts[f + 1] ?? 0); c++) {
-      const r = root(c) * 3;
+      const r = (group[c] ?? 0) * 3;
       sums[r] = (sums[r] ?? 0) + x;
       sums[r + 1] = (sums[r + 1] ?? 0) + y;
       sums[r + 2] = (sums[r + 2] ?? 0) + z;
     }
-  }
+  }, FACES);
   const firstAt = new Int32Array(values.length / stride).fill(-1);
-  const nextAt: number[] = [];
-  const cornerOf: number[] = [];
+  const nextAt = new Int32Array(corners.length);
+  const all = new Uint32Array(corners.length);
+  let count = 0;
   const ofCorner = new Uint32Array(corners.length);
-  const same = (a: number, b: number) => root(a) === root(b) && tags[faceOfCorner[a] ?? 0] === tags[faceOfCorner[b] ?? 0] &&
+  const same = (a: number, b: number) => group[a] === group[b] && tags[faceOfCorner[a] ?? 0] === tags[faceOfCorner[b] ?? 0] &&
     Math.abs((uvs[a * 2] ?? 0) - (uvs[b * 2] ?? 0)) < 1e-6 && Math.abs((uvs[a * 2 + 1] ?? 0) - (uvs[b * 2 + 1] ?? 0)) < 1e-6;
-  for (let c = 0; c < corners.length; c++) {
+  yield* inBlocks(corners.length, (c) => {
     const v = corners[c] ?? 0;
     let at = firstAt[v] ?? 0;
-    while (at >= 0 && !same(cornerOf[at] ?? 0, c)) at = nextAt[at] ?? 0;
+    while (at >= 0 && !same(all[at] ?? 0, c)) at = nextAt[at] ?? 0;
     if (at < 0) {
-      at = cornerOf.length;
-      cornerOf.push(c);
-      nextAt.push(firstAt[v] ?? 0);
+      at = count++;
+      all[at] = c;
+      nextAt[at] = firstAt[v] ?? 0;
       firstAt[v] = at;
     }
     ofCorner[c] = at;
-  }
-  const normals = new Float32Array(cornerOf.length * 3);
-  cornerOf.forEach((c, i) => {
-    const r = root(c) * 3;
+  });
+  const corner = all.slice(0, count);
+  const normals = new Float32Array(count * 3);
+  const vertex = new Uint32Array(count);
+  yield* inBlocks(count, (i) => {
+    const c = corner[i] ?? 0;
+    vertex[i] = corners[c] ?? 0;
+    const r = (group[c] ?? 0) * 3;
     const l = Math.sqrt((sums[r] ?? 0) ** 2 + (sums[r + 1] ?? 0) ** 2 + (sums[r + 2] ?? 0) ** 2);
     for (let k = 0; k < 3; k++) normals[i * 3 + k] = l > 0 ? (sums[r + k] ?? 0) / l : k === 2 ? 1 : 0;
   });
-  return { vertex: Uint32Array.from(cornerOf, (c) => corners[c] ?? 0), normals, corner: Uint32Array.from(cornerOf), ofCorner };
+  return { vertex, normals, corner, ofCorner };
 }

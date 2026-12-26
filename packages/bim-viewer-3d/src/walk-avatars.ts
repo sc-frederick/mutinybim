@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { AvatarGait, AvatarReach, avatarOf, DEFAULT_AVATAR_EYE_HEIGHT_MM, GROUND_BODY, builtinPartType, builtinPartTypes, partMaterial, partPoser, type HeldPoint, type HeldPoints, type MaterialTextureMaps, type PartTypeDefinition } from "@permitzip/bim-kernel";
+import { AvatarGait, AvatarReach, avatarOf, avatarSteps, DEFAULT_AVATAR_EYE_HEIGHT_MM, GROUND_BODY, builtinPartType, builtinPartTypes, partMaterial, partPoser, type HeldPoint, type HeldPoints, type MaterialTextureMaps, type PartAvatar, type PartTypeDefinition, type Steps } from "@permitzip/bim-kernel";
+import { frameShare, within } from "./frame-time";
 import { DEFAULT_GAME_WALK_CONFIG, type GameWalkController } from "./game-walk";
 import type { PartTypeMesh, PartTypeSkin } from "./native-geometry";
 import { paintedGeometry } from "./paint-geometry";
@@ -26,6 +27,8 @@ export interface WardrobeHost {
   types(): Iterable<readonly [id: string, definition: PartTypeDefinition]>;
   meshes(definition: PartTypeDefinition): readonly PartTypeMesh[];
   skins(definition: PartTypeDefinition): readonly PartTypeSkin[];
+  /** What `skins` builds, in small steps, so nobody's picture stops while a new type is made. */
+  skinSteps?(definition: PartTypeDefinition): Steps<void> | null;
   material(of: SkinFinish): THREE.Material;
   /** Its material's textures, for a painting to be laid on it. */
   textures?(of: SkinFinish): MaterialTextureMaps | undefined;
@@ -44,7 +47,16 @@ interface Shapes {
   readonly topM: number;
   /** Its joints, read once. */
   readonly pose: ReturnType<typeof partPoser>;
-  wearers: number;
+}
+
+/** A type somebody wears or waits for. */
+interface Kept {
+  /** Everyone who wears it, and everyone who waits to. It goes with the last of them, made or not. */
+  claims: number;
+  /** What is left to make of it, null when there is nothing. */
+  steps: Steps<Shapes | null> | null;
+  /** Null until it is made, and when it can't be drawn yet: the geometry engine or one of its files hasn't loaded. */
+  shapes: Shapes | null;
 }
 
 /** Turns the part's own frame (+x front, +y left, +z up) to a walker's (-z front, -x left, +y up). */
@@ -61,11 +73,13 @@ function drawnGeometry({ mesh }: PartTypeMesh, textures: MaterialTextureMaps | u
 
 /**
  * Part types drawn on people. The buffers of a type are made once, when the
- * first person puts it on, and freed when the last takes it off. After that a
- * frame costs each wearer one matrix per body, whatever the model holds.
+ * first person puts it on, a little in each frame, and freed when the last
+ * takes it off. After that a frame costs each wearer one matrix per body,
+ * whatever the model holds.
  */
 export class Wardrobe {
-  private readonly shapes = new Map<PartTypeDefinition, Shapes>();
+  /** The one asked for first at the front. */
+  private readonly kept = new Map<PartTypeDefinition, Kept>();
   /** How many figures it has made: each breathes and blinks in its own time. */
   private dressed = 0;
 
@@ -90,26 +104,73 @@ export class Wardrobe {
     return out.sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  /** The type as a body to wear. Null when it isn't an avatar or can't be drawn yet. */
+  /** Whether a type somebody wants to wear is still being made. */
+  get busy(): boolean {
+    for (const { steps } of this.kept.values()) if (steps) return true;
+    return false;
+  }
+
+  /** Go on making what somebody wants to wear, for as long as `more` says there is time. Call it once a frame. */
+  step(more: () => boolean): void {
+    for (const one of this.kept.values()) {
+      while (one.steps) {
+        if (!more()) return;
+        const { done, value } = one.steps.next();
+        if (!done) continue;
+        one.steps = null;
+        one.shapes = value;
+      }
+    }
+  }
+
+  /** Ask for a type to be made and kept. Call what it gives back once, when it is no longer wanted. */
+  claim(definition: PartTypeDefinition): () => void {
+    const kept = this.kept.get(definition) ?? { claims: 0, steps: null, shapes: null };
+    this.kept.set(definition, kept);
+    kept.claims++;
+    this.make(definition, kept);
+    return () => {
+      if (--kept.claims > 0) return;
+      this.kept.delete(definition);
+      for (const { geometry } of kept.shapes?.pieces ?? []) geometry.dispose();
+      kept.shapes?.skins?.dispose();
+    };
+  }
+
+  private make(definition: PartTypeDefinition, kept: Kept): void {
+    const worn = avatarOf(definition);
+    if (worn && !kept.shapes) kept.steps ??= this.made(definition, worn);
+  }
+
+  /** A claimed type as a body to wear, which keeps it as long as it is worn. Null when it isn't an avatar, and while `step` is still making it: ask again. */
   figure(definition: PartTypeDefinition): Figure | null {
     const worn = avatarOf(definition);
-    if (!worn) return null;
-    let shapes = this.shapes.get(definition);
+    const kept = this.kept.get(definition);
+    if (!worn || !kept) return null;
+    const { shapes } = kept;
     if (!shapes) {
-      const pieces = this.host.meshes(definition).map((mesh) => ({ bodyId: mesh.bodyId, geometry: drawnGeometry(mesh, this.host.textures?.(mesh)), material: this.host.material(mesh), top: mesh.mesh.bounds.max[2] * MM }));
-      const drawn = this.host.skins(definition);
-      if (pieces.length + drawn.length === 0) return null;
-      const skins = drawn.length > 0 ? new SkinShapes(drawn, (of) => this.host.material(of), (of) => this.host.textures?.(of)) : null;
-      this.shapes.set(definition, (shapes = { pieces, skins, topM: Math.max(skins?.topM ?? 0, ...pieces.map((p) => p.top)), pose: partPoser(definition), wearers: 0 }));
+      this.make(definition, kept);
+      return null;
     }
-    const shared = shapes;
-    shared.wearers++;
-    return new WornPart(new AvatarGait(definition, worn, this.dressed++), shared.pose && new AvatarReach(definition, worn, shared.pose), shared, () => {
-      if (--shared.wearers > 0) return;
-      for (const { geometry } of shared.pieces) geometry.dispose();
-      shared.skins?.dispose();
-      this.shapes.delete(definition);
-    });
+    return new WornPart(new AvatarGait(definition, worn, this.dressed++), shapes.pose && new AvatarReach(definition, worn, shapes.pose), shapes, this.claim(definition));
+  }
+
+  /** Null when it can't be drawn yet: the geometry engine or one of its files hasn't loaded. */
+  private *made(definition: PartTypeDefinition, worn: PartAvatar): Steps<Shapes | null> {
+    const building = this.host.skinSteps?.(definition);
+    if (building) yield* building;
+    const pieces = [];
+    for (const mesh of this.host.meshes(definition)) {
+      yield;
+      pieces.push({ bodyId: mesh.bodyId, geometry: drawnGeometry(mesh, this.host.textures?.(mesh)), material: this.host.material(mesh), top: mesh.mesh.bounds.max[2] * MM });
+    }
+    yield;
+    const drawn = this.host.skins(definition);
+    if (pieces.length + drawn.length === 0) return null;
+    const skins = drawn.length > 0 ? new SkinShapes(drawn, (of) => this.host.material(of), (of) => this.host.textures?.(of)) : null;
+    if (skins) yield* skins.steps();
+    yield* avatarSteps(definition, worn);
+    return { pieces, skins, topM: Math.max(skins?.topM ?? 0, ...pieces.map((p) => p.top)), pose: partPoser(definition) };
   }
 }
 
@@ -261,9 +322,11 @@ export class WalkAvatars {
 
   /** True while there is something of it to draw. */
   step(seconds: number, camera: THREE.Camera): boolean {
+    this.wardrobe.step(within(frameShare(seconds)));
     const { shown } = this;
     if (!shown) return false;
-    shown.left -= seconds;
+    // Its turn starts when what they chose is there to see.
+    if (!this.wardrobe.busy) shown.left -= seconds;
     if (shown.left <= 0) {
       this.stop();
       return true;

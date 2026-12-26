@@ -88,8 +88,8 @@ export interface OtherWalker {
   readonly root: THREE.Object3D;
 }
 
-/** A type that couldn't be drawn yet (its shapes are still loading) is tried again this often. */
-const DRESS_AGAIN_SECONDS = 1;
+/** A type that isn't drawn yet (its shapes are being made, or its files are loading) is asked for again this often. */
+const DRESS_AGAIN_SECONDS = 0.25;
 /** Someone climbing says again what they hold this often, so a lost message costs no more than that. */
 const TELL_CLIMB_MS = 1000;
 /** Someone who hasn't said so for this long has let go (s). */
@@ -133,15 +133,26 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
   const root = new THREE.Group();
   root.name = "Walk together";
   let wears = wardrobe?.wearable(person.pose.avatar) ?? null;
-  let undrawn = false;
-  let sinceDressed = 0;
-  const dress = (): Figure => {
-    const body = (wears && wardrobe?.figure(wears)) || null;
-    undrawn = wears !== null && body === null;
-    sinceDressed = 0;
-    return body ?? new PersonFigure({ name: person.name, color, picture: person.picture });
+  /** Gives up what they wait for. Null when they wait for nothing. */
+  let waiting: (() => void) | null = null;
+  const stopWaiting = () => {
+    waiting?.();
+    waiting = null;
   };
-  let figure = dress();
+  let sinceDressed = 0;
+  /** What they wear, or null while it is being made. */
+  const dress = (): Figure | null => {
+    // Asked for before the last is given up: it can be the same.
+    const claim = (wears && wardrobe?.claim(wears)) || null;
+    stopWaiting();
+    waiting = claim;
+    const body = (wears && wardrobe?.figure(wears)) || null;
+    if (body) stopWaiting();
+    sinceDressed = 0;
+    return body;
+  };
+  const plain = () => new PersonFigure({ name: person.name, color, picture: person.picture });
+  let figure: Figure = dress() ?? plain();
   root.add(figure.root);
   const tag = nameTag(person.name, color);
   if (tag) root.add(tag.sprite);
@@ -186,12 +197,18 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
       const p = this.target;
       sinceDressed += dt;
       const wanted = wardrobe?.wearable(p.avatar) ?? null;
-      if (wanted !== wears || (undrawn && sinceDressed >= DRESS_AGAIN_SECONDS)) {
+      if (wanted !== wears || (waiting && sinceDressed >= DRESS_AGAIN_SECONDS)) {
         wears = wanted;
-        const next = dress();
-        figure.dispose();
-        figure = next;
-        root.add(figure.root);
+        // Until what they put on is made they stay as they were.
+        const next = dress() ?? (wears ? null : plain());
+        if (next) {
+          figure.dispose();
+          figure = next;
+          root.add(figure.root);
+          // In its stride from the first frame, not from standing.
+          unseen.seconds = Math.max(unseen.seconds, 2 * SETTLE_SECONDS);
+          unseen.movedM = Math.max(unseen.movedM, paceMPerS * unseen.seconds);
+        }
       }
       const alpha = 1 - Math.exp(-16 * dt);
       let stride = 0;
@@ -260,6 +277,7 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
     },
     dispose() {
       root.removeFromParent();
+      stopWaiting();
       figure.dispose();
       tag?.sprite.material.map?.dispose();
       tag?.sprite.material.dispose();

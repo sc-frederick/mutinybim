@@ -90,8 +90,9 @@ export class AvatarReach {
     }
     const put = (r: Reach, by: readonly number[], weight: number) => r.hold.with.forEach((name, k) => { values[name] = this.within(name, (from.get(name) ?? 0) + (by[k] ?? 0) * weight); });
     const reaching = busy.filter((r) => held[r.hold.side]);
-    const misses = () => {
-      const bodies = this.pose(values);
+    const hands = new Set(reaching.map((r) => r.hold.body));
+    const misses = (only?: ReadonlySet<string>) => {
+      const bodies = this.pose(values, only);
       return bodies && { bodies, off: reaching.map((r) => miss(bodies, r.hold, must(held[r.hold.side]))) };
     };
     for (const r of busy) put(r, r.by, 1);
@@ -104,7 +105,7 @@ export class AvatarReach {
       for (let k = 0; k < Math.max(...reaching.map((r) => r.by.length)); k++) {
         // One joint of each arm at a time: neither arm moves the other.
         for (const r of reaching) if (k < r.by.length) put(r, r.by.map((v, j) => (j === k ? v + this.nudge(r, k, from) : v)), 1);
-        const moved = misses();
+        const moved = misses(hands);
         reaching.forEach((r, i) => {
           if (k >= r.by.length) return;
           const nudge = this.nudge(r, k, from);

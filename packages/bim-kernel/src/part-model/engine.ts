@@ -13,6 +13,7 @@ import { posePreparedPartModel3, preparePartModel3 } from "./resolve-3";
 import type { DetailLevel } from "./schema";
 import { GROUND_BODY, isPartModel3, isSolidProgramModel, type AnyPartModel, type PartModel3 } from "./schema-3";
 import { posedSkinPositions, type ResolvedSkin, type SkinMesh, type SkinSurface } from "./skin";
+import type { Steps } from "../steps";
 
 /**
  * Meshes for modeled parts. The kernel never loads the geometry engine; the
@@ -288,6 +289,26 @@ export function partDrawnSkins(def: PartTypeDefinition, values: Readonly<Record<
   return (resolvedOrThrow(def, model, values, detail).skins ?? []).filter((s) => s.shows).map((s) => ({ id: s.id, bodies: s.bodies, boxes: s.boxes, surface: s.mesh(detail).drawn() }));
 }
 
+/**
+ * Makes what `partDrawnSkins` gives in small steps, so a host can spread a new
+ * type's surfaces over many frames. After the last step that call finds them
+ * made. A type whose surfaces are made already takes a step or two.
+ */
+export function* partSkinSteps(def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>> = {}, details: readonly DetailLevel[] = ["fine"]): Steps<void> {
+  const model = def.model;
+  if (!model || !isSolidProgramModel(model) || !model.features.some((f) => f.kind === "skin")) return;
+  for (const detail of details) {
+    if (meshFileMesh(def, detail)) continue;
+    const later: Steps<void>[] = [];
+    resolvePartModel(model, (d) => resolveDim(def, values, d), { detail, later });
+    for (const steps of later) yield* steps;
+    yield;
+    const { skins = [] } = resolvedOrThrow(def, model, values, detail);
+    for (const skin of skins) if (skin.shows) yield* skin.steps(detail);
+    yield;
+  }
+}
+
 function joinedIndices(parts: SkinMesh["parts"]): Uint32Array {
   const [only] = parts;
   if (parts.length === 1 && only) return only.indices;
@@ -525,15 +546,16 @@ export function partPieces(def: PartTypeDefinition, values: Readonly<Record<stri
  * may differ only in what moves joints (`modelShapeParams` names the rest):
  * `fixed` is a placed part's own values, for a type whose shape they change.
  * Null for a part with no bodies and joints; a pose is null where the part
- * can't stand.
+ * can't stand. Given `only`, it places just those bodies, and costs what they
+ * ride on: whether the rest can stand isn't asked.
  */
-export function partPoser(def: PartTypeDefinition, detail: DetailLevel = "fine", fixed: Readonly<Record<string, ParamValue>> = {}): ((values: Readonly<Record<string, ParamValue>>) => readonly ResolvedBody[] | null) | null {
+export function partPoser(def: PartTypeDefinition, detail: DetailLevel = "fine", fixed: Readonly<Record<string, ParamValue>> = {}): ((values: Readonly<Record<string, ParamValue>>, only?: ReadonlySet<string>) => readonly ResolvedBody[] | null) | null {
   const model = def.model;
   if (!model || !isPartModel3(model)) return null;
   const options = { detail };
   const prepared = preparePartModel3(model, (d) => resolveDim(def, fixed, d), options);
-  return (values) => {
-    const posed = posePreparedPartModel3(prepared, (d) => resolveDim(def, values, d), options, false);
+  return (values, only) => {
+    const posed = posePreparedPartModel3(prepared, (d) => resolveDim(def, values, d), options, false, only);
     return posed.issues.length > 0 ? null : (posed.bodies ?? null);
   };
 }

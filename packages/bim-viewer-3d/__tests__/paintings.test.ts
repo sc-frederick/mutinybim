@@ -126,6 +126,8 @@ describe("a painted part", () => {
     const def: PartTypeDefinition = { ...painted(), behaviors: [{ kind: "avatar" }] };
     const material = new THREE.MeshStandardMaterial();
     const wardrobe = new Wardrobe({ definition: () => def, types: () => [], meshes: (d) => partTypeMeshes(d, "m"), skins: () => [], material: () => material, textures: (mesh) => mesh.finish?.textures });
+    wardrobe.claim(def);
+    wardrobe.step(() => true);
     const figure = wardrobe.figure(def);
     const worn: THREE.Mesh[] = [];
     figure?.root.traverse((o) => { if (o instanceof THREE.Mesh) worn.push(o); });

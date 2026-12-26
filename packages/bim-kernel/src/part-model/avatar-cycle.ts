@@ -3,6 +3,7 @@ import type { AvatarMotion, AvatarPlant, PartAvatar } from "./avatar";
 import { partPoser } from "./engine";
 import { must } from "./must";
 import { apply } from "./resolve-2";
+import { finishSteps, type Steps } from "../steps";
 
 /** One parameter over one time round of a motion, at evenly spaced moments. */
 export interface CycleParam {
@@ -16,6 +17,8 @@ export interface CycleParam {
 const MOMENTS = 32;
 /** Rounds of solving at each. The one before starts it close, so few are needed. */
 const ROUNDS = 5;
+/** Another round isn't worth it once one turns every joint less than this. */
+const THERE_DEG = 0.01;
 /** What a degree or a millimetre away from the drawn pose is worth, against a millimetre off the ground. */
 const STAY_NEAR = 0.35;
 
@@ -55,17 +58,26 @@ const known = new WeakMap<AvatarMotion, readonly CycleParam[]>();
  * walks at any speed has them where they landed: a frame costs nothing more.
  */
 export function motionCycle(definition: PartTypeDefinition, avatar: PartAvatar, motion: AvatarMotion): readonly CycleParam[] {
+  return finishSteps(cycleSteps(definition, avatar, motion));
+}
+
+/** Every motion's cycle, worked out in small steps. Afterwards `motionCycle` finds them. */
+export function* avatarSteps(definition: PartTypeDefinition, avatar: PartAvatar): Steps<void> {
+  for (const motion of avatar.motions ?? []) yield* cycleSteps(definition, avatar, motion);
+}
+
+function* cycleSteps(definition: PartTypeDefinition, avatar: PartAvatar, motion: AvatarMotion): Steps<readonly CycleParam[]> {
   const held = known.get(motion);
   if (held) return held;
   const names = [...new Set(motion.poses.flatMap((p) => Object.keys(p.values)))];
   const drawn = names.map((name) => curve(name, motion.poses.map((p) => p.values[name] ?? ownValue(definition, name))));
   const { plants = [], strideMm } = motion;
-  const cycle = plants.length > 0 && strideMm !== undefined ? planted(definition, avatar, drawn, plants, strideMm) : drawn;
+  const cycle = plants.length > 0 && strideMm !== undefined ? yield* planted(definition, avatar, drawn, plants, strideMm) : drawn;
   known.set(motion, cycle);
   return cycle;
 }
 
-function planted(definition: PartTypeDefinition, avatar: PartAvatar, drawn: readonly CycleParam[], plants: readonly AvatarPlant[], strideMm: number): readonly CycleParam[] {
+function* planted(definition: PartTypeDefinition, avatar: PartAvatar, drawn: readonly CycleParam[], plants: readonly AvatarPlant[], strideMm: number): Steps<readonly CycleParam[]> {
   const pose = partPoser(definition);
   if (!pose) return drawn;
   const free = [...new Set(plants.flatMap((p) => p.with))];
@@ -79,7 +91,7 @@ function planted(definition: PartTypeDefinition, avatar: PartAvatar, drawn: read
   })));
   type Point = readonly [number, number, number];
   const points = (values: Readonly<Record<string, number>>, of: readonly AvatarPlant[]): readonly Point[] | null => {
-    const bodies = pose({ ...still, ...values });
+    const bodies = pose({ ...still, ...values }, new Set(of.map((p) => p.body)));
     if (!bodies) return null;
     const placed = new Map(bodies.map((b) => [b.id, b.transform]));
     const out: Point[] = [];
@@ -99,6 +111,7 @@ function planted(definition: PartTypeDefinition, avatar: PartAvatar, drawn: read
   // Where each held body lands: as near as it can be, all the way through, to where the poses had it.
   const landing = new Map<string, { x: number; y: number; n: number }>();
   for (const [i, values] of at.entries()) {
+    yield;
     const now = plants.flatMap((p) => { const u = during(p, i); return u === null ? [] : [{ p, u }]; });
     for (const [k, point] of (points(values, now.map(({ p }) => p)) ?? []).entries()) {
       const { p, u } = must(now[k]);
@@ -130,13 +143,17 @@ function planted(definition: PartTypeDefinition, avatar: PartAvatar, drawn: read
     const off = (by: readonly number[]): number[] | null => points(moved(by), of)?.flatMap((p, k) => p.map((v, c) => v - (must(goal[k])[c] ?? 0))) ?? null;
     let by = within(last.map((v, k) => (may[k] ? v : 0)));
     for (let round = 0; round < ROUNDS; round++) {
+      yield;
       const miss = off(by);
       if (!miss) break;
       const slopes = free.map((_, k) => (may[k] ? off(by.map((v, j) => (j === k ? v + nudge(by, k) : v)))?.map((v, r) => (v - (miss[r] ?? 0)) * nudge(by, k)) ?? null : null));
       // Least squares: near the ground first, near the drawn pose second.
       const rows = free.map((_, a) => [...free.map((_, b) => (a === b ? STAY_NEAR ** 2 : 0) + dot(slopes[a], slopes[b])), -dot(slopes[a], miss) - STAY_NEAR ** 2 * (by[a] ?? 0)]);
       const step = solved(rows);
-      by = within(by.map((v, k) => (slopes[k] ? v + (step[k] ?? 0) : v)));
+      const next = within(by.map((v, k) => (slopes[k] ? v + (step[k] ?? 0) : v)));
+      const there = next.every((v, k) => Math.abs(v - (by[k] ?? 0)) < THERE_DEG);
+      by = next;
+      if (there) break;
     }
     last = by;
     const stands = moved(by);

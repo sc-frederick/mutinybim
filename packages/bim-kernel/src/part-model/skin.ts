@@ -5,7 +5,8 @@ import { must } from "./must";
 import type { ModelIssue } from "./resolve-common";
 import type { DetailLevel } from "./schema";
 import { DEFAULT_SKIN_AROUND, DEFAULT_SKIN_SMOOTH, SKIN_LIMITS, type SkinFeature, type SkinRing } from "./schema-2";
-import { edgesOf, fitMesh, limitMesh, NO_SIDE, refineMesh, splitVertices, type FaceMesh } from "./smooth-mesh";
+import { edgesOf, fitMesh, limitMesh, NO_SIDE, refineMesh, splitVertices, type FaceEdges, type FaceMesh } from "./smooth-mesh";
+import { finishSteps, inBlocks, type Steps } from "../steps";
 
 /**
  * A skin: rings of points → one smooth surface whose vertices each follow at
@@ -44,6 +45,7 @@ export interface SkinMesh {
   readonly parts: ReadonlyArray<{ readonly material: string | undefined; readonly indices: Uint32Array }>;
   /** What a renderer needs besides. */
   readonly drawn: () => SkinSurface;
+  readonly drawSteps: () => Steps<SkinSurface>;
 }
 
 /** A skin's buffers as a renderer takes them: its vertices split at seams and breaks. */
@@ -72,6 +74,8 @@ export interface ResolvedSkin {
   /** For each of `bodies`, the box of the vertices that follow it, as drawn. The skin is inside those boxes' hull wherever the bodies go. */
   readonly boxes: ReadonlyArray<{ readonly body: string; readonly min: Vec3Tuple; readonly max: Vec3Tuple }>;
   mesh(detail: DetailLevel): SkinMesh;
+  /** `mesh(detail).drawn()` made in steps. Either is made once. */
+  steps(detail: DetailLevel): Steps<SkinSurface>;
 }
 
 const sub = (a: Vec3Tuple, b: Vec3Tuple): Vec3Tuple => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -89,11 +93,12 @@ const square = (a: Vec3Tuple, to: Vec3Tuple): Vec3Tuple | null => {
 
 /** Squared distance from a point to the segment a–b. */
 function distance2(p: Vec3Tuple, [a, b]: readonly [Vec3Tuple, Vec3Tuple]): number {
-  const ab = sub(b, a);
-  const l2 = dot(ab, ab);
-  const t = l2 > 0 ? Math.min(1, Math.max(0, dot(sub(p, a), ab) / l2)) : 0;
-  const d = sub(p, [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t]);
-  return dot(d, d);
+  // Written out: a skin asks it for each of its points and each line of its bodies.
+  const [x, y, z] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+  const l2 = x * x + y * y + z * z;
+  const t = l2 > 0 ? Math.min(1, Math.max(0, ((p[0] - a[0]) * x + (p[1] - a[1]) * y + (p[2] - a[2]) * z) / l2)) : 0;
+  const [dx, dy, dz] = [p[0] - (a[0] + x * t), p[1] - (a[1] + y * t), p[2] - (a[2] + z * t)];
+  return dx * dx + dy * dy + dz * dz;
 }
 
 /** A ring drawn as a circle, its dimensions worked out. */
@@ -157,7 +162,7 @@ function stations(lines: readonly (readonly Vec3Tuple[])[]): number[] {
 const inSpan = (span: readonly [number, number] | undefined, i: number): boolean => !span || (i >= span[0] && i < span[1]);
 
 /** The coarse mesh: patches as faces, points in one place welded, every face turned out. A string says what is wrong. */
-function cageOf(skin: SkinFeature, patches: readonly (readonly (readonly Vec3Tuple[])[])[], ringWeights: (point: Vec3Tuple, ring: SkinRing, j: number) => Float64Array, bodies: readonly string[], place: (p: Vec3Tuple) => string): Cage | string {
+function* cageOf(skin: SkinFeature, patches: readonly (readonly (readonly Vec3Tuple[])[])[], ringWeights: (point: Vec3Tuple, ring: SkinRing, j: number) => Float64Array, bodies: readonly string[], place: (p: Vec3Tuple) => string): Steps<Cage | string> {
   const stride = 3 + bodies.length;
   const welded = new Map<string, number>();
   const values: number[] = [];
@@ -199,7 +204,15 @@ function cageOf(skin: SkinFeature, patches: readonly (readonly (readonly Vec3Tup
   /** How many faces are beside each edge, ends apart: an end with none but its own patch's gets a lid. */
   const beside = new Map<string, number>();
   const lids: Array<() => void> = [];
-  const numbered = skin.patches.map((patch, p) => must(patches[p]).map((ring, i) => ring.map((point, j) => add(point, ringWeights(point, must(patch.rings[i]), j)))));
+  const numbered: number[][][] = [];
+  for (const [p, patch] of skin.patches.entries()) {
+    const rings: number[][] = [];
+    for (const [i, ring] of must(patches[p]).entries()) {
+      rings.push(ring.map((point, j) => add(point, ringWeights(point, must(patch.rings[i]), j))));
+      yield;
+    }
+    numbered.push(rings);
+  }
   const endKey = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
   const face = (loop: readonly Corner[], tag: number, sheet: boolean) => {
     if (!addFace(loop, tag, sheet)) return;
@@ -208,7 +221,8 @@ function cageOf(skin: SkinFeature, patches: readonly (readonly (readonly Vec3Tup
       beside.set(key, (beside.get(key) ?? 0) + 1);
     });
   };
-  skin.patches.forEach((patch, p) => {
+  for (const [p, patch] of skin.patches.entries()) {
+    yield;
     const rings = must(numbered[p]);
     const points = must(patches[p]);
     const around = must(points[0]).length;
@@ -244,6 +258,7 @@ function cageOf(skin: SkinFeature, patches: readonly (readonly (readonly Vec3Tup
     const lines = loop ? around : around - 1;
     const rows = joined ? rings.length : rings.length - 1;
     for (let i = 0; i < rows; i++) for (let j = 0; j < lines; j++) {
+      if (j === 0) yield;
       const [a, b] = [must(rings[i]), must(rings[(i + 1) % rings.length])];
       const k = (j + 1) % around;
       if (patch.holes?.some((h) => inSpan(h.rings, i) && inSpan(h.points, j))) continue;
@@ -274,25 +289,34 @@ function cageOf(skin: SkinFeature, patches: readonly (readonly (readonly Vec3Tup
         }
       }
     });
-  });
+  }
   for (const lid of lids) lid();
+  yield;
   if (faceTags.length === 0) return "its points make no faces; give its rings a size and set them apart";
-  for (let v = 0; v < counts.length; v++) for (let k = 3; k < stride; k++) values[v * stride + k] = (values[v * stride + k] ?? 0) / (counts[v] ?? 0);
+  // Only the bodies some point follows are carried on: every step after this costs what each point holds.
+  const followed = bodies.flatMap((_, b) => (counts.some((__, v) => (values[v * stride + 3 + b] ?? 0) > 0) ? [b] : []));
+  const slim = 3 + followed.length;
+  const held = new Float64Array(counts.length * slim);
+  for (let v = 0; v < counts.length; v++) {
+    for (let k = 0; k < 3; k++) held[v * slim + k] = values[v * stride + k] ?? 0;
+    followed.forEach((b, k) => { held[v * slim + 3 + k] = (values[v * stride + 3 + b] ?? 0) / (counts[v] ?? 0); });
+  }
   const mesh: FaceMesh = {
-    values: Float64Array.from(values), stride, starts: Uint32Array.from(starts), corners: Uint32Array.from(corners), uvs: Float64Array.from(uvs), tags: Uint16Array.from(faceTags),
+    values: held, stride: slim, starts: Uint32Array.from(starts), corners: Uint32Array.from(corners), uvs: Float64Array.from(uvs), tags: Uint16Array.from(faceTags),
     sharp: new Set(sharp.map(([a, b]) => (a < b ? a * 2 ** 26 + b : b * 2 ** 26 + a))),
   };
-  const edges = edgesOf(mesh);
+  const edges = yield* edgesOf(mesh);
   if (edges.crowded >= 0) {
-    const v = (edges.ends[edges.crowded * 2] ?? 0) * stride;
-    return `more than two of its faces meet along one line, at ${place([values[v] ?? 0, values[v + 1] ?? 0, values[v + 2] ?? 0])}; a surface has a face on each side of a line, so move one patch's points or leave its end open`;
+    const v = (edges.ends[edges.crowded * 2] ?? 0) * slim;
+    return `more than two of its faces meet along one line, at ${place([held[v] ?? 0, held[v + 1] ?? 0, held[v + 2] ?? 0])}; a surface has a face on each side of a line, so move one patch's points or leave its end open`;
   }
   turnOut(mesh, edges, sheets);
-  return { mesh: fitMesh(mesh), written: mesh, bodies, tags };
+  yield;
+  return { mesh: yield* fitMesh(mesh), written: mesh, bodies: followed.map((b) => must(bodies[b])), tags };
 }
 
 /** Wind neighbours the same way round, then every connected piece outwards, in place. A sheet keeps the side it was written with. */
-function turnOut({ values, stride, starts, corners, uvs }: FaceMesh, { sides, ofCorner, faceOfCorner, ends }: ReturnType<typeof edgesOf>, sheets: readonly boolean[]): void {
+function turnOut({ values, stride, starts, corners, uvs }: FaceMesh, { sides, ofCorner, faceOfCorner, ends }: FaceEdges, sheets: readonly boolean[]): void {
   const faces = starts.length - 1;
   const flipped = new Int8Array(faces).fill(-1);
   for (let seed = 0; seed < faces; seed++) {
@@ -336,11 +360,11 @@ function turnOut({ values, stride, starts, corners, uvs }: FaceMesh, { sides, of
 }
 
 /** The heaviest `SKIN_INFLUENCES` of each vertex's weights, adding to 1. */
-function influences({ values, stride }: FaceMesh): Pick<SkinMesh, "bodyIndex" | "bodyWeight"> {
+function* influences({ values, stride }: FaceMesh): Steps<Pick<SkinMesh, "bodyIndex" | "bodyWeight">> {
   const vertices = values.length / stride;
   const bodyIndex = new Uint16Array(vertices * SKIN_INFLUENCES);
   const bodyWeight = new Float32Array(vertices * SKIN_INFLUENCES);
-  for (let v = 0; v < vertices; v++) {
+  yield* inBlocks(vertices, (v) => {
     const at = v * SKIN_INFLUENCES;
     for (let b = 0; b + 3 < stride; b++) {
       const w = values[v * stride + 3 + b] ?? 0;
@@ -358,14 +382,14 @@ function influences({ values, stride }: FaceMesh): Pick<SkinMesh, "bodyIndex" | 
     let sum = 0;
     for (let k = 0; k < SKIN_INFLUENCES; k++) sum += (bodyWeight[at + k] ?? 0);
     for (let k = 0; k < SKIN_INFLUENCES; k++) bodyWeight[at + k] = (bodyWeight[at + k] ?? 0) / (sum || 1);
-  }
+  }, 256);
   return { bodyIndex, bodyWeight };
 }
 
 /** Triangles by material, by the vertex `at` gives for each corner. A face on both sides is there twice, its back `behind`. */
-function triangles({ starts, tags: faceTags, values, stride, corners }: FaceMesh, tags: readonly Tag[], at: (corner: number) => number, behind: (corner: number) => number): SkinMesh["parts"] {
+function* triangles({ starts, tags: faceTags, values, stride, corners }: FaceMesh, tags: readonly Tag[], at: (corner: number) => number, behind: (corner: number) => number): Steps<SkinMesh["parts"]> {
   const byMaterial = new Map<string | undefined, number[]>();
-  for (let f = 0; f + 1 < starts.length; f++) {
+  yield* inBlocks(starts.length - 1, (f) => {
     const { material, bothSides } = must(tags[faceTags[f] ?? 0]);
     let out = byMaterial.get(material);
     if (!out) byMaterial.set(material, (out = []));
@@ -382,26 +406,28 @@ function triangles({ starts, tags: faceTags, values, stride, corners }: FaceMesh
       out.push(at(a), at(b), at(c));
       if (bothSides) out.push(behind(a), behind(c), behind(b));
     }
-  }
+  }, 2048);
   return Array.from(byMaterial, ([material, indices]) => ({ material, indices: Uint32Array.from(indices) }));
 }
 
-function levelMesh({ mesh: cage, written, tags }: Cage, steps: number): SkinMesh {
+function* levelMesh({ mesh: cage, written, tags }: Cage, steps: number): Steps<SkinMesh> {
   let mesh = steps > 0 ? cage : written;
-  for (let i = 0; i < steps; i++) mesh = refineMesh(mesh);
-  if (steps > 0) mesh = limitMesh(mesh);
+  for (let i = 0; i < steps; i++) mesh = yield* refineMesh(mesh);
+  if (steps > 0) mesh = yield* limitMesh(mesh);
   const { values, stride, corners } = mesh;
   const vertices = values.length / stride;
   const positions = new Float32Array(vertices * 3);
   for (let v = 0; v < vertices; v++) for (let k = 0; k < 3; k++) positions[v * 3 + k] = values[v * stride + k] ?? 0;
-  const { bodyIndex, bodyWeight } = influences(mesh);
+  const { bodyIndex, bodyWeight } = yield* influences(mesh);
   let surface: SkinSurface | null = null;
-  const draw = (): SkinSurface => {
-    const split = splitVertices(mesh);
+  let parts: SkinMesh["parts"] | null = null;
+  function* drawSteps(): Steps<SkinSurface> {
+    if (surface) return surface;
+    const split = yield* splitVertices(mesh);
     const front = split.vertex.length;
     const backs = new Map<number, number>();
     const fromCorner = Array.from(split.corner);
-    const parts = triangles(mesh, tags, (c) => split.ofCorner[c] ?? 0, (c) => {
+    const parts = yield* triangles(mesh, tags, (c) => split.ofCorner[c] ?? 0, (c) => {
       const own = split.ofCorner[c] ?? 0;
       let back = backs.get(own);
       if (back === undefined) {
@@ -415,7 +441,8 @@ function levelMesh({ mesh: cage, written, tags }: Cage, steps: number): SkinMesh
     const scales = new Float32Array(corners.length * 2);
     for (let f = 0; f + 1 < mesh.starts.length; f++) for (let c = mesh.starts[f] ?? 0; c < (mesh.starts[f + 1] ?? 0); c++) scales.set(must(tags[mesh.tags[f] ?? 0]).uvScale, c * 2);
     const fronts = [...backs.keys()];
-    fromCorner.forEach((c, i) => {
+    yield* inBlocks(count, (i) => {
+      const c = fromCorner[i] ?? 0;
       const v = corners[c] ?? 0;
       const own = i < front ? i : (fronts[i - front] ?? 0);
       for (let k = 0; k < 3; k++) {
@@ -431,9 +458,9 @@ function levelMesh({ mesh: cage, written, tags }: Cage, steps: number): SkinMesh
         out.bodyWeight[i * SKIN_INFLUENCES + k] = bodyWeight[v * SKIN_INFLUENCES + k] ?? 0;
       }
     });
-    return out;
-  };
-  return { positions, bodyIndex, bodyWeight, parts: triangles(mesh, tags, (c) => corners[c] ?? 0, (c) => corners[c] ?? 0), drawn: () => (surface ??= draw()) };
+    return (surface = out);
+  }
+  return { positions, bodyIndex, bodyWeight, get parts() { return (parts ??= finishSteps(triangles(mesh, tags, (c) => corners[c] ?? 0, (c) => corners[c] ?? 0))); }, drawn: () => surface ?? finishSteps(drawSteps()), drawSteps };
 }
 
 const LEVELS_BELOW: Record<DetailLevel, number> = { fine: 0, medium: 1, coarse: 2 };
@@ -441,7 +468,7 @@ const LEVELS_BELOW: Record<DetailLevel, number> = { fine: 0, medium: 1, coarse: 
 interface BuiltSkin {
   readonly bodies: readonly string[];
   readonly boxes: ResolvedSkin["boxes"];
-  mesh(steps: number): SkinMesh;
+  mesh(steps: number): Steps<SkinMesh>;
 }
 
 /** Skins built lately, by everything they depend on: a type read twice, or worn by many, is built once. */
@@ -449,20 +476,27 @@ const built = new Map<string, BuiltSkin | string>();
 const BUILT_KEPT = 128;
 const written = new WeakMap<SkinFeature, string>();
 
-function buildSkin(cage: Cage, smooth: number): BuiltSkin {
+/** Everything written in a skin, as one string. */
+export function skinText(skin: SkinFeature): string {
+  let text = written.get(skin);
+  if (text === undefined) written.set(skin, (text = canonicalJson(skin)));
+  return text;
+}
+
+function* buildSkin(cage: Cage, smooth: number): Steps<BuiltSkin> {
   const levels = new Map<number, SkinMesh>();
-  const mesh = (steps: number): SkinMesh => {
+  function* mesh(steps: number): Steps<SkinMesh> {
     let level = levels.get(steps);
-    if (!level) levels.set(steps, (level = levelMesh(cage, steps)));
+    if (!level) levels.set(steps, (level = yield* levelMesh(cage, steps)));
     return level;
-  };
+  }
   const min = cage.bodies.map(() => [Infinity, Infinity, Infinity]);
   const max = cage.bodies.map(() => [-Infinity, -Infinity, -Infinity]);
   // Coarser levels stand on the same surface, but their corners may be ones the finest cuts past.
   for (const steps of new Set([smooth, 0])) {
-    const { positions, bodyIndex, bodyWeight } = mesh(steps);
-    for (let i = 0; i < bodyIndex.length; i++) {
-      if (bodyWeight[i] === 0) continue;
+    const { positions, bodyIndex, bodyWeight } = yield* mesh(steps);
+    yield* inBlocks(bodyIndex.length, (i) => {
+      if (bodyWeight[i] === 0) return;
       const [lo, hi] = [must(min[bodyIndex[i] ?? 0]), must(max[bodyIndex[i] ?? 0])];
       const v = Math.floor(i / SKIN_INFLUENCES) * 3;
       for (let k = 0; k < 3; k++) {
@@ -470,7 +504,7 @@ function buildSkin(cage: Cage, smooth: number): BuiltSkin {
         if (p < (lo[k] ?? 0)) lo[k] = p;
         if (p > (hi[k] ?? 0)) hi[k] = p;
       }
-    }
+    });
   }
   const boxes = cage.bodies.flatMap((body, b) => ((must(min[b])[0] ?? 0) <= (must(max[b])[0] ?? 0) ? [{ body, min: tuple(must(min[b])), max: tuple(must(max[b])) }] : []));
   return { bodies: cage.bodies, boxes, mesh };
@@ -488,10 +522,12 @@ export interface SkinInputs {
   readonly bodies: ReadonlyMap<string, SkinBody>;
   readonly shows: boolean;
   readonly place: (p: Vec3Tuple) => string;
+  /** Given, a skin not built yet isn't: the steps that build it go here, and the skin is left out. */
+  readonly later?: Steps<void>[] | undefined;
 }
 
 /** A skin at these dimensions, or null with what is wrong with it added to `issues`. */
-export function resolveSkin(skin: SkinFeature, { num, bodies, shows, place }: SkinInputs, issues: ModelIssue[]): ResolvedSkin | null {
+export function resolveSkin(skin: SkinFeature, { num, bodies, shows, place, later }: SkinInputs, issues: ModelIssue[]): ResolvedSkin | null {
   const label = `"${skin.name}"`;
   const wrong = (message: string): null => {
     issues.push({ field: skin.id, message: `${label}: ${message}` });
@@ -544,13 +580,20 @@ export function resolveSkin(skin: SkinFeature, { num, bodies, shows, place }: Sk
 
   const near = skin.follow ?? [...bodies.keys()].filter((id) => must(bodies.get(id)).lines.length > 0);
   const used = [...new Set([...(near.length > 0 ? near : [...bodies.keys()].slice(0, 1)), ...named])];
-  let own = written.get(skin);
-  if (own === undefined) written.set(skin, (own = canonicalJson(skin)));
-  const key = `${own}|${canonicalJson([round.map((r) => [...must(r).values()]), regions, used.map((id) => [id, must(bodies.get(id)).lines])])}`;
+  const key = `${skinText(skin)}|${canonicalJson([round.map((r) => [...must(r).values()]), regions, used.map((id) => [id, must(bodies.get(id)).lines])])}`;
   let result = built.get(key);
-  if (result === undefined) {
+  const keep = (now: BuiltSkin | string) => {
+    built.delete(key);
+    if (built.size >= BUILT_KEPT) for (const oldest of built.keys()) {
+      built.delete(oldest);
+      break;
+    }
+    built.set(key, now);
+  };
+  function* build(): Steps<BuiltSkin | string> {
     const lines = used.map((id) => must(bodies.get(id)).lines);
-    const nearest = new Set(near);
+    const nearest = lines.map((of, b) => (near.includes(must(used[b])) ? of : []));
+    const gaps = new Float64Array(used.length);
     const weigh = (point: Vec3Tuple, ring: SkinRing, j: number): Float64Array => {
       const w = new Float64Array(used.length);
       if (ring.follow) used.forEach((id, b) => {
@@ -558,8 +601,13 @@ export function resolveSkin(skin: SkinFeature, { num, bodies, shows, place }: Sk
         w[b] = typeof share === "number" ? share : (share[j] ?? 0);
       });
       if (!w.some((v) => v > 0)) {
-        const gaps = used.map((id, b) => (!nearest.has(id) ? Infinity : must(lines[b]).length === 0 ? Infinity : Math.min(...must(lines[b]).map((line) => distance2(point, line)))));
-        const least = Math.min(...gaps);
+        let least = Infinity;
+        nearest.forEach((of, b) => {
+          let gap = Infinity;
+          for (const line of of) gap = Math.min(gap, distance2(point, line));
+          gaps[b] = gap;
+          least = Math.min(least, gap);
+        });
         // As a share of the nearest, so nothing overflows on a line.
         gaps.forEach((d, b) => (w[b] = Number.isFinite(d) ? ((least + 1) / (d + 1)) ** (NEARNESS / 2) : 0));
         if (!Number.isFinite(least)) w[0] = 1;
@@ -581,24 +629,35 @@ export function resolveSkin(skin: SkinFeature, { num, bodies, shows, place }: Sk
       const drawn = roundPoints(patch.rings, must(round[p]), patch.around ?? DEFAULT_SKIN_AROUND, middles);
       return patch.rings.map((ring, i) => ("points" in ring ? triples(ring.points) : must(drawn.get(i))));
     });
-    const cage = cageOf(skin, places, weigh, used, place);
-    result = typeof cage === "string" ? cage : buildSkin(cage, smooth);
-    if (built.size >= BUILT_KEPT) for (const oldest of built.keys()) {
-      built.delete(oldest);
-      break;
-    }
-  } else built.delete(key);
-  built.set(key, result);
+    const cage = yield* cageOf(skin, places, weigh, used, place);
+    return typeof cage === "string" ? cage : yield* buildSkin(cage, smooth);
+  }
+  if (result === undefined && later) {
+    later.push((function* () { keep(built.get(key) ?? (yield* build())); })());
+    return null;
+  }
+  keep((result ??= finishSteps(build())));
   if (typeof result === "string") return wrong(result);
   const { bodies: followed, boxes, mesh } = result;
-  return { id: skin.id, name: skin.name, shows, key, bodies: followed, boxes, mesh: (detail) => mesh(Math.max(0, smooth - LEVELS_BELOW[detail])) };
+  const at = (detail: DetailLevel) => Math.max(0, smooth - LEVELS_BELOW[detail]);
+  return { id: skin.id, name: skin.name, shows, key, bodies: followed, boxes, mesh: (detail) => finishSteps(mesh(at(detail))), *steps(detail) { return yield* (yield* mesh(at(detail))).drawSteps(); } };
 }
+
+/** The largest shares of the point being settled, largest first. */
+const most = new Float64Array(SKIN_INFLUENCES);
 
 /** Small shares dropped, the most `SKIN_INFLUENCES` kept, and the rest adding to 1. */
 function settle(w: Float64Array): void {
   const sum = w.reduce((a, b) => a + b, 0);
   if (!(sum > 0)) return;
-  const least = Math.max(LEAST_WEIGHT * sum, w.length > SKIN_INFLUENCES ? ([...w].sort((a, b) => b - a)[SKIN_INFLUENCES - 1] ?? 0) : 0);
+  most.fill(0);
+  for (let share of w) for (let i = 0; i < SKIN_INFLUENCES && share > 0; i++) {
+    const was = most[i] ?? 0;
+    if (share <= was) continue;
+    most[i] = share;
+    share = was;
+  }
+  const least = Math.max(LEAST_WEIGHT * sum, most[SKIN_INFLUENCES - 1] ?? 0);
   let kept = 0;
   for (let b = 0; b < w.length; b++) {
     if ((w[b] ?? 0) < least) w[b] = 0;

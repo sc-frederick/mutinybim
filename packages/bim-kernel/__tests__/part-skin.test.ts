@@ -18,6 +18,7 @@ import {
   partDrawnSkins,
   partMaterialMeshes,
   partMesh,
+  partSkinSteps,
   partTypeDefinitionSchema,
   partTypeIssues,
   partTypeProtocolFeatures,
@@ -146,6 +147,27 @@ describe("a skin's surface", () => {
     expect(one.surface).not.toBe(two.surface);
     expect(Buffer.from(one.surface.positions.buffer).equals(Buffer.from(two.surface.positions.buffer))).toBe(true);
     expect(Buffer.from(one.surface.bodyWeight.buffer).equals(Buffer.from(two.surface.bodyWeight.buffer))).toBe(true);
+  });
+
+  it("is the same made in many small steps as at once, and then is there to read", () => {
+    const def = (name: string) => bars(skinOf([tube({ around: 40 })], { name, smooth: 3 }));
+    const atOnce = surfaceOf(def("At once"));
+    const inSteps = def("In steps");
+    let steps = 0;
+    for (const _ of partSkinSteps(inSteps)) steps++;
+    expect(steps).toBeGreaterThan(50);
+    const { surface, boxes } = surfaceOf(inSteps);
+    expect(boxes).toEqual(atOnce.boxes);
+    expect(surface).toEqual(atOnce.surface);
+    let again = 0;
+    for (const _ of partSkinSteps(inSteps)) again++;
+    expect(again).toBeLessThan(5);
+    expect(surfaceOf(inSteps).surface).toBe(surface);
+  });
+
+  it("follows only the bodies some point of it follows", () => {
+    const def = bars(skinOf([tube({ rings: [at(-400, 0, { follow: { ground: 1 } }), at(-200, 0, { follow: { ground: 1 } })] })]));
+    expect(surfaceOf(def).bodies).toEqual(["ground"]);
   });
 
   it("lays pictures along and round it at real size", () => {
