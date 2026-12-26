@@ -82,6 +82,7 @@ describe("n9-script-kit-gaps", () => {
     const listed = (count: number) => Array.from({ length: count }, (_, i) => `future:${i}`);
     const { features } = modelSliceSchema.shape;
     expect(features.safeParse(listed(MAX_PROTOCOL_FEATURES)).success).toBe(true);
+    expect(features.safeParse(listed(MAX_PROTOCOL_FEATURES + 1)).success).toBe(false);
     expect(features.safeParse(listed(100_000)).success).toBe(false);
   });
 

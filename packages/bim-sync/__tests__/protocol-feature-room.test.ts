@@ -75,7 +75,15 @@ describe("room in the protocol's feature list", () => {
   });
 
   it("the list of a server that serves everything stays under 80% too", async () => {
-    const { features } = (await fullyServingHub()).protocol;
+    const hub = await fullyServingHub();
+    // The welcome can include connection-specific features beyond the hub's own list.
+    const sent: { type: string; protocol?: { features: string[] } }[] = [];
+    const conn = { id: "receipts", confirmSavedSnapshot: async () => true, send: (data: string) => void sent.push(JSON.parse(data)) };
+    hub.join(conn, { actorId: avery.id, canWrite: false });
+    await hub.handle(conn, JSON.stringify({ type: "hello", actor: avery, lastRevision: -1, protocol: clientProtocol() }));
+    expect(sent[0]?.type).toBe("welcome");
+    const features = sent[0]!.protocol!.features;
+    expect(features).toContain(PROTOCOL_FEATURES.savedSnapshotReceipts);
     // Everything is really switched on: one feature from each optional service, and the model server's own.
     expect(features).toEqual(expect.arrayContaining([
       ...serverProtocol().features, PROTOCOL_FEATURES.pagedBoot, PROTOCOL_FEATURES.branchesImport, PROTOCOL_FEATURES.changesetPatch, PROTOCOL_FEATURES.saveReceipts,
