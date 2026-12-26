@@ -10,6 +10,7 @@ import { isReadonlyArray, branchApprovalsOf, parseBranchModelId, type BranchAppr
 import type { Actor, BimElement, Command, CommandRequest, Connection, DisplayContext, DuctInsulation, ElementId, FittingChoice, FittingSlot, IntakeChoice, Level, ModelState, ParamDef, ParamValue, PartInstance, PartMount, PartTypeDefinition, PartTypeElement, RouteEndpoint, RouteJoin, RunFitting, RunPoint, RunSegment, RunSize, SelectionScopeKind, SystemKind, Vec2, WorkFrame, ReferenceSnapCandidates } from '@permitzip/bim-kernel'
 import type { DesignLimitSources } from '@permitzip/bim-kernel/policy'
 import type { AskChange, AskPlace } from '@permitzip/bim-sync/meetings'
+import { askExample } from './meet/ask-example'
 import type { Shown } from './meet/proposed'
 import { WalkLine } from './walk/walk-line'
 import type { CommitOutcome, ConnectionStatus, Presence, SaveState, ScheduleClientPort, ServerMessage, SyncClient } from '@permitzip/bim-sync'
@@ -3036,6 +3037,12 @@ export class ModelSession {
       if (l.elevationMm <= place.at.z + ON_FLOOR_MM && (!level || l.elevationMm > level.elevationMm)) level = l
     }
     return { at: place.at, ...(place.toward ? { toward: place.toward } : {}), ...(level ? { level: level.name } : {}), facing: place.elementId ? [place.elementId] : [] }
+  }
+
+  /** Something they could ask for there. */
+  askExample(place: AskPlace | undefined): string {
+    const facing = place?.facing[0]
+    return askExample(place !== undefined, facing === undefined ? undefined : this.client?.confirmedModel()?.elements[facing]?.kind)
   }
 
   private proposedAsked = 0

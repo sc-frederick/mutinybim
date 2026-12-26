@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Re
 import { toast } from 'sonner'
 import { WALK_LETTERS } from '@permitzip/bim-kernel/walk-keys'
 import { ToggleGroup, ToggleGroupItem } from '@permitzip/bim-ui'
-import { MEETING_CHAT_CHARS, type AskPlace } from '@permitzip/bim-sync/meetings'
+import { MEETING_CHAT_CHARS } from '@permitzip/bim-sync/meetings'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { Input } from '../../ui/input'
@@ -17,7 +17,7 @@ import type { AssistantTarget } from './Asks'
 import { shownName, type MeetRoom, type RoomState } from './room'
 import { InviteGuests } from './InviteGuests'
 import type { GuestInvite } from './use-guest-link'
-import type { Meet } from './use-meet'
+import type { AskFrom, Meet } from './use-meet'
 
 /** Loaded for whoever can ask their assistant, or hears that somebody did. A guest's page never loads it. */
 const Asks = clientOnly(() => import('./Asks'), { ssr: false })
@@ -46,7 +46,7 @@ export default function MeetPanel({ meet, room, link, invite, assistant, open, o
   const [chatOpen, setChatOpen] = useState(false)
   const [read, setRead] = useState(0)
   const chatInput = useRef<HTMLInputElement | null>(null)
-  const [asking, setAsking] = useState<{ readonly place: AskPlace | undefined } | null>(null)
+  const [asking, setAsking] = useState<AskFrom | null>(null)
   // What someone was about to ask goes with the panel. They may stand elsewhere when they open it again.
   if (!open && asking) setAsking(null)
 
@@ -58,14 +58,14 @@ export default function MeetPanel({ meet, room, link, invite, assistant, open, o
     requestAnimationFrame(() => chatInput.current?.focus())
   }, [onOpen])
 
-  const { askPlace } = meet
+  const { askFrom } = meet
   const openAsk = useCallback(() => {
-    if (!askPlace) return
+    if (!askFrom) return
     if (document.pointerLockElement) document.exitPointerLock()
     // Now, while they look at what they mean. They may turn away as they type.
-    setAsking({ place: askPlace() })
+    setAsking(askFrom())
     onOpen()
-  }, [askPlace, onOpen])
+  }, [askFrom, onOpen])
 
   // The walk keeps M, Enter and / for this. Outside a walk they belong to the editor.
   useEffect(() => {
@@ -74,14 +74,14 @@ export default function MeetPanel({ meet, room, link, invite, assistant, open, o
       if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || typingInField(e.target)) return
       if (e.code === `Key${WALK_LETTERS.microphone}`) void room.toggleMic()
       else if (e.code === 'Enter' && !hidden && !(e.target instanceof HTMLElement && e.target.closest('button, a[href]'))) openChat()
-      else if (e.key === '/' && !hidden && askPlace) openAsk()
+      else if (e.key === '/' && !hidden && askFrom) openAsk()
       else return
       e.preventDefault()
       e.stopImmediatePropagation()
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [meet.walking, room, hidden, openChat, openAsk, askPlace])
+  }, [meet.walking, room, hidden, openChat, openAsk, askFrom])
 
   if (!state || hidden || !open) return null
   const last = state.chat.at(-1)?.id ?? 0
@@ -147,12 +147,12 @@ export default function MeetPanel({ meet, room, link, invite, assistant, open, o
         }}><Link2 /></IconButton>}
         <IconButton label="Leave the meeting" onClick={() => room.leave()} testId="meet-leave"><LogOut /></IconButton>
       </div>
-      {assistant && askPlace && (
+      {assistant && askFrom && (
         <Button size="sm" variant="outline" className="h-7 text-xs" aria-expanded={asking !== null} onClick={() => (asking ? setAsking(null) : openAsk())}>
           <Bot data-icon="inline-start" />Ask your assistant{meet.walking && <kbd className="opacity-70">/</kbd>}
         </Button>
       )}
-      {assistant && ((asking && askPlace) || state.asks.length > 0) && <Asks state={state} room={room} shown={meet.shown} assistant={assistant} asking={askPlace && asking} onAsked={() => setAsking(null)} />}
+      {assistant && (askFrom || state.asks.length > 0) && <Asks state={state} room={room} shown={meet.shown} assistant={assistant} mayAsk={askFrom !== null} asking={askFrom && asking} onAsked={() => setAsking(null)} />}
       {state.noVoice === null && <VoiceDistance fading={state.fading} choose={(on) => room.fadeVoices(on)} />}
       {invite && <InviteGuests invite={invite} />}
       {hosting && others.length > 0 && (

@@ -4,12 +4,15 @@ import { Bot, Send, X } from 'lucide-react'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 import type { EditorApprovalsPort, EditorWaitingApproval } from '@permitzip/bim-editor-host'
-import { ASK_CHARS, type AskChange, type AskPlace, type MeetingAsk } from '@permitzip/bim-sync/meetings'
+import { parseBranchModelId } from '@permitzip/bim-kernel'
+import { ASK_CHARS, type AskChange, type MeetingAsk } from '@permitzip/bim-sync/meetings'
 import { Button } from '../../ui/button'
 import { Input } from '../../ui/input'
 import { useOptionalEditorHost } from '../../host/context'
+import { askedBefore, noteAsked } from './asked-before'
 import type { Shown } from './proposed'
 import type { MeetRoom, RoomState } from './room'
+import type { AskFrom } from './use-meet'
 
 /** The model as an assistant names it, branch included. */
 export interface AssistantTarget {
@@ -23,30 +26,84 @@ interface Props {
   /** What of each change can be seen in the building. */
   readonly shown: Readonly<Record<string, Shown>>
   readonly assistant: AssistantTarget
+  /** This person can ask here, not only see what others ask. */
+  readonly mayAsk: boolean
   /** Set while this person types what they want, with where they stood when they began. */
-  readonly asking: { readonly place: AskPlace | undefined } | null
+  readonly asking: AskFrom | null
   readonly onAsked: () => void
 }
 
 /** What people in the meeting ask their own assistants for, and how each request is going. */
-export default function Asks({ state, room, shown, assistant, asking, onAsked }: Props) {
+export default function Asks({ state, room, shown, assistant, mayAsk, asking, onAsked }: Props) {
+  const branch = parseBranchModelId(assistant.modelId) !== null
+  const own = state.asks.find((ask) => ask.from === state.you)
+  const waiting = own?.state === 'waiting'
+  const taken = own !== undefined && !waiting
+  const [used, setUsed] = useState(askedBefore)
+  if (taken && !used) setUsed(true)
+  useEffect(() => { if (taken) noteAsked() }, [taken])
+  const connected = useConnected(mayAsk && (!used || waiting))
+  const unheard = waiting && (own.id === state.unheard || connected === false)
   return (
     <>
-      {asking && <AskBox room={room} asking={asking} onClose={onAsked} />}
-      <AskLines state={state} room={room} shown={shown} prompt={() => listenPrompt(assistant)} />
+      {mayAsk && (unheard || (!used && !own)) && <AskHelp connected={connected} branch={branch} />}
+      {asking && <AskBox room={room} branch={branch} asking={asking} onClose={onAsked} />}
+      <AskLines state={state} room={room} shown={shown} connected={connected} prompt={() => listenPrompt(assistant)} />
     </>
   )
 }
 
+/** Whether they have an assistant to ask at all, where the app can tell. Looked up again when they come back from connecting one. */
+function useConnected(wanted: boolean): boolean | undefined {
+  const ask = useOptionalEditorHost()?.data.assistantConnected
+  const [connected, setConnected] = useState<boolean>()
+  useEffect(() => {
+    if (!ask || !wanted) return
+    const over = new AbortController()
+    const look = () => {
+      if (document.visibilityState !== 'visible') return
+      ask(over.signal).then(
+        (is) => { if (!over.signal.aborted) setConnected(is) },
+        (err: unknown) => { if (!over.signal.aborted) console.error('[meeting] could not tell whether an assistant is connected', err) },
+      )
+    }
+    look()
+    document.addEventListener('visibilitychange', look)
+    return () => {
+      over.abort()
+      document.removeEventListener('visibilitychange', look)
+    }
+  }, [ask, wanted])
+  return connected
+}
+
+/**
+ * What asking is, for someone who never did it or whose assistant isn't there to hear it. Main always asks before it
+ * saves. A branch may be allowed to save without asking, and only Main knows, so there the line promises what holds either way.
+ */
+function AskHelp({ connected, branch }: { readonly connected: boolean | undefined; readonly branch: boolean }) {
+  const href = useOptionalEditorHost()?.shell.connectAgentHref
+  return (
+    <div className="flex flex-col items-start gap-1.5" data-testid="meet-ask-help">
+      <p className="text-muted-foreground">Say what to build here. Your own AI makes it, and everyone signed in sees it{branch ? '. You can undo it.' : ' before you keep it.'}</p>
+      {href && connected !== true && (
+        <Button asChild size="sm" variant={connected === false ? 'default' : 'outline'} className="h-7 text-xs">
+          <a href={href} target="_blank" rel="noopener noreferrer">Connect your AI</a>
+        </Button>
+      )}
+    </div>
+  )
+}
+
 /** Each open request in the meeting on a line of its own. Its person can take theirs back. */
-function AskLines({ state, room, shown, prompt }: Pick<Props, 'state' | 'room' | 'shown'> & { readonly prompt: () => string }) {
+function AskLines({ state, room, shown, connected, prompt }: Pick<Props, 'state' | 'room' | 'shown'> & { readonly connected: boolean | undefined; readonly prompt: () => string }) {
   if (state.asks.length === 0) return null
   return (
     <ul className="flex flex-col gap-1.5 border-t pt-2" aria-live="polite" data-testid="meet-asks">
       {state.asks.map((ask) => (
         <li key={ask.id} className="flex flex-col gap-1">
           {ask.from === state.you
-            ? <OwnAsk ask={ask} alone={ask.id === state.unheard && ask.state === 'waiting'} prompt={prompt} cancel={() => room.act({ kind: 'withdraw' })} />
+            ? <OwnAsk ask={ask} alone={ask.id === state.unheard && ask.state === 'waiting'} connected={connected} prompt={prompt} cancel={() => room.act({ kind: 'withdraw' })} />
             : <AskWords ask={ask} says={othersLine(state.people.find((p) => p.id === ask.from)?.name ?? 'Someone', ask)} />}
           <ChangeLine change={state.changes.find((c) => c.id === ask.id)} shown={shown[ask.id]} />
         </li>
@@ -78,9 +135,10 @@ function changeWords({ count, drawn }: AskChange, shown: Shown | undefined): str
   return `${shown.things} ${shown.things === 1 ? 'thing changes' : 'things change'}. See-through green is new, red goes away.${shown.all ? '' : ' Only some of it is shown.'}`
 }
 
-function OwnAsk({ ask, alone, prompt, cancel }: { readonly ask: MeetingAsk; readonly alone: boolean; readonly prompt: () => string; readonly cancel: () => void }) {
+function OwnAsk({ ask, alone, connected, prompt, cancel }: { readonly ask: MeetingAsk; readonly alone: boolean; readonly connected: boolean | undefined; readonly prompt: () => string; readonly cancel: () => void }) {
   const approvals = useOptionalEditorHost()?.data.approvals
   const item = useWaiting(approvals, ask)
+  const nobody = ask.state === 'waiting' && connected === false
   const now = useRef<MeetingAsk | null>(null)
   useEffect(() => {
     now.current = ask
@@ -94,10 +152,10 @@ function OwnAsk({ ask, alone, prompt, cancel }: { readonly ask: MeetingAsk; read
   return (
     <>
       <div className="flex items-start gap-1">
-        <div className="min-w-0 flex-1"><AskWords ask={ask} says={alone ? "Your assistant isn't listening." : ownLine(ask, approvals !== undefined && ask.approval !== undefined)} /></div>
+        <div className="min-w-0 flex-1"><AskWords ask={ask} says={nobody ? 'You have no AI connected yet, so nobody heard this.' : alone ? "Your assistant isn't listening." : ownLine(ask, approvals !== undefined && ask.approval !== undefined)} /></div>
         <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label={ask.state === 'ready' || ask.state === 'stopped' ? 'Clear this request' : 'Take this request back'} onClick={cancel}><X /></Button>
       </div>
-      {alone && (
+      {alone && !nobody && (
         <Button size="sm" variant="outline" className="h-7 text-xs" onClick={(e) => {
           e.currentTarget.blur()
           navigator.clipboard.writeText(prompt()).then(() => toast('Copied. Paste it into your assistant and it will start listening.'), () => toast.error("The message couldn't be copied."))
@@ -168,8 +226,8 @@ function othersLine(name: string, ask: MeetingAsk): string {
 }
 
 /** Where a person types what they want changed. It goes with the place they stood in when they opened it. */
-function AskBox({ room, asking, onClose }: { readonly room: MeetRoom; readonly asking: NonNullable<Props['asking']>; readonly onClose: () => void }) {
-  const { place } = asking
+function AskBox({ room, branch, asking, onClose }: { readonly room: MeetRoom; readonly branch: boolean; readonly asking: NonNullable<Props['asking']>; readonly onClose: () => void }) {
+  const { place, example } = asking
   const [text, setText] = useState('')
   const input = useRef<HTMLInputElement | null>(null)
   // Each time they press the key, also with the box already open.
@@ -180,7 +238,7 @@ function AskBox({ room, asking, onClose }: { readonly room: MeetRoom; readonly a
       if (room.ask(text, place)) onClose()
     }}>
       <div className="flex gap-1">
-        <Input ref={input} value={text} maxLength={ASK_CHARS} aria-label="Ask your assistant for a change" placeholder="Put a door here" className="h-7 text-xs"
+        <Input ref={input} value={text} maxLength={ASK_CHARS} aria-label="Ask your assistant for a change" placeholder={example} className="h-7 text-xs"
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key !== 'Escape') return
@@ -191,7 +249,7 @@ function AskBox({ room, asking, onClose }: { readonly room: MeetRoom; readonly a
           }} />
         <Button size="icon" type="submit" className="size-7 shrink-0" aria-label="Ask" disabled={text.trim() === ''}><Send /></Button>
       </div>
-      <p className="text-muted-foreground">{place ? 'It also gets where you stand and what you look at. ' : ''}Everyone signed in here sees what you ask. Nothing changes until you approve it.</p>
+      <p className="text-muted-foreground">{place ? 'It also gets where you stand and what you look at. ' : ''}Everyone signed in here sees what you ask. {branch ? 'Main stays as it is.' : 'Nothing changes until you approve it.'}</p>
     </form>
   )
 }

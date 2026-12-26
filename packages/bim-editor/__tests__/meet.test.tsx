@@ -15,7 +15,7 @@ import { useMeet, type Meet, type MeetInput } from '../src/editor/meet/use-meet'
 jest.mock('sonner', () => ({ toast: Object.assign(jest.fn(), { error: jest.fn() }) }))
 
 /** The editor around the meeting: a model connection, and Walk a frame after it is asked for. */
-function rig(first: Partial<MeetInput> = {}, { mayAsk = true, invite = null, approvals }: { readonly mayAsk?: boolean; readonly invite?: GuestInvite | null; readonly approvals?: EditorApprovalsPort } = {}) {
+function rig(first: Partial<MeetInput> = {}, { mayAsk = true, invite = null, approvals, assistantConnected, connectAgentHref = '/connect', modelId = 'clinic~roof' }: { readonly modelId?: string; readonly mayAsk?: boolean; readonly invite?: GuestInvite | null; readonly approvals?: EditorApprovalsPort; readonly assistantConnected?: () => Promise<boolean>; readonly connectAgentHref?: string | null } = {}) {
   const sent: MeetingAct[] = []
   const calls: string[] = []
   const followEnds: Array<(why: 'moved' | 'lost' | 'over') => void> = []
@@ -37,6 +37,7 @@ function rig(first: Partial<MeetInput> = {}, { mayAsk = true, invite = null, app
   const asker: NonNullable<MeetInput['asker']> = {
     mayAsk: () => mayAsk,
     askPlace: () => ({ at: { x: 1000, y: 2000, z: 0 }, facing: ['wall-1'] }),
+    askExample: (place) => (place ? 'Put a door in this wall' : 'Add a level on top'),
     showProposed: async (changes) => { calls.push(`shown ${changes.map((c) => c.id).join()}`); return Object.fromEntries(changes.map((c) => [c.id, { things: (c.drawn?.elements.length ?? 0) + (c.drawn?.removed.length ?? 0), all: true }])) },
   }
   const input: MeetInput = {
@@ -48,9 +49,9 @@ function rig(first: Partial<MeetInput> = {}, { mayAsk = true, invite = null, app
     const [open, setOpen] = useState(true)
     const openPanel = useCallback(() => setOpen(true), [])
     return (
-      <EditorHostProvider host={{ data: { ...(approvals ? { approvals } : {}) } } as EditorHost}><TooltipProvider>
+      <EditorHostProvider host={{ data: { ...(approvals ? { approvals } : {}), ...(assistantConnected ? { assistantConnected } : {}) }, shell: { connectAgentHref } } as EditorHost}><TooltipProvider>
         <MeetButton meet={meet} panelOpen={open} onTogglePanel={() => setOpen(!open)} />
-        {meet.room && <MeetPanel meet={meet} room={meet.room} {...(props.joinOnly ? {} : { link: () => 'https://bim.example/m/clinic?meet=1', assistant: { projectId: 'local', modelId: 'clinic~roof' } })} invite={invite} open={open} onOpen={openPanel} onClose={() => setOpen(false)} />}
+        {meet.room && <MeetPanel meet={meet} room={meet.room} {...(props.joinOnly ? {} : { link: () => 'https://bim.example/m/clinic?meet=1', assistant: { projectId: 'local', modelId } })} invite={invite} open={open} onOpen={openPanel} onClose={() => setOpen(false)} />}
         {props.walking && <WalkControls flying={false} onPoint={() => {}} />}
       </TooltipProvider></EditorHostProvider>
     )
@@ -278,7 +279,7 @@ test('asks how people are heard in plain words, with everyone at full volume cho
     snapshot: () => now,
     fadeVoices: (fading: boolean) => { chosen.push(fading); now = { ...now, fading }; for (const listen of listeners) listen() },
   } as unknown as MeetRoom
-  const meet: Meet = { available: true, people: 2, joining: false, room, walking: true, canStart: true, turnedAway: null, following: null, join: jest.fn(), follow: jest.fn(), stopFollowing: jest.fn(), askPlace: null, shown: {} }
+  const meet: Meet = { available: true, people: 2, joining: false, room, walking: true, canStart: true, turnedAway: null, following: null, join: jest.fn(), follow: jest.fn(), stopFollowing: jest.fn(), askFrom: null, shown: {} }
   render(<TooltipProvider><MeetPanel meet={meet} room={room} link={() => ''} open onOpen={() => undefined} onClose={() => undefined} /></TooltipProvider>)
   const choice = screen.getByRole('radiogroup', { name: 'How you hear people' })
   const full = within(choice).getByRole('radio', { name: 'Everyone at full volume' })
@@ -317,7 +318,8 @@ describe('asking your own assistant for a change', () => {
     const r = await inMeeting('a', 'a', 'a', 'b')
     fireEvent.keyDown(window, { key: '/', code: 'Slash' })
     const box = await screen.findByLabelText('Ask your assistant for a change')
-    expect(screen.getByTestId('meet-ask')).toHaveTextContent('Everyone signed in here sees what you ask. Nothing changes until you approve it.')
+    expect(box).toHaveAttribute('placeholder', 'Put a door in this wall')
+    expect(screen.getByTestId('meet-ask')).toHaveTextContent('Everyone signed in here sees what you ask. Main stays as it is.')
     fireEvent.change(box, { target: { value: '  put a door here ' } })
     fireEvent.submit(screen.getByTestId('meet-ask'))
     expect(r.sent.at(-1)).toEqual({ kind: 'ask', text: 'put a door here', place: { at: { x: 1000, y: 2000, z: 0 }, facing: ['wall-1'] } })
@@ -441,6 +443,88 @@ describe('asking your own assistant for a change', () => {
     r.event(asks())
     await waitFor(() => expect(screen.queryByTestId('meet-change')).toBeNull())
     expect(r.calls.at(-1)).toBe('shown ')
+  })
+
+  describe('for someone who never heard of it', () => {
+    const LINE = 'Say what to build here. Your own AI makes it, and everyone signed in sees it. You can undo it.'
+    const mine = (state: 'waiting' | 'working', id = '1') => asks({ id, from: 'a', state, text: 'a door' })
+    const connect = () => screen.queryByRole('link', { name: 'Connect your AI' })
+
+    test('says what asking is until an assistant of theirs has taken up a request', async () => {
+      const r = await joined(rig({}, { assistantConnected: async () => true }), 'a', 'a', 'a', 'b')
+      expect(await screen.findByTestId('meet-ask-help')).toHaveTextContent(LINE)
+      await waitFor(() => expect(connect()).toBeNull())
+      // Somebody else's request is no use of theirs, and their own isn't until it is heard.
+      r.event(asks({ id: '9', from: 'b', state: 'working', text: 'a slide' }))
+      expect(screen.getByTestId('meet-ask-help')).toBeVisible()
+      r.event(mine('waiting'))
+      expect(screen.queryByTestId('meet-ask-help')).toBeNull()
+      r.event(asks())
+      expect(screen.getByTestId('meet-ask-help')).toBeVisible()
+      r.event(mine('working'))
+      r.event(asks())
+      expect(screen.queryByTestId('meet-ask-help')).toBeNull()
+    })
+
+    test('promises that nothing is saved before they keep it only on Main, where that always holds', async () => {
+      await joined(rig({}, { modelId: 'clinic' }), 'a', 'a', 'a')
+      expect(await screen.findByTestId('meet-ask-help')).toHaveTextContent('Your own AI makes it, and everyone signed in sees it before you keep it.')
+      fireEvent.click(screen.getByText('Ask your assistant'))
+      expect(await screen.findByTestId('meet-ask')).toHaveTextContent('Nothing changes until you approve it.')
+    })
+
+    test('stays away the next time they open a project', async () => {
+      localStorage.setItem('mutiny.meet.asked', '1')
+      const connected = jest.fn(async () => true)
+      const r = await joined(rig({}, { assistantConnected: connected }), 'a', 'a', 'a')
+      r.event(asks({ id: '9', from: 'b', state: 'working', text: 'a slide' }))
+      await screen.findByTestId('meet-asks')
+      expect(screen.queryByTestId('meet-ask-help')).toBeNull()
+      expect(connected).not.toHaveBeenCalled()
+    })
+
+    test('with no assistant connected, links to the page that connects one instead of a message to paste', async () => {
+      let is = false
+      const r = await joined(rig({}, { assistantConnected: async () => is }), 'a', 'a', 'a')
+      await waitFor(() => expect(connect()).toHaveAttribute('href', '/connect'))
+      r.event(mine('waiting'))
+      // Nobody can hear it, so they are told at once.
+      expect(screen.getByTestId('meet-asks')).toHaveTextContent('You have no AI connected yet, so nobody heard this.')
+      expect(screen.getByTestId('meet-ask-help')).toHaveTextContent(LINE)
+      expect(connect()).toBeVisible()
+      expect(screen.queryByText('Copy a message that starts it')).toBeNull()
+      // They come back from connecting one. The request still waits.
+      is = true
+      fireEvent(document, new Event('visibilitychange'))
+      await waitFor(() => expect(screen.getByTestId('meet-asks')).toHaveTextContent('Waiting for your assistant…'))
+      expect(connect()).toBeNull()
+    })
+
+    test('comes back when nobody listens, also for someone who used it before', async () => {
+      localStorage.setItem('mutiny.meet.asked', '1')
+      const r = await withAsks('a', 'a', 'a')
+      jest.useFakeTimers()
+      try {
+        r.event(mine('waiting'))
+        expect(screen.queryByTestId('meet-ask-help')).toBeNull()
+        act(() => { jest.advanceTimersByTime(21_000) })
+        expect(screen.getByTestId('meet-ask-help')).toHaveTextContent(LINE)
+        expect(screen.getByText('Copy a message that starts it')).toBeVisible()
+        r.event(mine('working'))
+        expect(screen.queryByTestId('meet-ask-help')).toBeNull()
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    test('is not for someone who can only look', async () => {
+      const connected = jest.fn(async () => false)
+      const r = await joined(rig({}, { mayAsk: false, assistantConnected: connected }), 'a', 'a', 'a', 'b')
+      r.event(asks({ id: '9', from: 'b', state: 'working', text: 'a slide' }))
+      await screen.findByTestId('meet-asks')
+      expect(screen.queryByTestId('meet-ask-help')).toBeNull()
+      expect(connected).not.toHaveBeenCalled()
+    })
   })
 
   describe('keeping or dropping what came back', () => {

@@ -454,6 +454,23 @@ test("a direct edit rechecks the assistant grant when the page answers a waiting
   } finally { await client.close(); }
 }, 30_000);
 
+test("the editor can tell whether a person has an assistant at all, and only about themselves", async () => {
+  const [sam, pat] = [await signUp("sam@example.com", "Sam Example"), await signUp("pat@example.com", "Pat Example")];
+  const connected = async (cookie: string) => (await fetch(`${base}/api/hosted/assistants`, { headers: { cookie } })).json();
+  expect(await connected(sam)).toEqual({ connected: false });
+  await signInAssistant(sam);
+  expect(await connected(sam)).toEqual({ connected: true });
+  expect(await connected(pat)).toEqual({ connected: false });
+  await post("/connect/keys", { label: "Desk" }, pat);
+  expect(await connected(pat)).toEqual({ connected: true });
+  // One whose sign-in ran out has to be connected again.
+  const user = await app!.db.userByEmail("sam@example.com");
+  const [grant] = await app!.db.assistantGrantsOf(user!.id);
+  jest.spyOn(app!.db, "assistantGrantsOf").mockResolvedValueOnce([{ ...grant!, refresh_expires_at: "2020-01-01T00:00:00.000Z" }]);
+  expect(await connected(sam)).toEqual({ connected: false });
+  expect((await fetch(`${base}/api/hosted/assistants`)).status).toBe(401);
+});
+
 test("a waiting change shows on every signed-in page and to the editor, only to its person, and reads Applied once it landed", async () => {
   const sam = await signUp("sam@example.com", "Sam Example");
   const pat = await signUp("pat@example.com", "Pat Example");

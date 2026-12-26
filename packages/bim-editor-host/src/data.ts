@@ -552,6 +552,8 @@ export interface EditorDataHost {
   readonly saveRender?: (file: File, signal: AbortSignal) => Promise<void>
   /** Short-lived relay access for voice in a meeting on this model. Absent: browsers connect directly where they can. */
   readonly meetingRelay?: (signal: AbortSignal) => Promise<{ readonly iceServers: RTCIceServer[]; readonly expiresAt: number }>
+  /** Whether this person has connected any assistant of their own. Absent: the app can't tell. */
+  readonly assistantConnected?: (signal: AbortSignal) => Promise<boolean>
   /** What this person's assistants wait for them to approve, where the app itself asks. Absent: they approve in their assistant. */
   readonly approvals?: EditorApprovalsPort
   /** A fresh worker running `@permitzip/bim-meetings/voice-worker`, which encrypts meeting voice. Absent: meetings here have no voice. */
