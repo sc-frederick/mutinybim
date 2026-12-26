@@ -150,6 +150,7 @@ function ScopedStorybook({
   const [editingNotesId, setEditingNotesId] = useState<string | null>(null)
   const [draftPublicNote, setDraftPublicNote] = useState('')
   const [draftPrivateNote, setDraftPrivateNote] = useState('')
+  const [openedNotes, setOpenedNotes] = useState({ publicNote: '', privateNote: '' })
   const [attachingEvidenceId, setAttachingEvidenceId] = useState<string | null>(null)
   const [evidencePage, setEvidencePage] = useState('1')
   const [sealType, setSealType] = useState<IssuedArtifactType>('drawing_set')
@@ -280,33 +281,48 @@ function ScopedStorybook({
     setFeedback(`Saved "${tpl.name}" for this project on this device.`)
   }
 
+  /** Whose private note the editor writes: the party being viewed. Null in the public and all-parties views, where it isn't clear whose note is meant. */
+  const noteParty = readerPartyId && readerPartyId !== '*' ? readerPartyId : null
+  const privateTextOf = (entry: UnifiedStorybookEntry) => (noteParty ? entry.privateNotes.find((n) => n.partyId === noteParty)?.text : undefined) ?? ''
+
   const openNoteEditor = (entry: UnifiedStorybookEntry) => {
     setEditingNotesId(entry.id)
     setDraftPublicNote(entry.publicNote ?? '')
-    const party = readerPartyId && readerPartyId !== '*' ? readerPartyId : 'firm:mep-eor'
-    setDraftPrivateNote(entry.privateNotes.find((n) => n.partyId === party)?.text ?? '')
+    setDraftPrivateNote(privateTextOf(entry))
+    setOpenedNotes({ publicNote: entry.publicNote ?? '', privateNote: privateTextOf(entry) })
   }
 
   const saveNotes = (entry: UnifiedStorybookEntry) => {
     if (!canEdit) return
-    const party = readerPartyId && readerPartyId !== '*' ? readerPartyId : 'firm:mep-eor'
+    // Send only what was changed here, so saving one note never clears or replaces the other.
+    const publicChanged = draftPublicNote.trim() !== openedNotes.publicNote.trim()
+    const privateChanged = noteParty !== null && draftPrivateNote.trim() !== openedNotes.privateNote.trim()
+    if (!publicChanged && !privateChanged) {
+      setEditingNotesId(null)
+      return
+    }
     const err = submit(
       {
         type: 'set_record_notes',
         recordId: entry.id,
-        publicNote: draftPublicNote.trim() ? draftPublicNote.trim() : null,
-        privateNote: {
-          partyId: party,
-          text: draftPrivateNote.trim() ? draftPrivateNote.trim() : null,
-          updatedBy: 'Project User',
-          updatedAt: new Date().toISOString(),
-        },
+        ...(publicChanged ? { publicNote: draftPublicNote.trim() || null } : {}),
+        ...(privateChanged
+          ? {
+              privateNote: {
+                partyId: noteParty,
+                text: draftPrivateNote.trim() || null,
+                updatedBy: 'Project User',
+                updatedAt: new Date().toISOString(),
+              },
+            }
+          : {}),
       },
       `update notes on ${entry.title}`,
     )
     if (!err) {
       setEditingNotesId(null)
-      setFeedback(`Updated public & ${party} private notes on ${entry.numberOrKey}.`)
+      const saved = [publicChanged ? 'public' : '', privateChanged ? `${noteParty} private` : ''].filter(Boolean).join(' and ')
+      setFeedback(`Updated the ${saved} note${publicChanged && privateChanged ? 's' : ''} on ${entry.numberOrKey}.`)
     } else {
       setFeedback(err)
     }
@@ -736,15 +752,21 @@ function ScopedStorybook({
                 {editingNotesId === entry.id && (
                   <div className="mt-3 grid gap-2 rounded-md border bg-muted/20 p-3 md:grid-cols-2">
                     <div className="flex flex-col gap-1">
-                      <label className="text-[11px] font-medium">Public Rationale (visible across firms &amp; exports)</label>
-                      <Input value={draftPublicNote} onChange={(e) => setDraftPublicNote(e.target.value)} className="h-8 text-xs" />
+                      <label className="text-[11px] font-medium" htmlFor={`public-note-${entry.id}`}>Public Rationale (visible across firms &amp; exports)</label>
+                      <Input id={`public-note-${entry.id}`} value={draftPublicNote} onChange={(e) => setDraftPublicNote(e.target.value)} className="h-8 text-xs" />
                     </div>
-                    <div className="flex flex-col gap-1">
-                      <label className="text-[11px] font-medium">
-                        Firm Private QA Note ({readerPartyId && readerPartyId !== '*' ? readerPartyId : 'firm:mep-eor'} only)
-                      </label>
-                      <Input value={draftPrivateNote} onChange={(e) => setDraftPrivateNote(e.target.value)} className="h-8 text-xs" />
-                    </div>
+                    {noteParty ? (
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[11px] font-medium" htmlFor={`private-note-${entry.id}`}>
+                          Firm Private QA Note ({noteParty} only)
+                        </label>
+                        <Input id={`private-note-${entry.id}`} value={draftPrivateNote} onChange={(e) => setDraftPrivateNote(e.target.value)} className="h-8 text-xs" />
+                      </div>
+                    ) : (
+                      <p className="self-end text-xs text-muted-foreground" data-testid="private-note-needs-party">
+                        To read or change a private note, choose a firm in Privacy View. Saving here leaves private notes as they are.
+                      </p>
+                    )}
                     <div className="flex items-center gap-2 md:col-span-2">
                       <Button size="sm" onClick={() => saveNotes(entry)}>
                         Save Notes
