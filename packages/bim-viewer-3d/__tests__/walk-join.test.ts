@@ -66,7 +66,7 @@ describe("someone at the wheel", () => {
     let said: WalkState | undefined;
     let eyes: THREE.Vector3 | null = null;
     const left = jest.fn();
-    const driving: SharedDriving = { said: () => said, left, seatOf: () => eyes && { eyes, topM: 2.1, standing } };
+    const driving: SharedDriving = { said: () => said, left, seatOf: () => eyes && { eyes, topM: 2.1, standing, hands: [null, null] } };
     const controller = new GameWalkController();
     controller.start(camera, null, () => []);
     const sent: (WalkPose | null)[] = [];

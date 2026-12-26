@@ -5,11 +5,12 @@
  */
 import type { Actor } from "@permitzip/bim-kernel";
 import { presenceSchema, PROTOCOL_FEATURES, SERVER_FEATURES, SyncClient, WALKER_GONE_MS, type ClientMessage, type Presence, type SyncHub, type WalkState } from "../src";
+import { walkOnly } from "../src/guests/protocol";
 import { WalkDrivers } from "../src/walk-drivers";
 import { avery, jordan, settle, startHost } from "./support/b8-branch-host";
 
 const pose = { x: 4, y: 0, z: -8, yaw: 1.6, pitch: -0.2, eyeHeight: 1.65 };
-const truck = (value: 0 | 1, xMm = 0, id = "truck-1"): WalkState => ({ id, use: "drive", value, drive: { pose: { xMm, yMm: 0, headingDeg: 0 }, floor: { backMm: 0, frontMm: 0 }, controls: { lift: 300 } } });
+const truck = (value: 0 | 1, xMm = 0, id = "truck-1"): WalkState => ({ id, use: "drive", value, drive: { pose: { xMm, yMm: 0, headingDeg: 0 }, floor: { backMm: 0, frontMm: 0 }, controls: { lift: 300 }, steer: -1 } });
 const door: WalkState = { id: "door-1", use: "door", value: 1 };
 
 describe("who has the wheel", () => {
@@ -47,6 +48,10 @@ function walker(hub: SyncHub, actor: Actor) {
   client.opened();
   return { heard, client, say: async (...states: WalkState[]) => { client.publishPresence({ kind: "idle", walk: { ...pose, ...(states.length > 0 ? { states } : {}) } }); await settle(); } };
 }
+
+it("tells guests all a driver says of what they drive, with how they steer", () => {
+  expect(walkOnly({ actor: avery, activity: { kind: "idle", walk: { ...pose, states: [truck(1, 100)] } } })).toEqual({ kind: "idle", walk: { ...pose, states: [truck(1, 100)] } });
+});
 
 it("passes on only the driver, frees the seat when they stop walking or disconnect, and saves nothing", async () => {
   const { hub, store } = (await startHost()).main;

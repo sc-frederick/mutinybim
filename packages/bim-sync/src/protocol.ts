@@ -22,10 +22,10 @@ const walkStateSchema = z.object({
   ...walkUse,
   /**
    * A part to drive: where it is, measured from where the model has it, the
-   * floor its driver has under it there, and its controls. Its `value` is 1 while the sender is at the wheel, else 0.
+   * floor its driver has under it there, its controls, and the steering they hold, 1 left to -1 right. Its `value` is 1 while the sender is at the wheel, else 0.
    * The hub lets one walker at a time be there (walk-leases.ts).
    */
-  drive: z.object({ pose: drivePoseSchema, floor: driveFloorSchema, controls: driveControlValuesSchema.optional() }).optional(),
+  drive: z.object({ pose: drivePoseSchema, floor: driveFloorSchema, controls: driveControlValuesSchema.optional(), steer: z.number().min(-1).max(1).optional() }).optional(),
 });
 export type WalkState = z.infer<typeof walkStateSchema>;
 export const MAX_WALK_STATES = 256;
@@ -87,6 +87,11 @@ const walkRoundSchema = z.object({
 }).refine((r) => r.runs || r.said.length <= MAX_WALK_ROUND_ASK_CHARS);
 export type WalkRoundMessage = z.infer<typeof walkRoundSchema>;
 
+const walkSpotSchema = z.object({ x: walkPointSchema.shape.x, y: walkPointSchema.shape.y, z: walkPointSchema.shape.z });
+/** What someone climbing holds on to, scene metres: left hand, then right. A hand between holds has none. */
+const walkClimbSchema = z.object({ hands: z.tuple([walkSpotSchema.nullable(), walkSpotSchema.nullable()]) });
+export type WalkClimb = z.infer<typeof walkClimbSchema>;
+
 /** Ephemeral activity: never persisted, never a model edit. */
 export const presenceSchema = z.object({
   actor: actorSchema,
@@ -106,6 +111,8 @@ export const presenceSchema = z.object({
       point: walkPointSchema.optional().catch(undefined),
       /** One that is too long or can't be read costs the round's update, never the position. */
       round: walkRoundSchema.optional().catch(undefined),
+      /** Sent as a hand takes another hold, and now and then while they hang there; null once they are off. */
+      climb: walkClimbSchema.nullable().optional().catch(undefined),
       /** Where everything used so far stands, sent when someone joins. A driver sends the one thing they drive each time. */
       states: z.array(walkStateSchema).max(MAX_WALK_STATES).optional(),
     }).optional() }),

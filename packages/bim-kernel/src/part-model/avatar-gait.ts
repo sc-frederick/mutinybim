@@ -9,6 +9,8 @@ export interface AvatarStep {
   readonly crouched: boolean;
   /** Off the ground: jumping, falling or flying. */
   readonly airborne: boolean;
+  /** While they hold on to something and climb: the height gained, millimetres, less than zero on the way down. Absent: they don't. */
+  readonly climbedMm?: number | undefined;
   /** 0 at rest, 1 with a hand out to what they are using. The caller eases it. */
   readonly reach: number;
   /** Up is positive, degrees. */
@@ -63,7 +65,7 @@ export class AvatarGait {
       const value = paramValue(definition, {}, name);
       return typeof value === "number" ? value : 0;
     };
-    // A later one wins where two move the same joint: walking over standing, a crouch over a walk, a flight over both, a reach over all.
+    // A later one wins where two move the same joint: walking over standing, a crouch over a walk, a flight over both, a climb over that, a reach over all.
     for (const when of AVATAR_MOTIONS) {
       const motion = avatar.motions?.find((m) => m.when === when);
       if (!motion) continue;
@@ -82,7 +84,7 @@ export class AvatarGait {
   }
 
   /** The values now. The same object every time. */
-  step({ seconds, movedMm, crouched, airborne, reach, lookDeg }: AvatarStep): Readonly<Record<string, number>> {
+  step({ seconds, movedMm, crouched, airborne, climbedMm, reach, lookDeg }: AvatarStep): Readonly<Record<string, number>> {
     const { values } = this;
     for (const [name, value] of this.rest) values[name] = value;
     const speed = seconds > 0 ? movedMm / seconds : 0;
@@ -92,11 +94,13 @@ export class AvatarGait {
       const goal = motion.when === "still" ? 1
         : motion.when === "walk" ? (airborne ? 0 : Math.min(1, speed / FULL_WALK_MM_PER_S))
         : motion.when === "crouch" ? Number(crouched && !airborne)
+        : motion.when === "climb" ? Number(climbedMm !== undefined)
         : Number(airborne);
       track.weight = motion.when === "use" ? reach : track.weight + (goal - track.weight) * ease;
-      const turns = motion.strideMm !== undefined ? movedMm / motion.strideMm : seconds / (motion.seconds ?? DEFAULT_AVATAR_MOTION_SECONDS);
+      const covered = motion.when === "climb" ? climbedMm ?? 0 : movedMm;
+      const turns = motion.strideMm !== undefined ? covered / motion.strideMm : seconds / (motion.seconds ?? DEFAULT_AVATAR_MOTION_SECONDS);
       // A reach starts from its first pose each time.
-      track.phase = motion.when === "use" && reach === 0 ? 0 : (track.phase + turns) % 1;
+      track.phase = motion.when === "use" && reach === 0 ? 0 : (((track.phase + turns) % 1) + 1) % 1;
       if (track.weight < 1e-3) continue;
       for (const { name, at, min, max } of params) {
         const from = values[name] ?? 0;

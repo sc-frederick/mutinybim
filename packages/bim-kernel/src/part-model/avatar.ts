@@ -10,7 +10,7 @@ import { behaviorReader, type PartBehaviorRow, type PartBehaviorSubject } from "
  *
  * The part's own bodies and joints (schema-3.ts) already say how it can move,
  * and its instance parameters drive them. This adds only which values it
- * takes while its wearer stands, walks, crouches or is in the air, so
+ * takes while its wearer stands, walks, crouches, climbs or is in the air, so
  * whatever someone draws with joints can be worn, whatever it looks like.
  *
  * The wearer looks along the part's front (+x) and stands at its origin.
@@ -18,13 +18,13 @@ import { behaviorReader, type PartBehaviorRow, type PartBehaviorSubject } from "
  */
 
 /**
- * When a motion plays. `still`: always, under the others. `walk`, `crouch`
- * and `air` (a jump or a flight) take over as their wearer does that, and
- * `use` over them all while they reach for a door or a switch, so it names
+ * When a motion plays. `still`: always, under the others. `walk`, `crouch`,
+ * `air` (a jump or a flight) and `climb` take over as their wearer does that,
+ * and `use` over them all while they reach for a door or a switch, so it names
  * only the arm that reaches. Open: a reader keeps a word it doesn't know and
  * never plays it.
  */
-export const AVATAR_MOTIONS = ["still", "walk", "crouch", "air", "use"] as const;
+export const AVATAR_MOTIONS = ["still", "walk", "crouch", "air", "climb", "use"] as const;
 export type AvatarMotionKind = (typeof AVATAR_MOTIONS)[number] | (string & {});
 
 export const DEFAULT_AVATAR_EYE_HEIGHT_MM = DEFAULT_WALKER_BODY.eyeHeightMm;
@@ -42,12 +42,12 @@ const avatarPoseSchema = z.object({
 export type AvatarPose = z.infer<typeof avatarPoseSchema>;
 
 const avatarMotionSchema = z.looseObject({
-  when: z.string().refine(isRegistryIdShape, "when it plays: still, walk, crouch, air or use, or an add-on's (<pack>.<name>)"),
+  when: z.string().refine(isRegistryIdShape, "when it plays: still, walk, crouch, air, climb or use, or an add-on's (<pack>.<name>)"),
   /** Gone through in order and round again, smoothly. One pose is held. */
   poses: z.array(avatarPoseSchema).min(1).max(16),
   /** One time round, by the clock. */
   seconds: z.number().min(0.1).max(60).optional(),
-  /** One time round, by the ground covered, so feet keep up with any speed. Used instead of `seconds`. */
+  /** One time round, by the ground covered, or for `climb` by the height gained, so limbs keep up with any speed. Used instead of `seconds`. */
   strideMm: z.number().min(50).max(50_000).optional(),
 });
 export type AvatarMotion = z.infer<typeof avatarMotionSchema>;

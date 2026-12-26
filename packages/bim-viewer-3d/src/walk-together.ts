@@ -1,11 +1,13 @@
 import * as THREE from "three";
-import { MAX_WALK_STATES, WALKER_GONE_MS, type WalkInteraction, type WalkPoint, type WalkRoundMessage, type WalkState } from "@permitzip/bim-sync";
-import { heardFrom, type Heard, type HearingRange, type Point3, type SoundListener } from "@permitzip/bim-kernel";
+import { MAX_WALK_STATES, WALKER_GONE_MS, type WalkClimb, type WalkInteraction, type WalkPoint, type WalkRoundMessage, type WalkState } from "@permitzip/bim-sync";
+import { heardFrom, type Heard, type Point3, type HearingRange, type SoundListener } from "@permitzip/bim-kernel";
 import { MM, sceneToKernel } from "./coords";
 import { walkerAccent } from "./walk-colors";
 import type { GameWalkController } from "./game-walk";
 import type { Wardrobe } from "./walk-avatars";
-import type { Figure } from "./walk-figure";
+import { placeOf } from "./walk-climb";
+import type { Figure, FigureHold } from "./walk-figure";
+import type { HandHold, Held } from "./walk-grip";
 import type { WalkPerson } from "./walk-play";
 import { PersonFigure } from "./walk-person";
 
@@ -18,6 +20,8 @@ export type WalkPose = Omit<NonNullable<ReturnType<GameWalkController["pose"]>>,
   readonly point?: WalkPoint | undefined;
   /** What they say of the round everyone is in (walk-game.ts). */
   readonly round?: WalkRoundMessage | undefined;
+  /** What their hands took to climb, null once they are off. Absent: as they last said. */
+  readonly climb?: WalkClimb | null | undefined;
   /** The part type this person wears, by id (walk-avatars.ts). Absent, or not in this model: the default person. */
   readonly avatar?: string | undefined;
 };
@@ -66,7 +70,7 @@ export interface SharedDriving {
   /** They stopped walking or went quiet: what they drove stays where it is. */
   left(connection: string): void;
   /** Where the eyes of someone at the wheel are, and the height of the top of what they drive, as it is drawn. */
-  seatOf(connection: string): { readonly eyes: THREE.Vector3; readonly topM: number; /** They drive it on their feet. */ readonly standing: boolean } | null;
+  seatOf(connection: string): { readonly eyes: THREE.Vector3; readonly topM: number; /** They drive it on their feet. */ readonly standing: boolean; /** What each of their hands is on. */ readonly hands: Held } | null;
 }
 
 const MAX_UNSAID = 8;
@@ -86,6 +90,21 @@ export interface OtherWalker {
 
 /** A type that couldn't be drawn yet (its shapes are still loading) is tried again this often. */
 const DRESS_AGAIN_SECONDS = 1;
+/** Someone climbing says again what they hold this often, so a lost message costs no more than that. */
+const TELL_CLIMB_MS = 1000;
+/** Someone who hasn't said so for this long has let go (s). */
+const CLIMB_GONE_SECONDS = 3;
+
+const spotOf = (hold: HandHold | null) => {
+  if (!hold) return null;
+  const { x, y, z } = placeOf(hold);
+  return { x, y, z };
+};
+
+/** A ledge can move under the same hands. Use the same 2 mm tolerance as for the body. */
+function moved(a: WalkClimb["hands"][number], b: WalkClimb["hands"][number]): boolean {
+  return a && b ? Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) > 0.002 : a !== b;
+}
 
 /** Someone else in the walk, in what they wear. Local forward is -Z, just like the walk camera. A frame costs one matrix per body of it. */
 export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
@@ -115,6 +134,10 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
   // How far they still are from the seat they are getting onto.
   const aside = new THREE.Vector3();
   const seat = new THREE.Vector3();
+  // What they said they climb by, and what they hold of what they drive.
+  let climbed: [left: FigureHold | null, right: FigureHold | null] | null = null;
+  const driven: [left: FigureHold | null, right: FigureHold | null] = [null, null];
+  let sinceHeld = 0;
   return {
     target: person.pose,
     seen: now,
@@ -122,6 +145,12 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
     reach(kind: WalkInteraction["kind"]) {
       elapsed = 0;
       hold = kind === "door" ? .60 : .32;
+    },
+    /** What they say they climb by. */
+    climbs(climb: WalkClimb | null) {
+      const [left = null, right = null] = climb?.hands ?? [];
+      climbed = climb && [left && { at: new THREE.Vector3().copy(left) }, right && { at: new THREE.Vector3().copy(right) }];
+      sinceHeld = 0;
     },
     step(dt: number, camera: THREE.Camera, driver: ReturnType<SharedDriving["seatOf"]> = null) {
       const p = this.target;
@@ -136,12 +165,20 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
       }
       const alpha = 1 - Math.exp(-16 * dt);
       let stride = 0;
+      const wasAt = root.position.y;
+      sinceHeld += dt;
+      if (sinceHeld > CLIMB_GONE_SECONDS) climbed = null;
       if (driver) {
         // They ride with the part as it is drawn, so neither slides about on the other.
         seat.set(driver.eyes.x, driver.eyes.y - eye, driver.eyes.z);
         if (!aboard) aside.subVectors(root.position, seat);
         if (aside.length() > 4) aside.set(0, 0, 0);
         root.position.addVectors(seat, aside.multiplyScalar(1 - alpha));
+        for (const side of [0, 1] as const) {
+          const hold = driver.hands[side];
+          if (!hold) driven[side] = null;
+          else (driven[side] ??= { at: new THREE.Vector3() }).at.copy(placeOf(hold));
+        }
       } else {
         const snap = root.position.distanceTo(p) > 4;
         if (!snap) stride = Math.hypot(p.x - root.position.x, p.z - root.position.z) * alpha;
@@ -157,7 +194,7 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
       elapsed += dt;
       const reach = elapsed >= hold + .33 ? 0 : THREE.MathUtils.smoothstep(elapsed, 0, .26)
         * (1 - THREE.MathUtils.smoothstep(elapsed, hold, hold + .33));
-      figure.step({ seconds: dt, movedM: stride, pitch, eyeHeightM: eye, crouched: p.stance === "crouch", airborne: p.stance === "air", seated: driver?.standing === false, reach });
+      figure.step({ seconds: dt, movedM: stride, pitch, eyeHeightM: eye, crouched: p.stance === "crouch", airborne: p.stance === "air", seated: driver?.standing === false, reach, holds: driver ? driven : climbed ?? undefined, climb: climbed && !driver ? { risenM: root.position.y - wasAt } : undefined });
       const distance = root.position.distanceTo(camera.position);
       // Never fill the screen when two people drop at exactly the same spot.
       root.visible = Math.hypot(root.position.x - camera.position.x, root.position.z - camera.position.z) > .48 || distance > 2.3;
@@ -195,6 +232,8 @@ export class WalkTogether {
   private point?: WalkPoint;
   private readonly lastPointed = new Map<string, number>();
   private lastDrive: string | undefined;
+  private lastClimb: WalkClimb | null = null;
+  private toldHeld = -Infinity;
   private readonly guests = new Set<string>();
 
   /** Said of a round before this walker had a place. */
@@ -214,6 +253,8 @@ export class WalkTogether {
     private driving?: SharedDriving,
     private receivePoint?: (connection: string, person: Walker, at: WalkPoint) => void,
     private rounds?: SharedRounds,
+    /** What this walker's hands hold to climb: the same object until a hand moves on, null while they climb nothing. */
+    private readClimb?: () => Held | null,
   ) {
     this.group.visible = false;
     scene.add(this.group);
@@ -234,7 +275,7 @@ export class WalkTogether {
       return;
     }
     // Keep only the pose for interpolation. Never relay a peer's action to the next walker.
-    const { action, states, point, round, ...pose } = person.pose;
+    const { action, states, point, round, climb, ...pose } = person.pose;
     if (peer) {
       peer.target = pose;
       peer.seen = now;
@@ -246,6 +287,7 @@ export class WalkTogether {
       this.count(this.peers.size);
       this.greet = true;
     }
+    if (climb !== undefined) this.peers.get(connection)?.climbs(climb);
     if (states) this.receiveStates?.(states, { connection, name: person.name });
     if (point && point.seq > (this.lastPointed.get(connection) ?? -1)) {
       this.lastPointed.set(connection, point.seq);
@@ -309,19 +351,29 @@ export class WalkTogether {
       // At the wheel every pose says so, which is what keeps the seat theirs. Getting off is said once.
       const states = drive && (drove || drive.value === 1) ? [drive] : [];
       const greeting = p && this.greet ? this.readStates?.().filter((s) => !states.some((told) => told.id === s.id && told.use === s.use)) ?? [] : [];
+      const held = p ? this.readClimb?.() ?? null : null;
+      const climb: WalkClimb | null = held && { hands: [spotOf(held[0]), spotOf(held[1])] };
+      const last = this.lastClimb;
+      const climbs = climb && last
+        ? this.greet || now - this.toldHeld >= TELL_CLIMB_MS || moved(climb.hands[0], last.hands[0]) || moved(climb.hands[1], last.hands[1])
+        : climb !== last;
       const told = [...states, ...greeting].slice(0, MAX_WALK_STATES);
       if (p) {
         this.greet = false;
         this.lastDrive = driveNow;
+        if (climbs) {
+          this.lastClimb = climb;
+          this.toldHeld = now;
+        }
       }
       const { point } = this;
-      if (p && (action || drove || point || greeting.length > 0 || !l || p.avatar !== l.avatar || p.stance !== l.stance || now - this.sent >= 1000 || Math.hypot(p.x-l.x, p.y-l.y, p.z-l.z, p.eyeHeight-l.eyeHeight) > .002 ||
+      if (p && (action || drove || climbs || point || greeting.length > 0 || !l || p.avatar !== l.avatar || p.stance !== l.stance || now - this.sent >= 1000 || Math.hypot(p.x-l.x, p.y-l.y, p.z-l.z, p.eyeHeight-l.eyeHeight) > .002 ||
           Math.abs(p.yaw-l.yaw) + Math.abs(p.pitch-l.pitch) > .002)) {
         this.sent = now;
         this.last = p;
         if (action) this.lastSentSeq = action.seq;
         this.point = undefined;
-        this.publish(action || told.length > 0 || point ? { ...p, ...(action ? { action } : {}), ...(told.length > 0 ? { states: told } : {}), ...(point ? { point } : {}) } : p);
+        this.publish(action || told.length > 0 || point || climbs ? { ...p, ...(climbs ? { climb } : {}), ...(action ? { action } : {}), ...(told.length > 0 ? { states: told } : {}), ...(point ? { point } : {}) } : p);
         for (const round of this.unsaid.splice(0)) this.say(round);
       }
     }

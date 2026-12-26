@@ -154,6 +154,21 @@ test("only a walk goes in a guest's position, under the name and id the server g
   expect(a.heard).toEqual([{ type: "left", connectionId: "g" }]);
 });
 
+test("members and guests see where each other's hands hold on while they climb, and nothing else said with it", async () => {
+  const { hub, a } = await start();
+  await a.say(walking(avery));
+  const g = await guest(hub, "g");
+  const hands = [{ x: 1, y: 2.5, z: 3 }, null];
+  const climb = (one: typeof a) => { const activity = one.of("presence").at(-1)?.presence.activity; return activity?.kind === "idle" ? activity.walk?.climb : undefined; };
+  await g.say(walking(claimed, { climb: { hands: [{ ...hands[0], note: "behind the bar" }, null], more: "and a thing nobody asked for" } }));
+  expect(climb(a)).toEqual({ hands });
+  await a.say(walking(avery, { climb: { hands } }));
+  expect(climb(g)).toEqual({ hands });
+  // Off the ladder.
+  await g.say(walking(claimed, { climb: null }));
+  expect(climb(a)).toBeNull();
+});
+
 test("a guest runs a round of a game only while no member is in the walk, and can always ask", async () => {
   const { hub, a } = await start();
   const g = await guest(hub, "g");

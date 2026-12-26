@@ -4,7 +4,7 @@ import { ColliderSpatialIndex, interactionHit } from "./collider-index";
 import { firstKeptHit } from "./crop-box";
 import { isInstancedMesh } from "./scene-objects";
 import type { HandHold } from "./walk-grip";
-import { clearAhead, findHold, findLedge, GUARD_M, handhold, HOLD_DISTANCE_M, holds, ledgeHold, roomNear, roomOf, type Climbable, type Climber, type HandRange, type Hold, type Standing } from "./walk-climb";
+import { clearAhead, findHold, findLedge, GUARD_M, handhold, HOLD_DISTANCE_M, holds, ledgeHold, roomNear, roomOf, type Climbable, type Climber, type HandRange, type Hold, type Ledge, type Standing } from "./walk-climb";
 import { WALK_SPEED_WHEEL_LOG_STEP } from "./walk";
 import { GAME_WALK_ACTIONS, isTyping, walkKeyOf, type WalkKey } from "./walk-keys";
 import { wheelMagnification, WheelSourceTracker, WHEEL_STREAM_GAP_MS } from "./wheel-zoom";
@@ -141,9 +141,15 @@ const ease = (t: number) => THREE.MathUtils.smoothstep(t, 0, 1);
 
 /** Which way a climber faces, level and one metre long. */
 type Facing = Climber["dir"];
+/** A ledge someone is on their way up to: where they will stand on it, in the axes of what it belongs to, and now in the scene as `frame`'s position. */
+interface Edge {
+  readonly on: THREE.Object3D;
+  readonly at: THREE.Vector3;
+  readonly frame: THREE.Object3D;
+}
 /** Moving onto a ledge or ladder, or holding on to one. */
 type Climb =
-  | { readonly from: THREE.Vector3; readonly to: THREE.Vector3; readonly seconds: number; elapsed: number; readonly then: { readonly hold: Hold; readonly dir: Facing } | null }
+  | { readonly from: THREE.Vector3; readonly to: THREE.Vector3; readonly seconds: number; elapsed: number; readonly then: { readonly hold: Hold; readonly dir: Facing } | null; readonly edge: Edge | null }
   | { readonly hold: Hold; readonly dir: Facing };
 const DOWN_DIR = new THREE.Vector3(0, -1, 0);
 
@@ -525,6 +531,9 @@ export class GameWalkController {
   private modelChanged = false;
   /** The room round the walker before the model changed (`roomOf`), metres. Null when nobody looked. */
   private hadRoom: number | null = null;
+  /** Whether what they climb has been looked for since the colliders were last built. */
+  private holdChecked = false;
+  private drawn = 0;
 
   private cleanupListeners: Array<() => void> = [];
 
@@ -676,7 +685,11 @@ export class GameWalkController {
 
   /** After the model changed: let go of a ladder that went, and step out of what is now where they stand. */
   private keepClear(position: THREE.Vector3): void {
-    if (this.climb && "hold" in this.climb && !holds(this.spatialIndex, this.climber(position, this.climb.dir), this.climb.hold, this.climbable)) this.letGo();
+    if (this.climb && "hold" in this.climb && !this.holdChecked) {
+      this.holdChecked = true;
+      if (holds(this.spatialIndex, this.climber(position, this.climb.dir), this.climb.hold, this.climbable)) this.drawn++;
+      else this.letGo();
+    }
     if (this.climb || this.flying) return;
     this.modelChanged = false;
     const had = this.hadRoom ?? this.config.collisionRadiusM * WALKING_ROOM;
@@ -737,6 +750,11 @@ export class GameWalkController {
     return this.climb && "hold" in this.climb ? this.footY + this.config.eyeHeightM : null;
   }
 
+  /** Changes each time what they climb has been drawn again and is still there. */
+  climbDrawn(): number {
+    return this.drawn;
+  }
+
   /** What a climber's hand could take on this side. */
   handhold(side: -1 | 1, range: HandRange): HandHold | null {
     const { climb, camera } = this;
@@ -746,17 +764,18 @@ export class GameWalkController {
   /** The climb over an edge a walker is on, the same one until they stand on it. */
   pullingUp(): object | null {
     const { climb } = this;
-    return climb && !("hold" in climb) && !climb.then && climb.to.y > climb.from.y ? climb : null;
+    return climb && !("hold" in climb) && climb.edge ? climb : null;
   }
 
-  /** Where this hand goes on that edge. */
+  /** Where this hand goes on that edge. It moves with the edge. */
   edgeHold(side: -1 | 1): HandHold | null {
     const { climb, camera } = this;
-    if (!climb || "hold" in climb || !camera) return null;
+    if (!climb || "hold" in climb || !climb.edge || !camera) return null;
     const dir = { x: climb.to.x - climb.from.x, z: climb.to.z - climb.from.z };
     const far = Math.hypot(dir.x, dir.z);
     if (far < 1e-3) return null;
-    return ledgeHold(this.spatialIndex, this.climber(camera.position, { x: dir.x / far, z: dir.z / far }), climb.to.y, side);
+    const hold = ledgeHold(this.spatialIndex, this.climber(camera.position, { x: dir.x / far, z: dir.z / far }), climb.to.y, side);
+    return hold && { ...hold, grip: { ...hold.grip, at: hold.grip.at.clone().sub(climb.to) }, frame: climb.edge.frame };
   }
 
   /** Sit down in something that moves: the keys steer it (`steering`), and `carry` puts the eyes where its seat goes. */
@@ -1215,6 +1234,7 @@ export class GameWalkController {
     if (this.collidersDirty) {
       this.spatialIndex.rebuild(colliders);
       this.collidersDirty = false;
+      this.holdChecked = false;
     }
 
     if (this.modelChanged) this.keepClear(camera.position);
@@ -1368,7 +1388,7 @@ export class GameWalkController {
         maxY: Math.max(this.takeoff.y + this.config.ledgeM, this.footY + this.airReach()),
       });
       if (ledge) {
-        this.glide(position, ledge, 0.3 + 0.28 * (ledge.y - this.footY), null);
+        this.pullUp(position, ledge);
         return;
       }
     }
@@ -1401,8 +1421,15 @@ export class GameWalkController {
     this.glide(position, at, 0.6, { hold: { ...hold, distance: hold.distance - nearer }, dir });
   }
 
-  private glide(position: THREE.Vector3, to: THREE.Vector3, seconds: number, then: Extract<Climb, { from: unknown }>["then"]): void {
-    this.climb = { from: new THREE.Vector3(position.x, this.footY, position.z), to, seconds, elapsed: 0, then };
+  /** Up over a ledge, going where it goes meanwhile. */
+  private pullUp(position: THREE.Vector3, { at, on }: Ledge): void {
+    const frame = new THREE.Object3D();
+    frame.position.copy(at);
+    this.glide(position, frame.position, 0.3 + 0.28 * (at.y - this.footY), null, { on, frame, at: on.worldToLocal(at.clone()) });
+  }
+
+  private glide(position: THREE.Vector3, to: THREE.Vector3, seconds: number, then: Extract<Climb, { from: unknown }>["then"], edge: Edge | null = null): void {
+    this.climb = { from: new THREE.Vector3(position.x, this.footY, position.z), to, seconds, elapsed: 0, then, edge };
     this.airborne = true;
     this.verticalSpeed = 0;
     this.velocity.set(0, 0, 0);
@@ -1415,12 +1442,14 @@ export class GameWalkController {
       this.stepHold(position, climb, colliders, dt);
     } else {
       climb.elapsed += dt;
-      const { from, to } = climb;
+      const { from, to, edge } = climb;
+      // Movers keep their `matrixWorld` current.
+      if (edge) to.copy(edge.at).applyMatrix4(edge.on.matrixWorld);
       const t = Math.min(1, climb.elapsed / climb.seconds);
       // Up and then over, or out and then down.
       const first = ease(Math.min(1, t / 0.65));
       const second = ease(Math.max(0, (t - 0.35) / 0.65));
-      const up = to.y >= from.y;
+      const up = edge !== null || to.y >= from.y;
       this.footY = THREE.MathUtils.lerp(from.y, to.y, up ? first : second);
       const across = up ? second : first;
       position.x = THREE.MathUtils.lerp(from.x, to.x, across);
@@ -1440,7 +1469,7 @@ export class GameWalkController {
     const travel = this.config.ladderSpeedMps * (this.sprinting ? 1.8 : 1) * Math.min(3, this.speedScale) * dt;
     if (want > 0) {
       const ledge = findLedge(this.spatialIndex, this.climber(position, dir), { minY: this.footY + 0.15, maxY: this.footY + this.airReach() });
-      if (ledge) return this.glide(position, ledge, 0.3 + 0.28 * (ledge.y - this.footY), null);
+      if (ledge) return this.pullUp(position, ledge);
       if (this.verticalHit(position, this.footY + this.currentEyeHeight + HEAD_CLEARANCE_M, travel)) return;
       if (holds(this.spatialIndex, this.climber(position, dir, this.footY + travel), hold, this.climbable)) this.footY += travel;
       return;

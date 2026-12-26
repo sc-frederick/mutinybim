@@ -181,7 +181,7 @@ function mezzanine(): PartTypeDefinition {
 }
 
 /** Rungs every 300 mm. A walker climbs any run of rungs, so it needs nothing that says so. */
-function ladder(): PartTypeDefinition {
+export function ladder(): PartTypeDefinition {
   return part("Fixed ladder", [
     ...SIDES.map(([side, s]): Piece => ({ id: `rail_${side}`, plan: [-30, s * 230 - 10, 30, s * 230 + 10], z: [0, DECK + 1070], material: STEEL })),
     ...Array.from({ length: Math.floor(DECK / 300) }, (_, i): Piece => ({ id: `rung_${i + 1}`, plan: [-13, -220, 13, 220], z: [300 * (i + 1) - 25, 300 * (i + 1)], material: STEEL })),

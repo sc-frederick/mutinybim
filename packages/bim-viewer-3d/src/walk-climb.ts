@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { gripStill } from "@permitzip/bim-kernel";
-import type { ColliderSpatialIndex } from "./collider-index";
+import { colliderSource, type ColliderSpatialIndex } from "./collider-index";
 import type { HandHold } from "./walk-grip";
 import { handGrip, still } from "./walk-hold";
 
@@ -79,8 +79,15 @@ function standsAt(near: THREE.Object3D[], x: number, y: number, z: number, eyeHe
     && AROUND.every(([ax, az]) => clear(near, x + ax * radiusM * 0.7, y + 0.1, z + az * radiusM * 0.7, UP, standing - 0.1));
 }
 
-/** Where a climber would stand on the ledge in front of them, or null. At most 45 rays, and one or two where there is no ledge. */
-export function findLedge(index: ColliderSpatialIndex, body: Climber, { minY, maxY }: LedgeRange): THREE.Vector3 | null {
+/** Where someone would stand on a ledge, and what it belongs to. */
+export interface Ledge {
+  readonly at: THREE.Vector3;
+  /** Its own object. It may be moving. */
+  readonly on: THREE.Object3D;
+}
+
+/** The ledge in front of a climber with room to stand on it, or null. At most 45 rays, and one or two where there is no ledge. */
+export function findLedge(index: ColliderSpatialIndex, body: Climber, { minY, maxY }: LedgeRange): Ledge | null {
   const { x, z, dir, radiusM, eyeHeightM } = body;
   const near = index.forRays(x, z, radiusM + 1);
   if (near.length === 0 || maxY <= minY) return null;
@@ -97,7 +104,7 @@ export function findLedge(index: ColliderSpatialIndex, body: Climber, { minY, ma
     if (!clear(near, x, body.footY + eyeHeightM * 0.6, z, UP, y + standing - body.footY - eyeHeightM * 0.6)) continue;
     FACING.set(dir.x, 0, dir.z);
     if ([0.1, 0.55, 1.06, eyeHeightM].some((up) => !clear(near, x, y + up, z, FACING, reach + SOLE_M))) continue;
-    return new THREE.Vector3(px, y, pz);
+    return { at: new THREE.Vector3(px, y, pz), on: colliderSource(top.object).object };
   }
   return null;
 }
@@ -268,7 +275,7 @@ export function findHold(index: ColliderSpatialIndex, body: Climber, climbable?:
   return deep.length >= RUNGS_NEEDED ? null : { distance, aside: 0, rungs: true };
 }
 
-/** How far to its side of the body each hand reaches, and where else it feels for something on a face. */
+/** How far to its side of the body each hand reaches, and where else it feels when nothing is there. */
 const HAND_APART_M = 0.13;
 const HANDS_APART_M = [HAND_APART_M, 0.21, 0.05] as const;
 /** The hands of someone pulling up onto a ledge are this far to each side. */
@@ -317,7 +324,7 @@ export function handhold(index: ColliderSpatialIndex, body: Climber, hold: Hold,
     if (held) return null;
   }
   const near = index.forRays(body.x, body.z, hold.distance + 0.5);
-  for (const apart of hold.rungs ? HANDS_APART_M.slice(0, 1) : HANDS_APART_M) {
+  for (const apart of HANDS_APART_M) {
     // Just behind the front of a rung or a strand, or on what stands out from a face.
     for (const into of hold.rungs ? [0.008] : [0.008, -0.03]) {
       const { x, z } = beside(body, side * apart, hold.distance + into, 0);
@@ -383,11 +390,13 @@ function take(body: Climber, right: number, front: number, deep: number, bottom:
 }
 
 const AT = new THREE.Vector3();
-/** How high up a hold is, in the scene. */
-export function heightOf({ grip, frame }: HandHold): number {
+/** Where a hold is, in the scene. The same vector every time. */
+export function placeOf({ grip, frame }: HandHold): Readonly<THREE.Vector3> {
   frame.updateWorldMatrix(true, false);
-  return AT.copy(grip.at).applyMatrix4(frame.matrixWorld).y;
+  return AT.copy(grip.at).applyMatrix4(frame.matrixWorld);
 }
+/** How high up a hold is, in the scene. */
+export const heightOf = (hold: HandHold): number => placeOf(hold).y;
 
 /** Whether a body can pass out over an edge this far. Two rays. */
 export function clearAhead(index: ColliderSpatialIndex, at: { readonly x: number; readonly z: number }, footY: number, dir: Climber["dir"], distance: number): boolean {

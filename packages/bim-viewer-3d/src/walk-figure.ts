@@ -1,5 +1,19 @@
 import type * as THREE from "three";
 
+/**
+ * Where a hand holds something, in the scene: a rung, a wheel, a box. The hand
+ * stays with it while its point moves, and goes over to another one.
+ */
+export interface FigureHold {
+  readonly at: THREE.Vector3;
+}
+
+/** Someone climbing by what their hands hold. */
+export interface FigureClimb {
+  /** Height gained this frame, metres; less than zero on the way down. */
+  readonly risenM: number;
+}
+
 /** What a walker did in one frame, as whatever draws them reads it. */
 export interface FigureStep {
   readonly seconds: number;
@@ -12,6 +26,10 @@ export interface FigureStep {
   readonly airborne: boolean;
   /** At the wheel of something: their eyes are where a seated person's are. */
   readonly seated: boolean;
+  /** What the left and the right hand hold. Absent: nothing. */
+  readonly holds?: readonly [left: FigureHold | null, right: FigureHold | null] | undefined;
+  /** Absent: they climb nothing. */
+  readonly climb?: FigureClimb | undefined;
   /** 0 at rest, 1 with a hand out to what they are using. */
   readonly reach: number;
 }

@@ -91,6 +91,7 @@ import { colliderSource, interactionHit } from "./collider-index";
 import { withModelPacks } from "@permitzip/bim-kernel/packs";
 import { asksToPlay, GROUND_BODY, rideOn, staysPut, UsableIndex, hearingRange, type Heard, type Ride, type Usable, type UseEvent, type WalkCourse, type WalkGame, type WalkMark, type WalkProfile } from "@permitzip/bim-kernel";
 import { ClimbingHands } from "./walk-climbing";
+import type { Held } from "./walk-grip";
 import { WalkUse, walkTargets, type WalkTarget } from "./walk-use";
 import type { WalkMover, WalkMoverMotion, WalkRider } from "./walk-mover-point";
 import { WalkAvatars, type AvatarChoice } from "./walk-avatars";
@@ -474,6 +475,8 @@ export class ModelViewer3D {
   private gameWalk = new GameWalkController();
   private gameWalkOn = false;
   private together: WalkTogether | null = null;
+  /** What this walker's hands hold to climb. Null while they climb nothing, or their hands are busy. */
+  private climbHeld: Held | null = null;
   private readonly company = new WalkCompany();
   /** Spots shown for a few seconds (walk-marks.ts). Session only. */
   private readonly marks = new WalkMarks();
@@ -4048,7 +4051,11 @@ export class ModelViewer3D {
       driving: () => this.walkPlay.driving(),
       moved: (id) => this.walkPlay.drove(id) || (this.gameRun?.moved(id) ?? false),
       locked: (id, useId, tried) => this.gameRun?.locked(id, useId, tried) ?? false,
-      holding: () => this.walkPlay.holding() ?? this.gameRun?.holding(this.gameWalk.pose()) ?? climbing.holding(this.gameWalk),
+      holding: () => {
+        const busy = this.walkPlay.holding() ?? this.gameRun?.holding(this.gameWalk.pose());
+        this.climbHeld = busy ? null : climbing.holding(this.gameWalk);
+        return busy ?? this.climbHeld;
+      },
       receive: (id, interactionId, state, eye, reached, connection) => this.walkPlay.receive(id, interactionId, state, eye, reached, connection),
       links: this.walkEffects,
     }, actorId);
@@ -4059,6 +4066,7 @@ export class ModelViewer3D {
       if (this.walkUse !== use) return;
       use.dispose();
       this.walkUse = undefined;
+      this.climbHeld = null;
     };
   }
 
@@ -4296,7 +4304,8 @@ export class ModelViewer3D {
           else if (runs || (this.gameId === undefined && walk.isGuest(from) && asksToPlay(said))) for (const listener of this.roundListeners) listener(id);
         },
         left: (from) => this.gameRun?.left(from),
-      });
+      },
+      () => this.climbHeld);
     this.together = walk;
     return () => { if (this.together === walk) this.endSharedWalk(); };
   }

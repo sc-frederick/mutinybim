@@ -125,10 +125,10 @@ class WornPart implements Figure {
     }
   }
 
-  step({ seconds, movedM, pitch, crouched, airborne, reach }: FigureStep): void {
+  step({ seconds, movedM, pitch, crouched, airborne, climb, reach }: FigureStep): void {
     if (!this.pose) return;
     // Null where a joint would pass its limit: it holds the pose it had.
-    const posed = this.pose(this.gait.step({ seconds, movedMm: movedM / MM, crouched, airborne, reach, lookDeg: THREE.MathUtils.radToDeg(pitch) }));
+    const posed = this.pose(this.gait.step({ seconds, movedMm: movedM / MM, crouched, airborne, climbedMm: climb && climb.risenM / MM, reach, lookDeg: THREE.MathUtils.radToDeg(pitch) }));
     for (const { id, transform } of posed ?? []) {
       if (id === GROUND_BODY) continue;
       for (const mesh of this.bodies.get(id) ?? []) {

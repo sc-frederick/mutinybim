@@ -57,6 +57,24 @@ describe("a part type people can wear", () => {
 });
 
 describe("AvatarGait", () => {
+  it("climbs by the height gained, backwards on the way down, and holds still while its wearer hangs", () => {
+    const step = gaitOf(worn({ motions: [{ when: "still", poses: [{ values: { fold_q: 0 } }] }, { when: "walk", strideMm: 1000, poses: [{ values: { fold_q: 0.1 } }] }, { when: "climb", strideMm: 800, poses: [{ values: { fold_q: 0.4 } }, { values: { fold_q: 0.8 } }] }] }));
+    const at = () => step({ climbedMm: 0 }).fold_q ?? NaN;
+    step({ climbedMm: 0 }, 120);
+    expect(at()).toBeCloseTo(0.4, 3);
+    step({ climbedMm: 10 }, 20);
+    const up = at();
+    expect(up).toBeGreaterThan(0.45);
+    step({ climbedMm: 0 }, 60);
+    expect(at()).toBeCloseTo(up, 6);
+    step({ climbedMm: -10 }, 20);
+    expect(at()).toBeCloseTo(0.4, 3);
+    step({ climbedMm: -10 }, 20);
+    expect(at()).toBeCloseTo(up, 3);
+    step({}, 200);
+    expect(step({}).fold_q).toBeCloseTo(0, 3);
+  });
+
   it("stands, walks by distance covered, and flies, easing from one to the next", () => {
     const step = gaitOf(worn(flap));
     expect(step({}, 60).fold_q).toBeCloseTo(0, 3);

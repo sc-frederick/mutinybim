@@ -1280,12 +1280,12 @@ export interface PartAvatarSpec {
   readonly hands?: { readonly hand: string; readonly sleeve?: string };
   /** What it does, by when. Each is one pose held, or several gone through in order and round again. Absent: it glides. */
   readonly motions?: readonly {
-    /** `still`: always, under the others. `walk`, `crouch`, `air` (a jump or a flight). `use`: over them all while the wearer reaches for something, so name only the arm. */
+    /** `still`: always, under the others. `walk`, `crouch`, `air` (a jump or a flight), `climb`. `use`: over them all while the wearer reaches for something, so name only the arm. */
     readonly when: AvatarMotionKind;
     readonly poses: readonly { readonly name?: string; readonly values: Readonly<Record<string, number>> }[];
     /** One time round, by the clock. */
     readonly seconds?: number;
-    /** One time round, by the ground covered. */
+    /** One time round, by the ground covered; for `climb`, by the height gained. */
     readonly stride?: Length;
   }[];
 }

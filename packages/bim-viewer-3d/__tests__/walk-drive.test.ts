@@ -1245,7 +1245,7 @@ describe("a seat that moves, and wheels that turn", () => {
     expect(seat?.eyes.distanceTo(top)).toBeLessThan(0.01);
   });
 
-  it("turns and steers its wheels for the driver and for whoever watches, and says nothing of it", () => {
+  it("turns and steers its wheels for the driver and for whoever watches, and saves nothing of it", () => {
     const ana = yard([], { drive: WHEELS });
     const before = ana.model();
     ana.use();
@@ -1254,27 +1254,57 @@ describe("a seat that moves, and wheels that turn", () => {
     for (let i = 0; i < 18; i++) { ana.tick(0.08, "W", "A"); said.push(wire([ana.play.said()])); }
     expect(wheel(ana).steer).toBe(30);
     expect(wheel(ana).rolled).toBeGreaterThan(0);
-    expect(JSON.stringify(said)).not.toMatch(/rolled|steer/);
+    // How far they rolled, whoever watches sees for themselves.
+    expect(JSON.stringify(said)).not.toMatch(/rolled/);
     expect(ana.model()).toBe(before);
     ana.tick(0.5, "Space");
     expect(wheel(ana).steer).toBe(0);
+    const stopped = wire([ana.play.said()]);
 
-    const ben = yard([], { drive: WHEELS });
-    let most = 0;
-    let turned = false;
-    for (const states of said) {
-      const was = wheel(ben).rolled;
-      ben.play.hear(states, { connection: "ana", name: "Ana" });
-      ben.tick(0.08);
-      most = Math.max(most, wheel(ben).steer);
-      turned ||= wheel(ben).rolled !== was;
+    // A version that doesn't say how it is steered leaves it to be read from how it turned.
+    const older = said.map((states) => states.map(({ drive, ...state }) => ({ ...state, ...(drive ? { drive: { ...drive, steer: undefined } } : {}) })));
+    for (const heard of [said, older]) {
+      const ben = yard([], { drive: WHEELS });
+      let most = 0;
+      let turned = false;
+      for (const states of heard) {
+        const was = wheel(ben).rolled;
+        ben.play.hear(states, { connection: "ana", name: "Ana" });
+        ben.tick(0.08);
+        most = Math.max(most, wheel(ben).steer);
+        turned ||= wheel(ben).rolled !== was;
+      }
+      expect(most).toBeGreaterThan(20);
+      expect(turned).toBe(true);
+      ben.play.hear(heard === said ? stopped : [], { connection: "ana", name: "Ana" });
+      ben.tick(1.5);
+      expect(wheel(ben).steer).toBe(0);
+      // At rest it asks for no more drawing.
+      expect(ben.play.step(0.02, ben.walk, ben.camera)).toBe(false);
     }
-    expect(most).toBeGreaterThan(20);
-    expect(turned).toBe(true);
+  });
+
+  it("shows whoever watches a wheel held over at a standstill, and straight again once it is let go or they leave", () => {
+    const ana = yard([], { drive: WHEELS });
+    ana.use();
+    ana.tick(0.5);
+    const legs = ([["A"], ["D"], [], ["A"]] as const).map((keys) => Array.from({ length: 18 }, () => {
+      ana.tick(0.08, ...keys);
+      return wire([ana.play.said()]);
+    }));
+    const ben = yard([], { drive: WHEELS });
+    const at = legs.map((leg) => {
+      for (const states of leg) {
+        ben.play.hear(states, { connection: "ana", name: "Ana" });
+        ben.tick(0.08);
+      }
+      return wheel(ben).steer;
+    });
+    expect(at).toEqual([30, -30, 0, 30]);
+    expect(wheel(ben).rolled).toBe(0);
+    ben.play.left("ana");
     ben.tick(1.5);
     expect(wheel(ben).steer).toBe(0);
-    // At rest it asks for no more drawing.
-    expect(ben.play.step(0.02, ben.walk, ben.camera)).toBe(false);
   });
 
   it("turns a hand with the wheel its grip is on, and keeps the other with the seat", () => {
