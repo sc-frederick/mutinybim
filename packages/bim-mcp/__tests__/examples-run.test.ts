@@ -359,6 +359,30 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(value<{ room: string }[]>("Rooms that lose service").length).toBeGreaterThan(0);
   }, 120_000);
 
+  // G-057's asset basis note sends a person here, and G-059 is already the Receiving Hall sheet.
+  it("asset-generation runs on the Showcase, puts its plan on a new sheet and leaves the Receiving Hall sheet as it was", async () => {
+    const start = freshShowcase();
+    const hall = start.elements["sheet-g059-receiving-hall"];
+    expect(hall).toMatchObject({ kind: "sheet", number: "G-059" });
+    const run = await runScriptThroughCoreTools(start, KIT_EXAMPLE_SOURCES["asset-generation"] ?? "", { repoRoot: REPO_ROOT, apply: true });
+    expect(run.preview).toMatchObject({ status: "previewed" });
+    expect(run.preview?.kernel_code).toBeUndefined();
+    expect(run.ok).toBe(true);
+    const made = ofKind(run.model, "sheet").filter((s) => !(s.id in start.elements));
+    expect(made).toHaveLength(1);
+    expect(made[0]).toMatchObject({ number: "G-060", title: "Asset generation proof" });
+    const sheet = buildSheetSceneFor(run.model, made[0]!.id, { projectName: "Showcase" });
+    const labels = sheet.primitives.flatMap((p) => p.kind === "text" ? [p.text] : []);
+    for (const prefix of ["G-X", "G-Y", "D-X", "D-Y"]) {
+      for (const n of [1, 2, 3, 4]) expect(labels).toContain(`${prefix}${n}`);
+    }
+    // The original uncropped plan also printed the existing building's grids and fixtures.
+    expect(labels).not.toContain("GRID A");
+    expect(labels).not.toContain("WC-1");
+    expect(run.model.elements["sheet-g059-receiving-hall"]).toEqual(hall);
+    expect(ofKind(run.model, "sheet").filter((s) => field(s, "number") === "G-059")).toHaveLength(1);
+  }, 120_000);
+
   it("standby-sources declares a generic inverter without inventing any connected load", async () => {
     const run = await runScriptThroughCoreTools(freshShowcase(), KIT_EXAMPLE_SOURCES["standby-sources"] ?? "", {
       repoRoot: REPO_ROOT, apply: true, values: { declareInverter: true },
