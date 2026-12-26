@@ -1,3 +1,4 @@
+import { hiddenById } from "../categories/element";
 import { categoryLook } from "../categories/resolve";
 import { activeCategoryRegistry, draftingCategoryId, type CategoryRegistry } from "../categories/registry";
 import { annotationWindow, inAnnotationWindow, type AnnotationWindow } from "../drawing/annotation-window";
@@ -109,7 +110,7 @@ export function keynoteTagFilter(model: ModelState, view: ViewElement): (tag: Ta
 
 /**
  * Whether a view prints a tag placed in it: the one rule for the drawing, the plan report and the keynote list. The
- * tag's own category, the "Placed tags" switch, the annotation crop, and a keynote tag's element all have a say. A
+ * tag's own visibility and category, the "Placed tags" switch, the annotation crop, and a keynote tag's element all have a say. A
  * plan also leaves off some tags with what they are on (`planTagDrawn`).
  */
 export function placedTagFilter(model: ModelState, view: ViewElement, window: AnnotationWindow): (item: DrawingItem) => boolean {
@@ -117,6 +118,7 @@ export function placedTagFilter(model: ModelState, view: ViewElement, window: An
   const placedTagsShow = categoryLook(view, "explicit_tags").visible;
   const cropped = view.props?.cropView !== false && view.props?.annotationCrop === true;
   return (item) => {
+    if (hiddenById(view.props, item.id)) return false;
     const at = item.points[0];
     if (!at || (cropped && !inAnnotationWindow(window, at))) return false;
     if (!categoryLook(view, draftingCategoryId(categoryOf(item))).visible) return false;
