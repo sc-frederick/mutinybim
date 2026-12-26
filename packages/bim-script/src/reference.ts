@@ -4228,6 +4228,7 @@ export interface ResizeRunsOptions {
   /** Where a neighbour keeps its size. { family: "duct.transition.eccentric", params: { flat: "top" } } keeps that side flat and moves the resized pieces onto its shifted centreline. */
   readonly transition?: Extract<EditCommand, { type: "resize_stretch" }>["transition"];
   readonly slideHosted?: boolean;
+  readonly keepMaterial?: boolean;
   /** Swap the part at the end of the run for a type whose neck takes the new size, in the same edit (no transition). */
   readonly retypeEnd?: { readonly part: string; readonly type: string };
   readonly id?: string;

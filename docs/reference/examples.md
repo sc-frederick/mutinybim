@@ -6791,7 +6791,7 @@ export default defineScript({
 
 ## DWV material transition
 
-Routes a 2 in. PVC drain and changes its middle 800 mm to cast iron at the same size, with a no-hub transition coupling named for each end (routes.resize with transition: { family: "dwv.transition_coupling" }). Set coupling off to read the refusal, which says a material change needs a transition fitting made for that pair. The router never picks a material-change fitting for you, and a coupling is made for one pair of materials at one size.
+Routes a 2 in. PVC drain and changes its middle 800 mm to cast iron at the same size, with a no-hub transition coupling named for each end (routes.resize with transition: { family: "dwv.transition_coupling" }). Then resizes the whole drain to 3 in. with keepMaterial, so the PVC stays PVC and the cast iron stays cast iron. Set coupling off to read the refusal, which says a material change needs a transition fitting made for that pair. The router never picks a material-change fitting for you, and a coupling is made for one pair of materials at one size.
 
 Run it: `npm run example -- dwv-material-transition`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/dwv-material-transition.ts`](../../packages/bim-script/examples/dwv-material-transition.ts).
 
@@ -6830,6 +6830,13 @@ export default defineScript({
       size: routes.pipe(units.in(2), "cast_iron"),
       ...(coupling ? { transition: { family: "dwv.transition_coupling" } } : {}),
     });
+
+    // Then the whole drain goes up to 3". `keepMaterial` changes only the size: the PVC stays PVC and the
+    // cast iron stays cast iron, and both couplings take the new size.
+    if (coupling) {
+      const drain = ctx.model.ofKind("run_segment").filter((s) => s.systemId === system.id).map((s) => s.id);
+      routes.resize(ctx, { id: "demo-dwv-mat-3", segments: drain, size: routes.pipe(units.in(3), "pvc"), keepMaterial: true });
+    }
 
     ctx.note({ publicNote: "A cast iron stretch in a PVC drain, joined at each end by a named no-hub transition coupling. Check the coupling's listing and both pipe standards." });
     ctx.label("PVC drain with a cast iron stretch and two transition couplings");

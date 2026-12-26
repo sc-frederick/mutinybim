@@ -388,6 +388,8 @@ export interface ResizeRunsOptions {
   readonly transition?: Extract<Command, { type: "resize_stretch" }>["transition"];
   /** Pipe: slide hosted fittings (branch tees and wyes, valves, cleanouts) the least they need to clear the fittings beside them at the new size. */
   readonly slideHosted?: boolean;
+  /** Pipe: change only the size. Each piece keeps its own material and spec, and the material in `size` is ignored. */
+  readonly keepMaterial?: boolean;
   /**
    * Swap the part at the end of the resized run for another type in the same
    * edit: a grille or diffuser whose neck takes the new size. The part keeps
@@ -400,7 +402,7 @@ export interface ResizeRunsOptions {
 }
 
 const RESIZE_OPTIONS = knownOptionKeys<ResizeRunsOptions>({
-  segments: true, size: true, from: true, to: true, transition: true, slideHosted: true, retypeEnd: true, id: true,
+  segments: true, size: true, from: true, to: true, transition: true, slideHosted: true, keepMaterial: true, retypeEnd: true, id: true,
 });
 
 export interface SlopeRunOptions {
@@ -742,6 +744,7 @@ export const routes = {
       ...(opts.from !== undefined ? { fromMm: mm(opts.from, "Stretch start") } : {}),
       ...(opts.to !== undefined ? { toMm: mm(opts.to, "Stretch end") } : {}),
       ...(opts.transition !== undefined ? { transition: opts.transition } : {}),
+      ...(opts.keepMaterial !== undefined ? { keepMaterial: opts.keepMaterial } : {}),
       ...(opts.slideHosted !== undefined ? { slideHosted: opts.slideHosted } : {}),
       ...(retype !== undefined ? { retypeEnd: { partId: retype.part, ...partTypeRef(ctx, retype.type, "routes.resize retypeEnd") } } : {}),
     });
