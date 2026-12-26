@@ -53,6 +53,7 @@ import { kernelToScene, MM, sceneToKernel, sceneToPoint, type Mat4Rows, type Vec
 import { placeReference } from "./reference-placement";
 import { robustCore } from "./framing";
 import { solidsTopMm } from "./live-view";
+import { GROUP_STYLE } from "./group-style";
 import { DEFAULT_ELEVATIONS, elementSolids, modelSolids, partBodySolids, partFeatureSolids, partPlace, partTypeMeshes, routeJoinSolids, type ElevationRules, type RenderGroup, type Solid } from "./native-geometry";
 import { DrawMeshes } from "./draw-meshes";
 import { batchMeshSolids, batchOwnerAt, type MeshBatch } from "./mesh-batches";
@@ -213,25 +214,6 @@ export interface ViewerOptions {
   /** Told once for each picture that can't be drawn, and why. */
   readonly onPictureProblem?: (ref: PictureRef, why: string) => void;
 }
-
-const GROUP_STYLE: Record<RenderGroup, { color: number; roughness: number; metalness: number; opacity?: number }> = {
-  duct: { color: 0x2f7fd8, roughness: 0.45, metalness: 0.35 },
-  duct_fitting: { color: 0x2569b8, roughness: 0.45, metalness: 0.35 },
-  terminal: { color: 0xe9eef5, roughness: 0.6, metalness: 0.1 },
-  equipment: { color: 0xb8c2cc, roughness: 0.24, metalness: 0.82 },
-  pipe: { color: 0x2ea86b, roughness: 0.4, metalness: 0.3 },
-  electrical: { color: 0xd9a21b, roughness: 0.5, metalness: 0.2 },
-  sprinkler: { color: 0xd8463b, roughness: 0.45, metalness: 0.3 },
-  wall: { color: 0xdedbd5, roughness: 0.9, metalness: 0 },
-  slab: { color: 0xc9c6c0, roughness: 0.95, metalness: 0 },
-  structure: { color: 0x9aa3ab, roughness: 0.8, metalness: 0.1 },
-  riser: { color: 0x7a5bd8, roughness: 0.45, metalness: 0.3 },
-  furnishing: { color: 0xb59a7a, roughness: 0.85, metalness: 0 },
-  insulation: { color: 0xe8d9a8, roughness: 0.95, metalness: 0, opacity: 0.35 },
-  mounting_plane: { color: 0x8fb3d9, roughness: 0.9, metalness: 0, opacity: 0.25 },
-  filler: { color: 0x3c3a37, roughness: 0.42, metalness: 0.32 },
-  glazing: { color: 0x7ba9c4, roughness: 0.06, metalness: 0.28, opacity: 0.36 },
-};
 
 /** Plan symbols sit this far under the cut, so the cut never clips them. */
 const PLAN_SYMBOL_BELOW_CUT_MM = 50;

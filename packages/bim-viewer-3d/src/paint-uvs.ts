@@ -120,3 +120,41 @@ export function laidUVs(pieces: readonly PaintSurface[], textures: MaterialTextu
   if (!uvs) byKey.set(key, (uvs = paintUVs(pieces, textures)));
   return uvs;
 }
+
+/** One side of a shape as a sheet laid "once" on it is seen: its real size, and what of the sheet lands on something. */
+export interface PaintSide {
+  readonly widthMm: number;
+  readonly heightMm: number;
+  /** x, y for each triangle corner, 0 to 1 from the sheet's top left. */
+  readonly outline: Float32Array;
+}
+
+/** The side of the largest piece facing `side`, for something to draw it on. Null when no piece faces that way. Grows with the triangles. */
+export function paintSide(pieces: readonly PaintSurface[], side: (typeof FACES)[number]): PaintSide | null {
+  let best: PaintSide | null = null;
+  const face = FACES.indexOf(side);
+  for (const { positions: p, indices } of pieces) {
+    const at: number[] = [];
+    let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
+    for (let t = 0; t + 2 < indices.length; t += 3) {
+      const [a = 0, b = 0, c = 0] = [indices[t], indices[t + 1], indices[t + 2]].map((i) => (i ?? 0) * 3);
+      const ax = p[a] ?? 0, ay = p[a + 1] ?? 0, az = p[a + 2] ?? 0;
+      const ux = (p[b] ?? 0) - ax, uy = (p[b + 1] ?? 0) - ay, uz = (p[b + 2] ?? 0) - az;
+      const vx = (p[c] ?? 0) - ax, vy = (p[c + 1] ?? 0) - ay, vz = (p[c + 2] ?? 0) - az;
+      if (faceOf(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) !== face) continue;
+      for (const i of [a, b, c]) {
+        const x = p[i] ?? 0, y = p[i + 1] ?? 0, z = p[i + 2] ?? 0;
+        const u = uOf(face, x, y), v = vOf(face, x, z);
+        at.push(u, v);
+        u0 = Math.min(u0, u);
+        u1 = Math.max(u1, u);
+        v0 = Math.min(v0, v);
+        v1 = Math.max(v1, v);
+      }
+    }
+    const widthMm = u1 - u0, heightMm = v1 - v0;
+    if (!(widthMm > 0 && heightMm > 0) || (best && widthMm * heightMm <= best.widthMm * best.heightMm)) continue;
+    best = { widthMm, heightMm, outline: Float32Array.from(at, (n, i) => (i % 2 ? (v1 - n) / heightMm : (n - u0) / widthMm)) };
+  }
+  return best;
+}

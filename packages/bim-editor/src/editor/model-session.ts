@@ -645,6 +645,10 @@ export class ModelSession {
   private readonly undoing = new Map<string, { readonly direction: 'undo' | 'redo'; readonly label: string }>()
   /** Idempotency keys submitted by this session so own edits settle onto the undo stack even across socket reconnects. */
   private readonly sentKeys = new Set<string>()
+  /** Who waits to hear how an edit went, by its request key (`submitAndHear`). */
+  private readonly hearing = new Map<string, (refused: string | null) => void>()
+  /** Who is sending one now, and the answers that come before its key is known. */
+  private hearNext: { readonly hear: (refused: string | null) => void; readonly early: Map<string, string | null> } | null = null
   private placement: PlacementSpec | null = null
   private moving: { readonly ids: readonly string[]; readonly levelId: string; readonly from: Vec2; readonly elevationMm: number; host?: PartHost; delta: Vec2 | null } | null = null
   private targets: { readonly view: ModelState; readonly levelId: string; readonly exclude: string; readonly list: SnapTarget[] } | null = null
@@ -765,7 +769,7 @@ export class ModelSession {
     private readonly capabilities?: EditorHostCapabilities | null,
     private readonly visualAssetDecoderConfig?: VisualAssetDecoderConfig,
     /** Reads a picture file of the project, for what is painted on its parts. */
-    private readonly readPicture?: (fileId: string, signal: AbortSignal) => Promise<Uint8Array>,
+    readonly readPicture?: (fileId: string, signal: AbortSignal) => Promise<Uint8Array>,
   ) {}
 
   /** Why linked models can't be shown here, in words a person can act on. */
@@ -1854,6 +1858,12 @@ export class ModelSession {
       if (res.ok) {
         this.predictedIds.set(res.request.idempotencyKey, ids)
         this.sentKeys.add(res.request.idempotencyKey)
+        if (this.hearNext) {
+          const { hear, early } = this.hearNext
+          const answer = early.get(res.request.idempotencyKey)
+          if (answer === undefined) this.hearing.set(res.request.idempotencyKey, hear)
+          else hear(answer)
+        }
       } else if (
         res.error.code === 'forbidden' &&
         /Strict provenance enforcement refused/i.test(res.error.message) &&
@@ -3045,6 +3055,12 @@ export class ModelSession {
     })
   }
 
+  private tellHearer(key: string, refused: string | null) {
+    this.hearing.get(key)?.(refused)
+    this.hearing.delete(key)
+    this.hearNext?.early.set(key, refused)
+  }
+
   private settleOutcome(request: CommandRequest, outcome: CommitOutcome, recovered = false) {
     const sentHere = this.sentKeys.delete(request.idempotencyKey)
     const mine = request.actor.id === this.actor.id && (sentHere || request.clientSessionId === this.client?.clientSessionId)
@@ -3075,8 +3091,10 @@ export class ModelSession {
       this.events.onActivity(recovered ? `Your change wasn’t saved to ${copyName}.` : notUnderstood ? message : `Your change wasn't saved. ${message}`)
       this.events.onRefused?.(message)
       this.emitUndoState()
+      this.tellHearer(request.idempotencyKey, message)
       return
     }
+    this.tellHearer(request.idempotencyKey, null)
     if (!mine) return
     if (recovered) this.events.onActivity(`Saved to ${copyName} at revision ${outcome.revision}.`)
     // A shortcut must never re-enable unattended work. Change the rule explicitly on Main.
@@ -5488,6 +5506,19 @@ export class ModelSession {
     return this.submitCommand({ type: 'save_part_types', label: `Save ${kernel.partGroupName(definition)}`, types }, `Save ${kernel.partGroupName(definition)}`)
   }
 
+  /**
+   * `submitCommand` for something that must not be lost: answers once the
+   * model server has, null when it is saved, else why it was refused.
+   */
+  submitAndHear(command: Command, undoLabel?: string): Promise<string | null> {
+    return new Promise((hear) => {
+      this.hearNext = { hear, early: new Map() }
+      const refused = this.submitCommand(command, undoLabel)
+      this.hearNext = null
+      if (refused !== null) hear(refused)
+    })
+  }
+
   submitCommand(command: Command, undoLabel?: string): string | null {
     const kernel = this.kernel
     const client = this.client
@@ -5627,6 +5658,8 @@ export class ModelSession {
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    for (const hear of this.hearing.values()) hear('The model was closed before it answered.')
+    this.hearing.clear()
     this.abortInFlightReferences()
     for (const request of this.unplacedReads.values()) request.abort()
     this.unplacedReads.clear()

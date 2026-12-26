@@ -19,6 +19,7 @@ import {
   partDefinition,
   paramValue,
   paintPart,
+  partFinishes,
   partMaterialSchema,
   partModelSchema2,
   type PaintWhere,
@@ -1242,12 +1243,6 @@ export interface PartMaterialSpec extends MaterialSpec {
 }
 
 const PAINT_WHERE_OPTIONS = knownOptionKeys<PaintWhere>({ bodies: true, replaces: true });
-
-/** The materials a part type's solids name now. */
-function partFinishes({ geometry, model }: PartTypeDefinition): string[] {
-  const solids: readonly object[] = [...geometry, ...(model?.features ?? [])];
-  return [...new Set(solids.flatMap((s) => ("material" in s && typeof s.material === "string" ? [s.material] : [])))];
-}
 
 const PART_MATERIAL_SPEC_OPTIONS = knownOptionKeys<PartMaterialSpec>({ id: true, name: true, ...MATERIAL_SPEC_OPTIONS });
 
@@ -2752,7 +2747,7 @@ export const parts = {
   /**
    * Gives a part type or an avatar already in the model a finish of its own:
    * a colour, a painted logo, a picture, wear. `bodies` and `replaces` choose
-   * the solids; without them all take it. Every placed part of the type and
+   * the solids (`replaces: null`: those with no material); without them all take it. Every placed part of the type and
    * everyone who wears it shows it, and it is one undo step.
    */
   paint(ctx: ScriptContext, partTypeRef: string, spec: PartMaterialSpec, where: PaintWhere = {}): { readonly typeId: string; readonly material: string } {
@@ -2763,7 +2758,7 @@ export const parts = {
       const painted = paintPart(type.definition, material, where);
       if (!painted) {
         const bodies = type.definition.model && "bodies" in type.definition.model ? type.definition.model.bodies.map((b) => b.id) : [];
-        throw new Error(`No solid of ${type.id} matches. Its bodies: ${bodies.join(", ") || "none, so leave bodies out"}. Its materials: ${partFinishes(type.definition).join(", ") || "none"}.`);
+        throw new Error(`No solid of ${type.id} matches. Its bodies: ${bodies.join(", ") || "none, so leave bodies out"}. Its materials: ${partFinishes(type.definition).map((f) => f ?? "null (solids with none)").join(", ")}.`);
       }
       return { typeId: type.id, definition: painted };
     });

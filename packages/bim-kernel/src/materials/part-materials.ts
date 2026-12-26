@@ -94,10 +94,10 @@ export function picturesLeftWords(pictures: number): string {
   return pictures === 1 ? " Its picture stays in this project, so copies elsewhere show the color under it." : ` Its ${pictures} pictures stay in this project, so copies elsewhere show the color under them.`;
 }
 
-/** Which solids of a part take a finish: those of these bodies, those that wear this material now, or both. Absent: all of them. */
+/** Which solids of a part take a finish: those of these bodies, those that wear this material now (null: those with none of their own), or both. Absent: all of them. */
 export interface PaintWhere {
   readonly bodies?: readonly string[];
-  readonly replaces?: string;
+  readonly replaces?: string | null;
 }
 
 /** The features a body is made of, with those its patterns and mirrors repeat: a copy has its source's finish. */
@@ -125,7 +125,7 @@ export function paintPart(definition: PartTypeDefinition, material: PartMaterial
   const within = where.bodies && (model ? bodyFeatures(model, where.bodies) : new Set<string>());
   let found = 0;
   const takes = (now: string | undefined) => {
-    const yes = where.replaces === undefined || now === where.replaces;
+    const yes = where.replaces === undefined || (now?.trim() || null) === where.replaces;
     if (yes) found++;
     return yes;
   };
