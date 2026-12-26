@@ -425,6 +425,17 @@ export function seat(result: THREE.Quaternion, kind: HandShapeKind, now: GripNow
   return result.setFromRotationMatrix(basis.makeBasis(X, Y, Z));
 }
 
+/** Which way an open hand sits on an arm held out toward something it isn't on: fingers along the arm, bent back by this much for each metre of it, the back of the hand up and out. */
+export function openHand(result: THREE.Quaternion, forearm: THREE.Vector3, up: THREE.Vector3, side: number, back: number): THREE.Quaternion {
+  over.copy(up);
+  over.x += side * 0.5;
+  square(Z, over, forearm, up);
+  Y.copy(forearm).addScaledVector(Z, back).normalize();
+  X.crossVectors(Y, Z).normalize();
+  Z.crossVectors(X, Y);
+  return result.setFromRotationMatrix(basis.makeBasis(X, Y, Z));
+}
+
 /** How much of the forearm's direction lies in the palm's own plane, from 0 to 1, for a slant to help all it can. */
 const SLANT_HELPS = 0.85;
 const turnBack = new THREE.Quaternion();
