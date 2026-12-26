@@ -5,7 +5,7 @@ import { organizationDisplay, organizationStanding, levelElements, viewFloor, ow
 export { leftOutOfDisciplineView, viewLevelElements, visibleViewLevelElements, planHeightRange, planViewRangeExcludes, planCutLeavesOut, planAutoTopLimitForLevels, planReachRange, otherLevelElementsInRange, planTagDrawn } from "./view-visibility";
 import { elevationText, lengthText, paperSizeText, unitSystemOf, type UnitSystem } from "../display-units";
 import { activeCategoryRegistry, isRepetitiveDevicePartCategory, type CategoryRegistry } from "../categories/registry";
-import { activePackSet, withModelStatePacks } from "../packs/scope";
+import { activePackSet, modelInForce, withModelInForce, withModelStatePacks } from "../packs/scope";
 import type { PackSet } from "../packs/set";
 import { registerRevisionCarry } from "../revision-carry";
 import { disciplineCovers, disciplineListCovers } from "../disciplines/registry";
@@ -103,6 +103,7 @@ import { resolvePartPlan } from "./part-outline";
 import { PartLabelIndex, drawPartClearancesBatch, drawPartSymbol, drawRunFitting, drawRunSegment, drawsCentreline, isSingleLineRun, partPlanOutline, systemLine, type BatchedClearanceZone, type PartLabelBox, type TextDrawStyle } from "./runs";
 import { partClearances } from "../spatial";
 import { clearanceLabel } from "../part-model/clearance";
+import { importedBodiesEpoch } from "../part-model/bodies";
 import { textUnderColour } from "./text-over-colour";
 import { flexPlanPoints, flexPoints } from "../routing/flex";
 import { INSULATION_DASH, insulationSectionCuts } from "./insulation";
@@ -4117,6 +4118,8 @@ interface SheetBaseCacheEntry {
   readonly settings: ModelState["settings"];
   readonly categories: CategoryRegistry;
   readonly packs: PackSet;
+  /** Which imported shapes were loaded when it was drawn: a file can arrive with no change to the model. */
+  readonly importedBodies: string;
   readonly dependsOn: (elementId: string, el: BimElement | undefined) => boolean;
   readonly scene: SheetScene;
 }
@@ -4426,6 +4429,7 @@ function buildSheetBaseSceneInScope(
   if (!stored || stored.kind !== "sheet" || stored.deleted) throw new Error(`Sheet ${sheetId} does not exist`);
   const categories = activeCategoryRegistry();
   const packs = activePackSet();
+  const importedBodies = importedBodiesEpoch();
   const sourceKey = linked3dKey(opts.linked3d);
   let perSheet = sheetBaseCache.get(model.elements);
   const existing = perSheet?.get(sheetId);
@@ -4440,6 +4444,7 @@ function buildSheetBaseSceneInScope(
         e.settings === model.settings &&
         e.categories === categories &&
         e.packs === packs &&
+        e.importedBodies === importedBodies &&
         e.frozenBlocks === opts.frozenBlocks &&
         e.linked3dKey === sourceKey &&
         backgroundsEqual(e.backgrounds, opts.backgrounds) &&
@@ -4471,6 +4476,7 @@ function buildSheetBaseSceneInScope(
     settings: model.settings,
     categories,
     packs,
+    importedBodies,
     dependsOn: sheetDependsOn(model, sheetId, { includeMarkups: false }),
     scene,
   };
@@ -4597,6 +4603,7 @@ export function planPrintedText(model: ModelState, rawView: ViewElement, assumeT
  * previews). `opts.linked3d`: linked models drawn as context in a saved 3D view.
  */
 export function buildViewScene(model: ModelState, viewId: string, backgrounds: readonly SheetReference[] = [], opts: { readonly linked3d?: readonly LinkedSurfaceSource[] } = {}): { scene: SheetScene; frame: ViewFrame } {
+  if (model.modelId && model.modelId !== modelInForce()) return withModelInForce(model.modelId, () => buildViewScene(model, viewId, backgrounds, opts));
   const rawView = model.elements[viewId];
   if (!rawView || rawView.kind !== "view" || rawView.deleted) throw new Error(`View ${viewId} does not exist`);
   const view = resolveViewElement(model.elements, rawView);
