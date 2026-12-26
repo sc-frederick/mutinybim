@@ -359,19 +359,33 @@ Typed wrapper for vertical plumbing stacks (sanitary, vent, storm, and condensat
 manageStack(ctx: ScriptContext, spec: ManageStackSpec): ManageStackResult
 ```
 
-Topics: plumbing, stack, vertical stack, riser, name stack, edit stack, soil stack, vent stack, condensate, condensate stack
+Topics: plumbing, stack, vertical stack, riser, name stack, edit stack, soil stack, vent stack, storm stack, sanitary stack, CD stack, condensate, condensate stack
 
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+/** Compare Stacks on Showcase P-001 or name a condensate stack in a new model. */
+import { building, defineScript, plumbing, routes, units } from "@permitzip/bim-script";
+
 export default defineScript({
   kind: "route",
-  reads: { levels: true },
+  // Reading all runs and parts includes the load points and catalog entries used to total DFU.
+  reads: { levels: true, kinds: ["run_segment", "run_fitting", "part", "mep_system", "vertical_run", "space", "room"] },
   parameters: {},
   run(ctx) {
-    const stack = routes.along(ctx, { level: "L1", domain: "pipe", size: routes.pipe(units.in(4), "cast_iron"), system: { id: "san-1", kind: "sanitary", name: "Sanitary" }, height: units.ft(-1), points: [{ x: units.ft(5), y: units.ft(5), height: units.ft(-1) }, { x: units.ft(5), y: units.ft(5), height: units.ft(14) }] });
-    plumbing.manageStack(ctx, { action: "name", pipeId: stack.segment(1), number: "S-1", name: "Core Soil Stack", serves: "Restrooms" });
+    if (ctx.model.revision === 0 && ctx.model.ofKind("run_segment").length === 0) {
+      const level = building.level(ctx, { name: "Level 1", elevation: units.ft(0) });
+      const stack = routes.along(ctx, {
+        level, domain: "pipe", size: routes.pipe(units.in(1.5), "copper"),
+        system: { id: "sys-cd", kind: "condensate", name: "Condensate drain" },
+        height: units.ft(2),
+        points: [2, 16].map((z) => ({ x: units.ft(5), y: units.ft(8), height: units.ft(z) })),
+      });
+      plumbing.manageStack(ctx, { action: "name", pipeId: stack.segment(1), number: "CD-1", name: "AHU condensate" });
+      ctx.note({ publicNote: "Demonstrate the CD tag on a synthetic condensate stack." });
+    }
+    const result = plumbing.manageStack(ctx, { action: "list" });
+    ctx.report("Plumbing stacks", result.stacks ?? []);
   },
 });
 ```

@@ -1217,6 +1217,28 @@ describe("examples: every showcase script runs through the core tools", () => {
     } }]);
   }, 120_000);
 
+  it("condensate-stack names CD-1 on a blank model and only lists it on a second run", async () => {
+    const fresh = await run("condensate-stack");
+    expect(fresh.report?.[0]?.value).toMatchObject([{ number: "CD-1", tag: '1-1/2"//CD//CD-1' }]);
+    const again = await runExample(KIT_EXAMPLE_SOURCES["condensate-stack"] ?? "", {
+      repoRoot: REPO_ROOT, start: fresh.model,
+    });
+    expect(again.steps).toBe(0);
+    expect(again.report).toEqual(fresh.report);
+  }, 120_000);
+
+  it("condensate-stack lists Showcase stacks with their fixture loads and makes no edits", async () => {
+    const demo = await runExample(KIT_EXAMPLE_SOURCES["condensate-stack"] ?? "", {
+      repoRoot: REPO_ROOT, start: freshShowcase(),
+    });
+    expect(demo.steps).toBe(0);
+    // Each P-111 stack carries two 4 DFU water closets, one on each floor.
+    expect(demo.report?.[0]?.value).toEqual(expect.arrayContaining(
+      ["a", "b", "c"].map((suffix) => expect.objectContaining({
+        stack_id: `stack-p109-${suffix}`, pipe_id: expect.any(String), dfu_at_base: 8,
+      })),
+    ));
+  }, 120_000);
   it("typed-detail-lengths keeps both zeroes in the saved endpoints", async () => {
     const { model } = await run("typed-detail-lengths");
     expect(model.elements["length-150"]).toMatchObject({ shape: "line", points: [{ x: 0, y: 0 }, { x: 150, y: 0 }] });
