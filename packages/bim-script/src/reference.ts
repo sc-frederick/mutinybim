@@ -8850,6 +8850,10 @@ export interface CivilSitePlanGraphicsSpec {
   readonly mode?: CivilSitePlanMode; readonly maskBuildingInterior?: boolean;
   readonly showMetesAndBounds?: boolean; readonly showParkingStriping?: boolean; readonly showSweptPath?: boolean;
   readonly escStageId?: string; readonly showLegend?: boolean;
+  /** Zone fills, outlines, hatch lines and zone labels on this view. Each defaults to true. */
+  readonly showFills?: boolean; readonly showOutlines?: boolean; readonly showHatching?: boolean; readonly showZoneLabels?: boolean;
+  /** Per-zone line colour (#rrggbb) and weight on this view, over the class's categoryOverrides. */
+  readonly zoneStyles?: Readonly<Record<string, { readonly colour?: string; readonly weight?: "thin" | "medium" | "wide" | "heavy" }>>;
   /** Flat slab whose top is the finished floor. Pass null to clear the selection. */
   readonly finishedFloorSlabId?: string | null;
   /** "datum" reads a tied vertical datum. "project" (default) reads project elevations. */

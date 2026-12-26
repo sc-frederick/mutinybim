@@ -1329,6 +1329,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["civil", "grading plan", "vertical datum", "navd88", "datum elevations", "project elevations", "project base elevation", "contours", "contour labels", "ffe", "finished floor elevation", "spot grades", "site plan graphics", "civilSite", "setSitePlanGraphics", "benchmark"],
   },
   {
+    name: "civil-site-graphics",
+    title: "Civil site-plan colour and graphics controls",
+    builds: "Two civil site plans of one parcel on sheet C-110: the standard overlay, and coloured parcel and setback lines with contours, fills, hatching and zone labels hidden (civil.setSitePlanGraphics switches and zoneStyles, category overrides for colour and line weight, and a coloured drafting line).",
+    topics: ["civil", "site plan", "colour", "color", "line weight", "parcel colour", "contours", "fills", "hatching", "civil graphics", "coloured lines", "drafting colour", "civilSite", "categoryOverrides", "setSitePlanGraphics"],
+  },
+  {
     name: "fuel-gas-hybrid-pressure",
     title: "Fuel gas (hybrid 2 psi / 7 in. w.c.)",
     builds: "A commercial kitchen and mechanical room supplied at 2 psi natural gas through a line pressure regulator to 7 in. w.c. appliances, with shutoff valve, drip leg, combustion exhaust/intake venting, IFGC 2021 zone-by-zone gas sizing, and a plan, live riser diagram, and gas schedules on sheet P-401.",

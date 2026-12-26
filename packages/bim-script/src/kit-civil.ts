@@ -621,9 +621,22 @@ export interface CivilSitePlanGraphicsSpec {
   readonly elevations?: "datum" | "project";
   /** Flat slab whose top is the finished floor. Omit to keep the current selection or pass null to clear it. */
   readonly finishedFloorSlabId?: string | null;
+  /** Draw zone fills and shading. Default true. */
+  readonly showFills?: boolean;
+  /** Draw zone outlines, the parcel boundary included. Default true. */
+  readonly showOutlines?: boolean;
+  /** Draw zone hatching (easements, planting beds, stockpiles). Default true. */
+  readonly showHatching?: boolean;
+  /** Draw the overlay's zone labels and bearings. Default true. */
+  readonly showZoneLabels?: boolean;
+  /**
+   * One zone's own colour (`#rrggbb`) and outline pen, by zone id. Beats the view's category colour and pen for
+   * its class. Replaces the view's whole map; `{}` clears it.
+   */
+  readonly zoneStyles?: Readonly<Record<string, { readonly colour?: string; readonly weight?: "thin" | "medium" | "wide" | "heavy" }>>;
 }
 
-const CIVIL_SITE_PLAN_KEYS = ["mode", "maskBuildingInterior", "showMetesAndBounds", "showParkingStriping", "showSweptPath", "escStageId", "showLegend", "elevations", "finishedFloorSlabId"] as const;
+const CIVIL_SITE_PLAN_KEYS = ["mode", "maskBuildingInterior", "showMetesAndBounds", "showParkingStriping", "showSweptPath", "escStageId", "showLegend", "elevations", "finishedFloorSlabId", "showFills", "showOutlines", "showHatching", "showZoneLabels", "zoneStyles"] as const;
 
 /** A hash of the exact native record visible to this script. It does not sign it or assert authorship. */
 export interface CivilSiteEvidencePin { readonly id: string; readonly sha256: string }
