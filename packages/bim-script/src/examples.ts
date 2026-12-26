@@ -69,8 +69,8 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     builds: "Places a bare metal roof deck note, a composite deck note whose TOSC line states a slab's own elevation (linked), a hand-written composite note (manual) and a negative-moment note with two tapered leaders. Drafting notes only: nothing is modeled or designed, and a missing figure is left out.",
     topics: ["plan symbol", "deck symbol", "metal deck", "composite deck", "TOSC", "negative moment", "reinforcement note", "tapered leader", "boxed note", "drafting.structuralSymbol", "drafting.structuralSymbolLinks", "drafting.refreshStructuralSymbol", "structural.deck_bare", "structural.deck_composite", "structural.negative_moment_note"] },
   { name: "structural-code-of-record", title: "Read Structural Codes of Record", fixture: "showcase",
-    builds: "Reads the independently recorded IBC, ASCE 7, AISC 360 and ACI 318 slots, including their saved source references. A missing recorded slot remains unresolved; the script supplies no defaults and makes no design check.",
-    topics: ["structural", "code of record", "Code Study", "IBC", "ASCE 7", "AISC 360", "ACI 318", "code edition", "source reference", "determination"] },
+    builds: "Reads the independently recorded IBC, ASCE 7, AISC 360, ACI 318 and NDS slots, including their saved source references. A missing recorded slot remains unresolved; the script supplies no defaults and makes no design check.",
+    topics: ["structural", "code of record", "Code Study", "IBC", "ASCE 7", "AISC 360", "ACI 318", "NDS", "wood", "code edition", "source reference", "determination"] },
   { name: "structural-load-criteria", title: "Read Structural project load criteria", fixture: "showcase",
     builds: "Reads the saved Structural Project gravity criteria by stable model level ID, including classification evidence, source, and explicit unset versus zero values. The records are not applied to model loads or analysis.",
     topics: ["structural", "structural load criteria", "gravity", "superimposed dead load", "floor live load", "roof live load", "snow load", "equipment allowance", "level id", "psf", "unset", "zero", "source", "ctx.read", "MCP"] },
@@ -1276,6 +1276,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     title: "Concrete footings and columns (ACI 318-19)",
     builds: "Checks a precast parking garage's spread footings F9 and F16, wall footing WF4 and 34 x 34 in. precast column with struct.spread_footing, struct.wall_footing and struct.rc_column: soil bearing, punching and one-way shear, flexure and minimum steel, bar spacing and development, and the column's P-M strength by strain compatibility, each with its ACI 318-19 clause. Report only. Set showcase to check Showcase footing F2B from its gravity load path.",
     topics: ["structural", "concrete", "ACI 318", "spread footing", "isolated footing", "pad footing", "footing design", "wall footing", "strip footing", "continuous footing", "punching shear", "two-way shear", "one-way shear", "soil bearing", "allowable bearing pressure", "rebar", "minimum steel", "development length", "concrete column", "tied column", "interaction diagram", "P-M", "strain compatibility", "slenderness", "precast", "parking garage", "foundation"],
+  },
+  {
+    name: "wood-wall-framing",
+    title: "Wood wall framing with a cut list",
+    builds: "Frames a 16 ft x 12 ft room's four 2x6 walls with a door and a window from the engineer's stated sizes: studs at 16 in., double top plates, kings, jacks, two-ply headers, a sill and cripples, with corner and tee assemblies. Reports each wall's cut list, the header geometry struct.wood_beam needs, and anything it could not frame. The framing is derived from the walls and is not saved; nothing is sized or checked for strength.",
+    topics: ["structural", "wood", "wall framing", "studs", "plates", "header", "king stud", "jack stud", "cripple", "sill", "cut list", "residential", "light frame"],
   },
   {
     name: "wood-header-check",

@@ -97,6 +97,34 @@ const EXTRA_STRUCTURAL_ENTRIES: readonly KitEntry[] = [
     signature: "padFootingAssemblyStale(ctx: ScriptContext, spec: { readonly footing: string; readonly column?: string; readonly input?: PadFootingAssemblyInputSpec }): PadFootingStaleResult",
     example: kitExampleSource("pad-footing-assembly"),
   },
+  {
+    name: "structural.frameWall",
+    summary: "Frame a straight wall in wood, or change its framing: one framing set per wall, created or updated in place (never a second). Stores only the engineer's stud size, spacing, top plates, bearing classification, header size, jacks and per-opening overrides (headerSize, jacksPerSide, kingsPerSide, sillPlies, skip). The studs, plates, kings, jacks, headers, sills and cripples are derived from the wall on every read and follow its edits. Nothing is sized or checked for strength. Read wall, opening, component and part.",
+    topics: ["structural", "wood", "wall framing", "stud", "studs", "top plate", "bottom plate", "header", "king stud", "jack stud", "trimmer", "sill", "cripple", "corner", "tee", "opening", "door", "window", "residential", "light frame", "2x4", "2x6", "derived", "regenerate"],
+    signature: "frameWall(ctx: ScriptContext, spec: FrameWallSpec): string",
+    example: kitExampleSource("wood-wall-framing"),
+  },
+  {
+    name: "structural.wallFraming",
+    summary: "Read a wall's framing as it is now, by framing set id or wall id: members with stable ids, a cut list counting every piece (a two-ply header is two), each header's geometry as struct.wood_beam inputs (span, bearing length, plies, thickness, depth; add loads and design values), findings (missing inputs, refused or skipped openings, corners and tees not framed, stale saved framing) and whether it is complete. Read only.",
+    topics: ["structural", "wood", "wall framing", "cut list", "lumber list", "members", "header", "struct.wood_beam", "findings", "complete", "stale"],
+    signature: "wallFraming(ctx: ScriptContext, idOrWall: string): WallFramingInfo",
+    example: kitExampleSource("wood-wall-framing"),
+  },
+  {
+    name: "structural.saveWallFraming",
+    summary: "Save a wall's derived framing as parts, one per member under its stable id, classed struct.framing_part and tagged with its set and member key. Refused in words for incomplete framing or a duplicate framing set. Saving again replaces only this set's own parts; other elements are never touched. The set then draws nothing of its own and is reported stale when the wall changes.",
+    topics: ["structural", "wood", "wall framing", "save", "parts", "commit", "freeze", "stale"],
+    signature: "saveWallFraming(ctx: ScriptContext, idOrWall: string): { readonly parts: readonly string[]; readonly replaced: number }",
+    example: kitExampleSource("wood-wall-framing"),
+  },
+  {
+    name: "structural.unsaveWallFraming",
+    summary: "Turn saved wall framing back into derived framing: deletes only the parts saved from this framing set and clears its saved record.",
+    topics: ["structural", "wood", "wall framing", "unsave", "derived", "parts"],
+    signature: "unsaveWallFraming(ctx: ScriptContext, idOrWall: string): { readonly deleted: number }",
+    example: kitExampleSource("wood-wall-framing"),
+  },
 ];
 
 const EXTRA_BUILDING_ENTRIES: readonly KitEntry[] = [
@@ -2072,6 +2100,25 @@ export interface PadFootingStaleResult {
   readonly footing: string; readonly designed: boolean; readonly stale: boolean; readonly reasons: readonly string[];
   readonly stored: { readonly designId: string | null; readonly revision: string | null; readonly status: string | null; readonly fingerprint: string | null; readonly calcVersion: string | null; readonly geometryDigest: string | null };
   readonly currentGeometryDigest: string | null;
+}
+export type FramingRole = "bottom_plate" | "top_plate" | "stud" | "end_stud" | "corner_stud" | "tee_backing" | "king_stud" | "jack_stud" | "header" | "sill" | "cripple";
+export interface WallFramingOpeningOverride { readonly headerSize?: string; readonly jacksPerSide?: number; readonly kingsPerSide?: number; readonly sillPlies?: number; readonly skip?: boolean }
+export interface FrameWallSpec {
+  readonly wall: string; readonly studSize?: string; readonly studSpacing?: Measure; readonly topPlates?: 1 | 2; readonly bearing?: "bearing" | "non_bearing";
+  readonly headerSize?: string; readonly jacksPerSide?: number; readonly kingsPerSide?: number; readonly sillPlies?: number; readonly layoutFrom?: "start" | "end";
+  readonly openings?: Readonly<Record<string, WallFramingOpeningOverride>> | null; readonly id?: string;
+}
+export interface WallFramingMemberInfo { readonly id: string; readonly key: string; readonly role: FramingRole; readonly size: string; readonly length: Measure; readonly openingId?: string; readonly assembly?: string }
+export interface WallFramingCutRow { readonly size: string; readonly role: FramingRole; readonly length: Measure; readonly count: number }
+export interface WallFramingHeaderInfo {
+  readonly openingId: string; readonly mark: string; readonly size: string; readonly clearSpan: Measure;
+  readonly woodBeamInputs: { readonly mark: string; readonly material: "sawn_lumber"; readonly plies: number; readonly thickness_in: number; readonly depth_in: number; readonly span_ft: number; readonly bearing_length_in?: number };
+}
+export interface WallFramingInfo {
+  readonly id: string; readonly wall: string | null; readonly complete: boolean; readonly saved: boolean; readonly stale: boolean; readonly duplicateOf: string | null;
+  readonly members: readonly WallFramingMemberInfo[]; readonly cutList: readonly WallFramingCutRow[]; readonly headers: readonly WallFramingHeaderInfo[];
+  readonly findings: readonly { readonly severity: "error" | "warning" | "info"; readonly code: string; readonly message: string; readonly openingId?: string }[];
+  readonly assumptions: readonly string[];
 }
 export interface IssueVariantViewSelection { readonly viewportId: string; readonly title: string; readonly wallIds: readonly string[] }
 export interface IssueVariantSheetSelection {

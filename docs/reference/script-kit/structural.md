@@ -14,6 +14,10 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`structural.padFootingAssemblyFromModel`](#structuralpadfootingassemblyfrommodel): Build a structural.padFootingAssembly input from a centred column, rectangular footing and optional anchor assembly.
 - [`structural.applyPadFootingAssembly`](#structuralapplypadfootingassembly): Write a calculated pad, bottom-bar note, linked base plate and rods.
 - [`structural.padFootingAssemblyStale`](#structuralpadfootingassemblystale): Compare the stored design with the footing, column and assembly.
+- [`structural.frameWall`](#structuralframewall): Frame a straight wall in wood, or change its framing: one framing set per wall, created or updated in place (never a second).
+- [`structural.wallFraming`](#structuralwallframing): Read a wall's framing as it is now, by framing set id or wall id: members with stable ids, a cut list counting every piece (a two-ply header is two), each header's geometry as struct.wood_beam inputs (span, bearing length, plies, thickness, depth; add loads and design values), findings (missing inputs, refused or skipped openings, corners and tees not framed, stale saved framing) and whether it is complete.
+- [`structural.saveWallFraming`](#structuralsavewallframing): Save a wall's derived framing as parts, one per member under its stable id, classed struct.framing_part and tagged with its set and member key.
+- [`structural.unsaveWallFraming`](#structuralunsavewallframing): Turn saved wall framing back into derived framing: deletes only the parts saved from this framing set and clears its saved record.
 
 ## structural.loadCriteria
 
@@ -703,6 +707,322 @@ export default defineScript({
       failures: rechecked.detail.failures,
     });
     ctx.label(`C7 pad: designed ${d.status}, rechecked after the edit ${rechecked.status}`);
+  },
+});
+```
+
+</details>
+
+## structural.frameWall
+
+Frame a straight wall in wood, or change its framing: one framing set per wall, created or updated in place (never a second). Stores only the engineer's stud size, spacing, top plates, bearing classification, header size, jacks and per-opening overrides (headerSize, jacksPerSide, kingsPerSide, sillPlies, skip). The studs, plates, kings, jacks, headers, sills and cripples are derived from the wall on every read and follow its edits. Nothing is sized or checked for strength. Read wall, opening, component and part.
+
+```ts
+frameWall(ctx: ScriptContext, spec: FrameWallSpec): string
+```
+
+Topics: structural, wood, wall framing, stud, studs, top plate, bottom plate, header, king stud, jack stud, trimmer, sill, cripple, corner, tee, opening, door, window, residential, light frame, 2x4, 2x6, derived, regenerate
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Wood wall framing for a small room: four 2x6 walls with a door and a
+ * window, framed from the sizes an engineer states, with the cut list and
+ * the header geometry struct.wood_beam needs.
+ *
+ * structural.frameWall stores only the settings: stud size and spacing, top
+ * plates, the bearing classification, the header size and jack studs, and
+ * any per-opening overrides. The studs, plates, kings, jacks, headers, sills
+ * and cripples are worked out from each wall every time the model is read, so
+ * moving the window moves its framing. They stay derived (drawn, scheduled
+ * and checked against services, but not stored) until a person saves them as
+ * parts with structural.saveWallFraming. This script saves nothing.
+ *
+ * Nothing here sizes a member or checks strength. The sizes are the
+ * engineer's; the header inputs below still need loads, design values and
+ * deflection limits before struct.wood_beam can check them. Compare the
+ * header spans and sizes with the framing plans before using those inputs.
+ *
+ * Run it: `npm run example -- wood-wall-framing`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "opening", "component", "part"] },
+  parameters: {},
+  notes: { publicNote: "Frame a 16 ft x 12 ft room's 2x6 walls with a door and a window, and report the cut list and header inputs. Geometry only; nothing is sized." },
+  run(ctx) {
+    // Away from anything else, so it also runs on a model that already has a building (the Showcase).
+    const X = 900, Y = -300;
+    const at = (x: number, y: number) => ({ x: ft(X + x), y: ft(Y + y) });
+    const level = building.level(ctx, { name: "WF Level 1", elevation: ft(0) });
+    const wall = (from: [number, number], to: [number, number]) =>
+      building.wall(ctx, { level, from: at(...from), to: at(...to), thickness: inch(5.5), height: ft(9) });
+    const south = wall([0, 0], [16, 0]);
+    const east = wall([16, 0], [16, 12]);
+    const north = wall([16, 12], [0, 12]);
+    const west = wall([0, 12], [0, 0]);
+    building.wallOpening(ctx, { wall: south, along: ft(4), sill: ft(0), width: ft(3), height: inch(82), mark: "D1" });
+    const window = building.wallOpening(ctx, { wall: north, along: ft(8), sill: inch(36), width: ft(5), height: ft(4), mark: "W1" });
+
+    // The engineer's sizes. The window's wider opening gets a deeper header and doubled jacks.
+    const settings = { studSize: "2x6", studSpacing: inch(16), topPlates: 2, bearing: "bearing", headerSize: "2-2x10", jacksPerSide: 1 } as const;
+    for (const w of [south, east, west]) structural.frameWall(ctx, { wall: w, ...settings });
+    structural.frameWall(ctx, { wall: north, ...settings, openings: { [window]: { headerSize: "2-2x12", jacksPerSide: 2 } } });
+
+    for (const [name, w] of [["South", south], ["East", east], ["North", north], ["West", west]] as const) {
+      const framing = structural.wallFraming(ctx, w);
+      ctx.report(`${name} wall framing`, {
+        complete: framing.complete,
+        members: framing.members.length,
+        cutList: framing.cutList.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")} @ ${Math.round(units.in_(r.length, "mm"))} mm`),
+        headers: framing.headers.map((h) => ({ opening: h.mark, size: h.size, woodBeamInputs: h.woodBeamInputs })),
+        findings: framing.findings.map((f) => `${f.severity}: ${f.message}`),
+      });
+    }
+    ctx.label("Wood wall framing: a 16 ft x 12 ft room, derived and not saved");
+  },
+});
+```
+
+</details>
+
+## structural.wallFraming
+
+Read a wall's framing as it is now, by framing set id or wall id: members with stable ids, a cut list counting every piece (a two-ply header is two), each header's geometry as struct.wood_beam inputs (span, bearing length, plies, thickness, depth; add loads and design values), findings (missing inputs, refused or skipped openings, corners and tees not framed, stale saved framing) and whether it is complete. Read only.
+
+```ts
+wallFraming(ctx: ScriptContext, idOrWall: string): WallFramingInfo
+```
+
+Topics: structural, wood, wall framing, cut list, lumber list, members, header, struct.wood_beam, findings, complete, stale
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Wood wall framing for a small room: four 2x6 walls with a door and a
+ * window, framed from the sizes an engineer states, with the cut list and
+ * the header geometry struct.wood_beam needs.
+ *
+ * structural.frameWall stores only the settings: stud size and spacing, top
+ * plates, the bearing classification, the header size and jack studs, and
+ * any per-opening overrides. The studs, plates, kings, jacks, headers, sills
+ * and cripples are worked out from each wall every time the model is read, so
+ * moving the window moves its framing. They stay derived (drawn, scheduled
+ * and checked against services, but not stored) until a person saves them as
+ * parts with structural.saveWallFraming. This script saves nothing.
+ *
+ * Nothing here sizes a member or checks strength. The sizes are the
+ * engineer's; the header inputs below still need loads, design values and
+ * deflection limits before struct.wood_beam can check them. Compare the
+ * header spans and sizes with the framing plans before using those inputs.
+ *
+ * Run it: `npm run example -- wood-wall-framing`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "opening", "component", "part"] },
+  parameters: {},
+  notes: { publicNote: "Frame a 16 ft x 12 ft room's 2x6 walls with a door and a window, and report the cut list and header inputs. Geometry only; nothing is sized." },
+  run(ctx) {
+    // Away from anything else, so it also runs on a model that already has a building (the Showcase).
+    const X = 900, Y = -300;
+    const at = (x: number, y: number) => ({ x: ft(X + x), y: ft(Y + y) });
+    const level = building.level(ctx, { name: "WF Level 1", elevation: ft(0) });
+    const wall = (from: [number, number], to: [number, number]) =>
+      building.wall(ctx, { level, from: at(...from), to: at(...to), thickness: inch(5.5), height: ft(9) });
+    const south = wall([0, 0], [16, 0]);
+    const east = wall([16, 0], [16, 12]);
+    const north = wall([16, 12], [0, 12]);
+    const west = wall([0, 12], [0, 0]);
+    building.wallOpening(ctx, { wall: south, along: ft(4), sill: ft(0), width: ft(3), height: inch(82), mark: "D1" });
+    const window = building.wallOpening(ctx, { wall: north, along: ft(8), sill: inch(36), width: ft(5), height: ft(4), mark: "W1" });
+
+    // The engineer's sizes. The window's wider opening gets a deeper header and doubled jacks.
+    const settings = { studSize: "2x6", studSpacing: inch(16), topPlates: 2, bearing: "bearing", headerSize: "2-2x10", jacksPerSide: 1 } as const;
+    for (const w of [south, east, west]) structural.frameWall(ctx, { wall: w, ...settings });
+    structural.frameWall(ctx, { wall: north, ...settings, openings: { [window]: { headerSize: "2-2x12", jacksPerSide: 2 } } });
+
+    for (const [name, w] of [["South", south], ["East", east], ["North", north], ["West", west]] as const) {
+      const framing = structural.wallFraming(ctx, w);
+      ctx.report(`${name} wall framing`, {
+        complete: framing.complete,
+        members: framing.members.length,
+        cutList: framing.cutList.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")} @ ${Math.round(units.in_(r.length, "mm"))} mm`),
+        headers: framing.headers.map((h) => ({ opening: h.mark, size: h.size, woodBeamInputs: h.woodBeamInputs })),
+        findings: framing.findings.map((f) => `${f.severity}: ${f.message}`),
+      });
+    }
+    ctx.label("Wood wall framing: a 16 ft x 12 ft room, derived and not saved");
+  },
+});
+```
+
+</details>
+
+## structural.saveWallFraming
+
+Save a wall's derived framing as parts, one per member under its stable id, classed struct.framing_part and tagged with its set and member key. Refused in words for incomplete framing or a duplicate framing set. Saving again replaces only this set's own parts; other elements are never touched. The set then draws nothing of its own and is reported stale when the wall changes.
+
+```ts
+saveWallFraming(ctx: ScriptContext, idOrWall: string): { readonly parts: readonly string[]; readonly replaced: number }
+```
+
+Topics: structural, wood, wall framing, save, parts, commit, freeze, stale
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Wood wall framing for a small room: four 2x6 walls with a door and a
+ * window, framed from the sizes an engineer states, with the cut list and
+ * the header geometry struct.wood_beam needs.
+ *
+ * structural.frameWall stores only the settings: stud size and spacing, top
+ * plates, the bearing classification, the header size and jack studs, and
+ * any per-opening overrides. The studs, plates, kings, jacks, headers, sills
+ * and cripples are worked out from each wall every time the model is read, so
+ * moving the window moves its framing. They stay derived (drawn, scheduled
+ * and checked against services, but not stored) until a person saves them as
+ * parts with structural.saveWallFraming. This script saves nothing.
+ *
+ * Nothing here sizes a member or checks strength. The sizes are the
+ * engineer's; the header inputs below still need loads, design values and
+ * deflection limits before struct.wood_beam can check them. Compare the
+ * header spans and sizes with the framing plans before using those inputs.
+ *
+ * Run it: `npm run example -- wood-wall-framing`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "opening", "component", "part"] },
+  parameters: {},
+  notes: { publicNote: "Frame a 16 ft x 12 ft room's 2x6 walls with a door and a window, and report the cut list and header inputs. Geometry only; nothing is sized." },
+  run(ctx) {
+    // Away from anything else, so it also runs on a model that already has a building (the Showcase).
+    const X = 900, Y = -300;
+    const at = (x: number, y: number) => ({ x: ft(X + x), y: ft(Y + y) });
+    const level = building.level(ctx, { name: "WF Level 1", elevation: ft(0) });
+    const wall = (from: [number, number], to: [number, number]) =>
+      building.wall(ctx, { level, from: at(...from), to: at(...to), thickness: inch(5.5), height: ft(9) });
+    const south = wall([0, 0], [16, 0]);
+    const east = wall([16, 0], [16, 12]);
+    const north = wall([16, 12], [0, 12]);
+    const west = wall([0, 12], [0, 0]);
+    building.wallOpening(ctx, { wall: south, along: ft(4), sill: ft(0), width: ft(3), height: inch(82), mark: "D1" });
+    const window = building.wallOpening(ctx, { wall: north, along: ft(8), sill: inch(36), width: ft(5), height: ft(4), mark: "W1" });
+
+    // The engineer's sizes. The window's wider opening gets a deeper header and doubled jacks.
+    const settings = { studSize: "2x6", studSpacing: inch(16), topPlates: 2, bearing: "bearing", headerSize: "2-2x10", jacksPerSide: 1 } as const;
+    for (const w of [south, east, west]) structural.frameWall(ctx, { wall: w, ...settings });
+    structural.frameWall(ctx, { wall: north, ...settings, openings: { [window]: { headerSize: "2-2x12", jacksPerSide: 2 } } });
+
+    for (const [name, w] of [["South", south], ["East", east], ["North", north], ["West", west]] as const) {
+      const framing = structural.wallFraming(ctx, w);
+      ctx.report(`${name} wall framing`, {
+        complete: framing.complete,
+        members: framing.members.length,
+        cutList: framing.cutList.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")} @ ${Math.round(units.in_(r.length, "mm"))} mm`),
+        headers: framing.headers.map((h) => ({ opening: h.mark, size: h.size, woodBeamInputs: h.woodBeamInputs })),
+        findings: framing.findings.map((f) => `${f.severity}: ${f.message}`),
+      });
+    }
+    ctx.label("Wood wall framing: a 16 ft x 12 ft room, derived and not saved");
+  },
+});
+```
+
+</details>
+
+## structural.unsaveWallFraming
+
+Turn saved wall framing back into derived framing: deletes only the parts saved from this framing set and clears its saved record.
+
+```ts
+unsaveWallFraming(ctx: ScriptContext, idOrWall: string): { readonly deleted: number }
+```
+
+Topics: structural, wood, wall framing, unsave, derived, parts
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Wood wall framing for a small room: four 2x6 walls with a door and a
+ * window, framed from the sizes an engineer states, with the cut list and
+ * the header geometry struct.wood_beam needs.
+ *
+ * structural.frameWall stores only the settings: stud size and spacing, top
+ * plates, the bearing classification, the header size and jack studs, and
+ * any per-opening overrides. The studs, plates, kings, jacks, headers, sills
+ * and cripples are worked out from each wall every time the model is read, so
+ * moving the window moves its framing. They stay derived (drawn, scheduled
+ * and checked against services, but not stored) until a person saves them as
+ * parts with structural.saveWallFraming. This script saves nothing.
+ *
+ * Nothing here sizes a member or checks strength. The sizes are the
+ * engineer's; the header inputs below still need loads, design values and
+ * deflection limits before struct.wood_beam can check them. Compare the
+ * header spans and sizes with the framing plans before using those inputs.
+ *
+ * Run it: `npm run example -- wood-wall-framing`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "opening", "component", "part"] },
+  parameters: {},
+  notes: { publicNote: "Frame a 16 ft x 12 ft room's 2x6 walls with a door and a window, and report the cut list and header inputs. Geometry only; nothing is sized." },
+  run(ctx) {
+    // Away from anything else, so it also runs on a model that already has a building (the Showcase).
+    const X = 900, Y = -300;
+    const at = (x: number, y: number) => ({ x: ft(X + x), y: ft(Y + y) });
+    const level = building.level(ctx, { name: "WF Level 1", elevation: ft(0) });
+    const wall = (from: [number, number], to: [number, number]) =>
+      building.wall(ctx, { level, from: at(...from), to: at(...to), thickness: inch(5.5), height: ft(9) });
+    const south = wall([0, 0], [16, 0]);
+    const east = wall([16, 0], [16, 12]);
+    const north = wall([16, 12], [0, 12]);
+    const west = wall([0, 12], [0, 0]);
+    building.wallOpening(ctx, { wall: south, along: ft(4), sill: ft(0), width: ft(3), height: inch(82), mark: "D1" });
+    const window = building.wallOpening(ctx, { wall: north, along: ft(8), sill: inch(36), width: ft(5), height: ft(4), mark: "W1" });
+
+    // The engineer's sizes. The window's wider opening gets a deeper header and doubled jacks.
+    const settings = { studSize: "2x6", studSpacing: inch(16), topPlates: 2, bearing: "bearing", headerSize: "2-2x10", jacksPerSide: 1 } as const;
+    for (const w of [south, east, west]) structural.frameWall(ctx, { wall: w, ...settings });
+    structural.frameWall(ctx, { wall: north, ...settings, openings: { [window]: { headerSize: "2-2x12", jacksPerSide: 2 } } });
+
+    for (const [name, w] of [["South", south], ["East", east], ["North", north], ["West", west]] as const) {
+      const framing = structural.wallFraming(ctx, w);
+      ctx.report(`${name} wall framing`, {
+        complete: framing.complete,
+        members: framing.members.length,
+        cutList: framing.cutList.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")} @ ${Math.round(units.in_(r.length, "mm"))} mm`),
+        headers: framing.headers.map((h) => ({ opening: h.mark, size: h.size, woodBeamInputs: h.woodBeamInputs })),
+        findings: framing.findings.map((f) => `${f.severity}: ${f.message}`),
+      });
+    }
+    ctx.label("Wood wall framing: a 16 ft x 12 ft room, derived and not saved");
   },
 });
 ```

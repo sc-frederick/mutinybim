@@ -12,7 +12,7 @@ import type { BimElement, ModelSettings, ModelState, ParamValue, Partition } fro
 import { soundsLeft } from "./game";
 import { hasOutsideFile, playPartType, wordsIn } from "./part-type";
 import type { KindPlayFace, PlayContext } from "./face";
-import { neverSeen, playValues } from "./values";
+import { addClassValues, neverSeen, playValues } from "./values";
 
 /** Every guest's copy says it is this model, so the project's own id stays behind. */
 export const PLAY_MODEL_ID = "play";
@@ -108,7 +108,11 @@ function projected(el: BimElement, face: KindPlayFace, ctx: PlayContext, model: 
   // What it is, said once: recognising it can read names that stay behind.
   const cls = elementClass(ctx.elements, el);
   if (cls) out.classId = cls;
-  if ("values" in el && el.values) out.values = playValues(el.values as Readonly<Record<string, ParamValue>>);
+  if ("values" in el && el.values) {
+    const values = playValues(el.values as Readonly<Record<string, ParamValue>>);
+    if (cls) addClassValues(values, cls, el, ctx.elements);
+    out.values = values;
+  }
   return Object.assign(out, face.blank, extra) as Record<string, unknown> & BimElement;
 }
 

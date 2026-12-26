@@ -94,6 +94,45 @@ test("a guest's copy draws exactly what the model does, but for files they can't
   expect(full.size).toBeGreaterThan(500);
 });
 
+test("a guest gets framing geometry only for the set, wall and openings it belongs to", () => {
+  const frame = model.elements["s607-f-north"];
+  const wall = model.elements["s607-w-north"];
+  const window = model.elements["s607-w1"];
+  const door = model.elements["s607-d1"];
+  if (frame?.kind !== "component" || wall?.kind !== "wall" || window?.kind !== "opening" || door?.kind !== "opening") throw new Error("missing S-607 framing");
+  const secret = "Private project note";
+  const overrides = JSON.stringify({
+    [window.id]: { header_size: "2-2x12", jacks_per_side: 2 },
+    [door.id]: { header_size: "2-2x8" }, [secret]: { skip: true },
+  });
+  const values = { ...frame.values, "struct.framing_openings": overrides, "struct.framing_header_size": secret, "struct.framing_future": secret };
+  const example = (extra: object, classId = frame.classId) => {
+    const set = { ...frame, classId, values: { ...values, ...extra } };
+    return { ...model, elements: { [frame.id]: set, [wall.id]: wall, [window.id]: window, [door.id]: door } } as ModelState;
+  };
+  const sent = (own: ModelState) => {
+    const el = own.elements[frame.id];
+    if (el?.kind !== "component") throw new Error("missing framing set");
+    expect(JSON.stringify(el)).not.toContain(secret);
+    return el.values;
+  };
+  const from = example({});
+  const guest = playCopy(from);
+  expect(sent(guest.model)?.["struct.framing_openings"]).toBe(JSON.stringify({ [window.id]: { header_size: "2-2x12", jacks_per_side: 2 } }));
+  expect(sent(playCopy(example({}, "arch.component")).model)).toEqual({});
+  expect(sent(playCopy(example({ "struct.framing_wall_id": secret })).model)).toEqual({});
+  expect(sent(playCopy(example({ "struct.framing_wall_id": door.id })).model)).toEqual({});
+  expect(sent(playCopy(example({ "struct.framing_openings": JSON.stringify({ [window.id]: { header_size: secret } }) })).model)?.["struct.framing_openings"]).toBeDefined();
+  const saved = sent(playCopy(example({ "struct.framing_saved": secret })).model);
+  expect(saved?.["struct.framing_saved"]).toBe("saved");
+  expect(saved?.["struct.framing_openings"]).toBeUndefined();
+  // An opening moved to another wall no longer belongs in the projection.
+  const moved = { ...from, elements: { ...from.elements, [window.id]: { ...window, hostId: door.hostId } } };
+  const update = updatePlayCopy(guest, moved, [window.id]);
+  expect(update).not.toBeNull();
+  expect(sent(guest.model)?.["struct.framing_openings"]).toBeUndefined();
+});
+
 test("a finish that looks different is seen to be different, and never shares its number", () => {
   const trampoline = model.elements["showcase-painted-1"];
   const type = trampoline?.kind === "part" ? model.elements[trampoline.typeId] : undefined;
