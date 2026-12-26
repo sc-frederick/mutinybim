@@ -1080,7 +1080,7 @@ export default defineScript({
   },
   {
     name: "routes.align",
-    summary: "Align parallel run segments, parts, or walls to a reference element's centerline (`axis: \"center\"`, default), X/Y coordinate (`\"x\" | \"y\"`), or elevation (`\"elevation\"`). Runs move via `drag_run` so connected fittings follow cleanly.",
+    summary: "Align parallel run segments, parts, or walls to a reference element's centerline (`axis: \"center\"`, default), X/Y coordinate (`\"x\" | \"y\"`), or elevation (`\"elevation\"`). A level is a reference for `axis: \"elevation\"` only. Heights are compared from the project's zero, so the reference and the elements may be on different levels. Runs move via `drag_run` so connected fittings follow cleanly.",
     signature: "align(ctx: ScriptContext, opts: AlignElementsOptions): void",
     example: route(`    const ref = routes.along(ctx, { level: "L1", domain: "pipe", size: routes.pipe(units.in(2), "copper"), system: { id: "dcw-1", kind: "domestic_cold_water" }, height: units.ft(9), points: [{ x: units.ft(0), y: units.ft(0) }, { x: units.ft(10), y: units.ft(0) }] });\n    const target = routes.along(ctx, { level: "L1", domain: "pipe", size: routes.pipe(units.in(2), "copper"), system: { id: "dcw-1", kind: "domestic_cold_water" }, height: units.ft(9), points: [{ x: units.ft(14), y: units.ft(2) }, { x: units.ft(24), y: units.ft(2) }] });\n    routes.align(ctx, { referenceId: ref.segment(1), elementIds: [target.segment(1)], axis: "center" });`),
     topics: ["align", "al", "centerline", "elevation", "line up", "parallel", "pipe", "duct", "part", "wall"],

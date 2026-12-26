@@ -1437,7 +1437,7 @@ export default defineScript({
 
 ## routes.align
 
-Align parallel run segments, parts, or walls to a reference element's centerline (`axis: "center"`, default), X/Y coordinate (`"x" | "y"`), or elevation (`"elevation"`). Runs move via `drag_run` so connected fittings follow cleanly.
+Align parallel run segments, parts, or walls to a reference element's centerline (`axis: "center"`, default), X/Y coordinate (`"x" | "y"`), or elevation (`"elevation"`). A level is a reference for `axis: "elevation"` only. Heights are compared from the project's zero, so the reference and the elements may be on different levels. Runs move via `drag_run` so connected fittings follow cleanly.
 
 ```ts
 align(ctx: ScriptContext, opts: AlignElementsOptions): void
