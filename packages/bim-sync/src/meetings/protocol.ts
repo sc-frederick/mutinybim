@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { askActSchemas, askEventSchema } from "./ask-protocol";
+import { askActSchemas, askEventSchemas } from "./ask-protocol";
 
 export * from "./ask-protocol";
 
@@ -94,7 +94,7 @@ const meetingEventSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("host"), id: member }),
   z.object({ kind: z.literal("signal"), from: member, data: meetingSignalSchema }),
   z.object({ kind: z.literal("chat"), from: member, text: z.string() }),
-  askEventSchema,
+  ...askEventSchemas,
   /** The host turned this person's microphone off. */
   z.object({ kind: z.literal("muted") }),
   z.object({ kind: z.literal("gather"), to: member }),

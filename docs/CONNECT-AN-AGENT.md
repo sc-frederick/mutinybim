@@ -389,8 +389,13 @@ you a message to paste into it. To listen, an assistant calls
   elements.
 - It previews a script for the request with `bim_run_script` and passes the
   request's id as `request`. The meeting then shows that a change is ready.
+- Everyone signed in to the meeting then sees the change in the building,
+  see-through: green is new and red goes away. Nothing is saved. It is worked
+  out again if somebody edits what it touches. Changes to more than 2,000
+  elements, or too much to send, are told by their count.
 - You approve it the usual way. Asking for a change never approves it. The
   request ends when the change is saved, or when the assistant listens again.
+  Say no in your assistant, and what was shown goes from the building at once.
 
 A request is kept in memory for up to 30 minutes and is never saved. Each person
 has one at a time, and only their own assistant hears it. On a local server

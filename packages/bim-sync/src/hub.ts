@@ -20,11 +20,13 @@ import {
   type BranchRef,
   type BranchBase,
   type Changeset,
+  type Command,
   type ElementKindTable,
   type Interest,
   type ModelState,
   type PartTypeDefinition,
   type PlayLeftOut,
+  type Revision,
   timedWork,
 } from "@permitzip/bim-kernel";
 import { activePackSet, modelPackSet, modelStatePackSet, withPackSet, type PackSet } from "@permitzip/bim-kernel/packs";
@@ -284,6 +286,11 @@ export class SyncHub {
       const conn = this.connections.get(id);
       if (conn) this.sendTo(conn, { type: "meeting", event });
     },
+    asSeenBy: (id, changeset) => {
+      const out = this.outgoing(id, changeset);
+      return out && this.unreadableOutgoing(id, changeset, out) === null ? out : null;
+    },
+    plan: (id, command, actor) => this.planAsk(id, command, actor),
     now: () => Date.now(),
   });
   private readonly guests: GuestRoom;
@@ -375,6 +382,7 @@ export class SyncHub {
       }
       this.metrics.broadcasts += 1;
       this.broadcastChangeset(changeset);
+      this.asks.saved(changeset);
     });
     sequencer.onDurable((revision, committed) => {
       this.durable = Math.max(this.durable, revision);
@@ -628,6 +636,18 @@ export class SyncHub {
   /** How many people are in a meeting on this copy (0: none on). */
   meetingPeople(): number {
     return this.meeting.people();
+  }
+
+  /** Work out what a ready change would do. It is planned like a save, and nothing is saved. */
+  private async planAsk(id: string, command: Command, actor: Actor): Promise<Changeset | null> {
+    try {
+      const decision = await this.sequencer.propose({ idempotencyKey: `ask-${id}`, baseRevision: 0 as Revision, actor, command });
+      return decision.ok ? decision.changeset : null;
+    } catch (err) {
+      // The request itself is as it was: it is approved from the assistant's own preview.
+      console.error("[bim-sync] couldn't work out a change to show in the meeting", { id, err });
+      return null;
+    }
   }
 
   /** The run of a person's assistant this connection is, and whose requests it hears: null for someone the server can't name. */
@@ -974,7 +994,11 @@ export class SyncHub {
       case "ask_report": {
         const run = this.assistantRun(conn.id, principal);
         if (!run) this.sendTo(conn, { type: "request_refused", requestId: msg.requestId, reason: "Only a person's own assistant can hear what they ask for." });
-        else this.asks.handle(conn.id, run.id, run.hearer, msg, (answer) => this.sendTo(conn, answer));
+        else {
+          this.asks.handle(conn.id, run.id, run.hearer, msg, (answer) => this.sendTo(conn, answer));
+          const actor = principal.canonicalActor ?? this.actors.get(conn.id);
+          if (msg.type === "ask_report" && msg.id && msg.command && actor && principal.canWrite && this.asks.wants(run.hearer, msg.id)) this.asks.propose(msg.id, msg.command, actor);
+        }
         return;
       }
       case "schedule_open":

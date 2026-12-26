@@ -3,9 +3,10 @@
 import { Bot, Send, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { ASK_CHARS, type AskPlace, type MeetingAsk } from '@permitzip/bim-sync/meetings'
+import { ASK_CHARS, type AskChange, type AskPlace, type MeetingAsk } from '@permitzip/bim-sync/meetings'
 import { Button } from '../../ui/button'
 import { Input } from '../../ui/input'
+import type { Shown } from './proposed'
 import type { MeetRoom, RoomState } from './room'
 
 /** The model as an assistant names it, branch included. */
@@ -17,6 +18,8 @@ export interface AssistantTarget {
 interface Props {
   readonly state: RoomState
   readonly room: MeetRoom
+  /** How much of each change can be seen in the building. */
+  readonly shown: Readonly<Record<string, Shown>>
   readonly assistant: AssistantTarget
   /** Set while this person types what they want, with where they stood when they began. */
   readonly asking: { readonly place: AskPlace | undefined } | null
@@ -24,17 +27,17 @@ interface Props {
 }
 
 /** What people in the meeting ask their own assistants for, and how each request is going. */
-export default function Asks({ state, room, assistant, asking, onAsked }: Props) {
+export default function Asks({ state, room, shown, assistant, asking, onAsked }: Props) {
   return (
     <>
       {asking && <AskBox room={room} asking={asking} onClose={onAsked} />}
-      <AskLines state={state} room={room} prompt={() => listenPrompt(assistant)} />
+      <AskLines state={state} room={room} shown={shown} prompt={() => listenPrompt(assistant)} />
     </>
   )
 }
 
 /** Each open request in the meeting on a line of its own. Its person can take theirs back. */
-function AskLines({ state, room, prompt }: { readonly state: RoomState; readonly room: MeetRoom; readonly prompt: () => string }) {
+function AskLines({ state, room, shown, prompt }: Pick<Props, 'state' | 'room' | 'shown'> & { readonly prompt: () => string }) {
   if (state.asks.length === 0) return null
   return (
     <ul className="flex flex-col gap-1.5 border-t pt-2" aria-live="polite" data-testid="meet-asks">
@@ -43,6 +46,7 @@ function AskLines({ state, room, prompt }: { readonly state: RoomState; readonly
           {ask.from === state.you
             ? <OwnAsk ask={ask} alone={ask.id === state.unheard && ask.state === 'waiting'} prompt={prompt} cancel={() => room.act({ kind: 'withdraw' })} />
             : <AskWords ask={ask} says={othersLine(state.people.find((p) => p.id === ask.from)?.name ?? 'Someone', ask)} />}
+          <ChangeLine change={state.changes.find((c) => c.id === ask.id)} shown={shown[ask.id]} />
         </li>
       ))}
     </ul>
@@ -56,6 +60,18 @@ function AskWords({ ask, says }: { readonly ask: MeetingAsk; readonly says: stri
       {ask.text && <span className="block text-muted-foreground">“{ask.text}”</span>}
     </span>
   )
+}
+
+function ChangeLine({ change, shown }: { readonly change: AskChange | undefined; readonly shown: Shown | undefined }) {
+  if (!change) return null
+  const count = `${change.count} ${change.count === 1 ? 'thing changes' : 'things change'}.`
+  return <span className="text-muted-foreground" data-testid="meet-change">{change.count === 0 ? "It can't be shown on the building as it is now." : `${count} ${change.drawn ? SHOWN[shown ?? 'all'] : 'Too much to show here.'}`}</span>
+}
+
+const SHOWN: Readonly<Record<Shown, string>> = {
+  all: 'See-through green is new, red goes away.',
+  part: 'See-through green is new, red goes away. Only some of it is shown.',
+  none: 'None of it is in 3D.',
 }
 
 function OwnAsk({ ask, alone, prompt, cancel }: { readonly ask: MeetingAsk; readonly alone: boolean; readonly prompt: () => string; readonly cancel: () => void }) {

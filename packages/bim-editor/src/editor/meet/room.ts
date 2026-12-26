@@ -3,7 +3,7 @@ import { connections, type Mesh } from '@permitzip/bim-meetings/mesh'
 import { watchTalking } from '@permitzip/bim-meetings/talking'
 import { canLockVoice, voiceLock, type VoiceLock } from '@permitzip/bim-meetings/voice-lock'
 import { IN_FULL, type VoicePlace } from '@permitzip/bim-meetings/voice-stage'
-import type { AskPlace, MeetingAct, MeetingAsk, MeetingEvent, MeetingPerson } from '@permitzip/bim-sync/meetings'
+import type { AskChange, AskPlace, MeetingAct, MeetingAsk, MeetingEvent, MeetingPerson } from '@permitzip/bim-sync/meetings'
 
 /** Chat kept in the panel. Nothing is saved anywhere. */
 const CHAT_KEPT = 100
@@ -62,6 +62,8 @@ export interface RoomState {
   readonly asks: readonly MeetingAsk[]
   /** This person's own request that no assistant took in time. */
   readonly unheard: string | null
+  /** What the ready ones would change, for whoever may see it. */
+  readonly changes: readonly AskChange[]
   /** The browser wants a click before it plays sound. */
   readonly soundBlocked: boolean
   /** People whose voice couldn't connect, for the retry button. */
@@ -200,7 +202,9 @@ export class MeetRoom {
       }
       case 'asks':
         this.waitForAssistant(event.asks.find((ask) => ask.from === state.you && ask.state === 'waiting')?.id)
-        return this.change({ asks: event.asks })
+        return this.change({ asks: event.asks, changes: state.changes.filter((c) => event.asks.some((ask) => ask.id === c.id && ask.state === 'ready')) })
+      case 'ask_change':
+        return this.change({ changes: [...state.changes.filter((c) => c.id !== event.id), { id: event.id, count: event.count, drawn: event.drawn }] })
       case 'muted':
         if (this.mesh && !this.mesh.muted()) void this.mesh.toggleMic()
         return this.change({ notice: 'The host muted you. You can turn your microphone back on.' })
@@ -227,7 +231,7 @@ export class MeetRoom {
     this.closeMesh()
     this.state = {
       you: event.you, host: event.host, startedAt: event.startedAt, people: event.people, canEnd: event.canEnd,
-      muted: true, noVoice: null, direct: false, fading: previous?.fading ?? false, chat: previous?.chat ?? [], asks: [], unheard: previous?.unheard ?? null, soundBlocked: false, failed: [], notice: null, passing: null,
+      muted: true, noVoice: null, direct: false, fading: previous?.fading ?? false, chat: previous?.chat ?? [], asks: [], unheard: previous?.unheard ?? null, changes: [], soundBlocked: false, failed: [], notice: null, passing: null,
     }
     this.sentFlags = JSON.stringify([true, false])
     const noVoice = this.startVoice(event)

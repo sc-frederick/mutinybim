@@ -76,6 +76,7 @@ import {
   sliceModel,
   stairArrivalDependencies,
   landedDiff,
+  landingOf,
   landedNeedsClashCheck,
   LANDED_FINDINGS_MS,
   verifyLandedInTurns,
@@ -625,14 +626,29 @@ function landingRun(script: ResolvedScript, call: { project_id: string; model_id
   return { ok: true, values: { ...preview.values }, selection: preview.selection ? [...preview.selection] : undefined };
 }
 
+/** The one command an approval of this output saves. None for an output that saves something else, or in several steps. */
+function landingCommand(output: ScriptOutput): Command | undefined {
+  const [batch, more] = output.kind === "edits" ? output.batches : [];
+  return batch && !more ? landingOf(batch, {}).command : undefined;
+}
+
 /** Tell the meeting that what somebody asked for is ready. The preview is good either way, so a problem here is only reported. */
-async function tellMeeting(helpers: Pick<ScriptToolHost, "withModel">, extra: unknown, model: Parameters<ScriptToolHost["withModel"]>[1], id: string, label: string): Promise<string> {
+async function tellMeeting(helpers: Pick<ScriptToolHost, "withModel">, extra: unknown, model: Parameters<ScriptToolHost["withModel"]>[1], id: string, label: string, result: string, command: Command | undefined): Promise<string> {
   try {
-    const open = await helpers.withModel(extra, withoutElements(model), (session) => session.reportAsk(id, "ready", label));
+    const open = await helpers.withModel(extra, withoutElements(model), (session) => session.reportAsk(id, { state: "ready", change: label, result, ...(command ? { command } : {}) }));
     return open === true ? "The meeting was told it is ready. They still approve it the usual way." : "They no longer want this: they took it back or asked for something else. Listen again before going on.";
   } catch (err) {
     console.error("[mcp:bim-scripts] the meeting couldn't be told a request is ready", err);
     return "The meeting couldn't be told. The preview is fine: show it to them yourself.";
+  }
+}
+
+/** They said no to this result. If they asked for it in a meeting, it stops standing in the building there now, not when the assistant next listens. */
+async function tellMeetingNo(helpers: Pick<ScriptToolHost, "withModel">, extra: unknown, model: ModelArgs, result: string): Promise<void> {
+  try {
+    await helpers.withModel(extra, withoutElements(model), (session) => session.reportAsk(null, { state: "stopped", result }));
+  } catch (err) {
+    console.error("[mcp:bim-scripts] the meeting couldn't be told that a change was declined", err);
   }
 }
 
@@ -2440,6 +2456,7 @@ async function gate(helpers: ScriptToolHost, server: McpServer, extra: unknown, 
     if (approved) approved.by = decision.by;
     return null;
   }
+  if (fresh && decision.declined && !decision.reviewFeedback && proposal.outputEvidence) await tellMeetingNo(helpers, extra, fresh.target, proposal.outputEvidence.outputHash);
   if (fresh && (decision.declined || decision.outdated) && !decision.reviewFeedback) {
     const { base, target } = fresh;
     try {
@@ -4025,7 +4042,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
             action_receipt: { ...receipt, status: "unattempted", actual: { ...receipt.actual, model: "unattempted" } },
           });
           const script = byId && reviewRecord ? { script: { id: reviewRecord.id } } : { script: scriptEcho(resolved.script), values, ...(effectiveSelection ? { selection: effectiveSelection } : {}) };
-          const told = args.request && previewModelId ? await tellMeeting(helpers, extra, { project_id: args.project_id, model_id: previewModelId, ...(previewBranch ? { branch: previewBranch } : {}) }, args.request, got.output.label) : null;
+          const told = args.request && previewModelId ? await tellMeeting(helpers, extra, { project_id: args.project_id, model_id: previewModelId, ...(previewBranch ? { branch: previewBranch } : {}) }, args.request, got.output.label, boundHash, landingCommand(got.output)) : null;
           return withImages({
             ...body,
             ...(told ? { request: told } : {}),

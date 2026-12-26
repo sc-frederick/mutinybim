@@ -69,6 +69,7 @@ const EVENTS: { readonly [K in MeetingEvent["kind"]]: Decided<EventOf<K>> | null
   refused: { kind: true, act: true, message: true },
   // What members ask their assistants for can name what a guest may not see.
   asks: null,
+  ask_change: null,
 };
 const personForGuests = (p: MeetingPerson): MeetingPerson => ({ ...sentOf(p, PERSON), actorId: p.id, name: nameForGuests(p.name) });
 

@@ -152,7 +152,7 @@ export default function MeetPanel({ meet, room, link, invite, assistant, open, o
           <Bot data-icon="inline-start" />Ask your assistant{meet.walking && <kbd className="opacity-70">/</kbd>}
         </Button>
       )}
-      {assistant && ((asking && askPlace) || state.asks.length > 0) && <Asks state={state} room={room} assistant={assistant} asking={askPlace && asking} onAsked={() => setAsking(null)} />}
+      {assistant && ((asking && askPlace) || state.asks.length > 0) && <Asks state={state} room={room} shown={meet.shown} assistant={assistant} asking={askPlace && asking} onAsked={() => setAsking(null)} />}
       {state.noVoice === null && <VoiceDistance fading={state.fading} choose={(on) => room.fadeVoices(on)} />}
       {invite && <InviteGuests invite={invite} />}
       {hosting && others.length > 0 && (

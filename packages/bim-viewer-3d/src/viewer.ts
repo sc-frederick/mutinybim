@@ -109,6 +109,7 @@ import { NO_INSETS, planFit, type FrameInsets } from "./plan-fit";
 import { CropBoxOutline, cropBoxScenePlanes, faceDragOffsetMm, gripsOnScreen, keptByPlanes, type GripOnScreen } from "./crop-box";
 import { CropCaps } from "./crop-caps";
 import { facingRay, SurfacePicker, toSurfaceHit, type SceneSurfaceHit, type SurfaceHit, type SurfaceQuery } from "./surface-pick";
+import { SeeThrough } from "./see-through";
 import { solidRotation } from "./solid-pose";
 import { nativeHiddenByLinked } from "./hover-occlusion";
 import { uniquePlanPicks } from "./overlap-picks";
@@ -661,6 +662,12 @@ export class ModelViewer3D {
   private positionPreview: { part: PartInstance; pose: { values: Record<string, ParamValue>; positionId?: string }; restore: Array<() => void> } | null = null;
   private readonly redlineBeforeRoot = new THREE.Group();
   private readonly redlineAfterRoot = new THREE.Group();
+  private readonly proposedGoesRoot = new THREE.Group();
+  private readonly proposedComesRoot = new THREE.Group();
+  private readonly redlineBefore: SeeThrough;
+  private readonly redlineAfter: SeeThrough;
+  private readonly proposedGoes: SeeThrough;
+  private readonly proposedComes: SeeThrough;
   /** Hover pre-highlight and group selection, over the model; never picked. */
   private readonly highlightRoot = new THREE.Group();
   private readonly xrayRoot = new THREE.Group();
@@ -762,6 +769,11 @@ export class ModelViewer3D {
   ) {
     this.elevations = options.elevations ?? DEFAULT_ELEVATIONS;
     this.palette = new ViewerPalette(options.colors);
+    const redraw = () => this.requestRedraw();
+    this.redlineBefore = new SeeThrough(this.redlineBeforeRoot, this.palette.redlineBefore, this.palette.redlineBeforeFill, 20, redraw);
+    this.redlineAfter = new SeeThrough(this.redlineAfterRoot, this.palette.redlineAfter, this.palette.redlineAfterFill, 21, redraw);
+    this.proposedGoes = new SeeThrough(this.proposedGoesRoot, this.palette.redlineBefore, this.palette.redlineBeforeFill, 20, redraw);
+    this.proposedComes = new SeeThrough(this.proposedComesRoot, this.palette.redlineAfter, this.palette.redlineAfterFill, 21, redraw);
     this.origin = buildArrows(this.palette.axes);
     this.originAxes = buildDepthAwareAxisLines(this.palette.axes);
     this.originAxes.visible = false;
@@ -909,7 +921,7 @@ export class ModelViewer3D {
     // The scene and the model's drawings stay where they are put, so a frame doesn't work out thousands of places again.
     this.scene.matrixAutoUpdate = this.nativeRoot.matrixAutoUpdate = false;
     this.visualAssetRoot.name = "visual-asset-root";
-    this.scene.add(this.referenceRoot, this.nativeRoot, this.visualAssetRoot, this.siteContextRenderer.group, this.surfaceDecalRenderer.group, this.planarReflectionController.group, this.markerRoot, this.ghostRoot, this.positionPreviewRoot, this.walkPlay.root, this.avatars.group, this.marks.group, this.travelGhostRoot, this.redlineBeforeRoot, this.redlineAfterRoot, this.groupRoot, this.highlightRoot, this.xrayRoot, this.joinRoot, this.planSymbolRoot, this.cadUnderlayRoot, this.scalarHeatmapRoot, this.lightEmitterRoot, this.selectedRoot, this.referencePickRoot, this.originAxes, this.origin);
+    this.scene.add(this.referenceRoot, this.nativeRoot, this.visualAssetRoot, this.siteContextRenderer.group, this.surfaceDecalRenderer.group, this.planarReflectionController.group, this.markerRoot, this.ghostRoot, this.positionPreviewRoot, this.walkPlay.root, this.avatars.group, this.marks.group, this.travelGhostRoot, this.redlineBeforeRoot, this.redlineAfterRoot, this.proposedGoesRoot, this.proposedComesRoot, this.groupRoot, this.highlightRoot, this.xrayRoot, this.joinRoot, this.planSymbolRoot, this.cadUnderlayRoot, this.scalarHeatmapRoot, this.lightEmitterRoot, this.selectedRoot, this.referencePickRoot, this.originAxes, this.origin);
 
     const { width, height } = this.size();
     this.perspective = new THREE.PerspectiveCamera(45, width / height, 0.15, 3000);
@@ -2027,26 +2039,14 @@ export class ModelViewer3D {
 
   /** Draw historical outlines & translucent ghosts outside live batches, picking, extents and placement previews. */
   setRedlineComparison(sides: { readonly before: readonly Solid[]; readonly after: readonly Solid[] } | null): void {
-    for (const [root, solids, lineMat, fillMat, order] of [
-      [this.redlineBeforeRoot, sides?.before, this.palette.redlineBefore, this.palette.redlineBeforeFill, 20],
-      [this.redlineAfterRoot, sides?.after, this.palette.redlineAfter, this.palette.redlineAfterFill, 21],
-    ] as const) {
-      disposeObject(root);
-      root.clear();
-      for (const solid of solids ?? []) {
-        const body = solidGeometry(solid);
-        const mesh = new THREE.Mesh(body, fillMat);
-        placeSolid(mesh, solid);
-        mesh.userData.redlineElementId = solid.elementId;
-        mesh.renderOrder = order - 2;
-        root.add(mesh);
-        const line = new THREE.LineSegments(new THREE.EdgesGeometry(body, 30), lineMat);
-        placeSolid(line, solid);
-        line.computeLineDistances();
-        line.renderOrder = order;
-        root.add(line);
-      }
-    }
+    this.redlineBefore.draw(sides?.before ?? []);
+    this.redlineAfter.draw(sides?.after ?? []);
+  }
+
+  /** What an approval would change, see-through where it would stand. Nobody can bump into it or point at it. */
+  setProposed(sides: { readonly goes: readonly Solid[]; readonly comes: readonly Solid[] } | null): void {
+    this.proposedGoes.draw(sides?.goes ?? []);
+    this.proposedComes.draw(sides?.comes ?? []);
   }
 
   /** Fit both sides of the displayed comparison, including additions outside the saved model.
@@ -2055,12 +2055,9 @@ export class ModelViewer3D {
     const canvas = this.renderer.domElement;
     const ready = () => canvas.isConnected && canvas.clientWidth > 0 && canvas.clientHeight > 0 && !this.renderer.getContext().isContextLost();
     if (!ready() || !proposedIds.length) return false;
-    const missing = new Set(proposedIds);
-    for (const child of this.redlineAfterRoot.children) {
-      const id: unknown = child.userData.redlineElementId;
-      if (typeof id === "string") missing.delete(id);
-    }
-    if (missing.size) return false;
+    await this.redlineBefore.ids();
+    const drawn = await this.redlineAfter.ids();
+    if (!ready() || proposedIds.some((id) => !drawn.has(id))) return false;
     const box = new THREE.Box3().setFromObject(this.redlineAfterRoot).expandByObject(this.redlineBeforeRoot);
     if (box.isEmpty() || ![...box.min.toArray(), ...box.max.toArray()].every(Number.isFinite)) return false;
     await this.frame(box.expandByScalar(1.5), false);
@@ -5692,8 +5689,7 @@ export class ModelViewer3D {
     this.clearTravelGhost();
     this.travelGhostMaterial?.dispose();
     this.travelGhostMaterial = null;
-    disposeObject(this.redlineBeforeRoot);
-    disposeObject(this.redlineAfterRoot);
+    for (const drawing of [this.redlineBefore, this.redlineAfter, this.proposedGoes, this.proposedComes]) drawing.clear();
     disposeObject(this.joinRoot);
     disposeObject(this.planSymbolRoot);
     disposeObject(this.cadUnderlayRoot);

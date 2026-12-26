@@ -1,6 +1,6 @@
 /** @jest-environment node */
-import type { Actor } from "@permitzip/bim-kernel";
-import { agentActor, AskBook, SyncClient, type AskPerson, type ConnectionPrincipal, type HeardAsk, type HeardAsks, type MeetingAct, type MeetingAsk, type MeetingEvent, type SyncHub } from "../src";
+import type { Actor, Changeset, Command } from "@permitzip/bim-kernel";
+import { agentActor, AskBook, Sequencer, SyncClient, type AskPerson, type ConnectionPrincipal, type HeardAsk, type HeardAsks, type MeetingAct, type MeetingAsk, type MeetingEvent, type SyncHub } from "../src";
 import { avery, jordan, settle, startHost } from "./support/b8-branch-host";
 
 function connect(hub: SyncHub, actor: Actor, id: string, principal: Partial<ConnectionPrincipal> = {}) {
@@ -18,6 +18,7 @@ function connect(hub: SyncHub, actor: Actor, id: string, principal: Partial<Conn
     say: async (act: MeetingAct) => { client.meet(act); await settle(); },
     sees: (): readonly MeetingAsk[] => asks().at(-1) ?? [],
     told: () => asks().length,
+    changes: () => events.flatMap((e) => (e.kind === "ask_change" ? [{ id: e.id, count: e.count, drawn: e.drawn }] : [])),
     refused: () => events.flatMap((e) => (e.kind === "refused" ? [e.message] : [])),
     drop: () => { hub.leave(conn); client.closed(); },
   };
@@ -51,9 +52,9 @@ it("wakes only that person's own assistant, and shows the others that it is at w
   expect(b.sees()).toEqual([{ id: ask?.id, from: "a", state: "working", text: "put a door here" }]);
   // Where they stand is for their assistant alone.
   expect(JSON.stringify(b.sees())).not.toContain("wall-1");
-  expect(await mine.client.reportAsk(ask?.id ?? "", "ready", "Add a door")).toBe(true);
+  expect(await mine.client.reportAsk(ask?.id ?? "", { state: "ready", change: "Add a door" })).toBe(true);
   expect(b.sees()).toMatchObject([{ state: "ready", change: "Add a door" }]);
-  expect(await theirs.client.reportAsk(ask?.id ?? "", "ready", "Not mine")).toBe(false);
+  expect(await theirs.client.reportAsk(ask?.id ?? "", { state: "ready", change: "Not mine" })).toBe(false);
   expect(b.sees()).toMatchObject([{ change: "Add a door" }]);
   // Asking and reporting save nothing.
   expect((await store.head()).revision).toBe(before);
@@ -71,7 +72,7 @@ it("keeps a request until the assistant comes, and forgets it when it is taken b
   expect(asks.map((ask) => ask.text)).toEqual(["two"]);
   await a.say({ kind: "withdraw" });
   expect(b.sees()).toEqual([]);
-  expect(await mine.client.reportAsk(asks[0]?.id ?? "", "ready")).toBe(false);
+  expect(await mine.client.reportAsk(asks[0]?.id ?? "", { state: "ready" })).toBe(false);
   expect((await mine.client.listenForAsks(0)).asks).toEqual([]);
 });
 
@@ -93,7 +94,7 @@ describe("a change that was brought", () => {
     const mine = connect(hub, assistantOf(avery), "agent-a");
     await settle();
     const { asks: [ask] } = await mine.client.listenForAsks(0);
-    await mine.client.reportAsk(ask?.id ?? "", "ready", "Add a level");
+    await mine.client.reportAsk(ask?.id ?? "", { state: "ready", change: "Add a level" });
     expect(b.sees()).toMatchObject([{ state: "ready" }]);
     const save = async (who: ReturnType<typeof connect>, label: string) => {
       const from = (await store.head()).revision;
@@ -128,6 +129,151 @@ describe("a change that was brought", () => {
     expect(b.sees()).toMatchObject([{ state: "ready" }]);
     expect((await mine.client.listenForAsks(0)).asks).toEqual([]);
     expect([a.sees(), b.sees()]).toEqual([[], []]);
+  });
+});
+
+describe("what a ready change would do", () => {
+  const level = (levelId: string, elevationMm: number): Command => ({ type: "create_level", levelId, name: levelId, elevationMm });
+  const batch = (...commands: Command[]) => ({ type: "batch_edits", label: "Add a level", commands }) as Command;
+  async function ready(command: Command, first: (people: Pick<Awaited<ReturnType<typeof meeting>>, "a" | "b">) => void = () => undefined) {
+    const { hub, store, a, b } = await meeting();
+    first({ a, b });
+    b.client.submit(level("L1", 0));
+    await settle();
+    await a.say({ kind: "ask", text: "a level" });
+    const mine = connect(hub, assistantOf(avery), "agent-a");
+    await settle();
+    const { asks: [ask] } = await mine.client.listenForAsks(0);
+    const before = await store.head();
+    await mine.client.reportAsk(ask?.id ?? "", { state: "ready", change: "Add a level", command });
+    await settle();
+    // Worked out, never saved.
+    expect(await store.head()).toEqual(before);
+    return { hub, store, a, b, id: ask?.id };
+  }
+
+  it("is sent to everyone signed in to the meeting, and to whoever comes later, once each", async () => {
+    const { hub, a, b, id } = await ready(batch(level("L9", 30_000), level("L10", 33_000)));
+    const c = connect(hub, { id: "user:casey", name: "Casey", kind: "human" }, "c");
+    await settle();
+    expect(c.changes()).toEqual([]);
+    await c.say({ kind: "join", start: false });
+    for (const p of [a, b, c]) {
+      expect(p.changes()).toEqual([{ id, count: 2, drawn: { elements: [expect.objectContaining({ id: "L9", elevationMm: 30_000 }), expect.objectContaining({ id: "L10" })], removed: [] } }]);
+    }
+  });
+
+  it("is worked out again when somebody edits what it touches, and left alone otherwise", async () => {
+    const { a, b, id } = await ready(batch({ type: "update_level", levelId: "L1", name: "Lobby" } as Command));
+    expect(a.changes()).toMatchObject([{ id, count: 1, drawn: { elements: [{ id: "L1", name: "Lobby" }] } }]);
+    b.client.submit(level("L9", 30_000));
+    await settle();
+    expect(a.changes()).toHaveLength(1);
+    b.client.submit({ type: "update_level", levelId: "L1", elevationMm: 250 } as Command);
+    await settle();
+    expect(a.changes().at(-1)).toMatchObject({ count: 1, drawn: { elements: [{ id: "L1", name: "Lobby", elevationMm: 250 }] } });
+    expect(a.changes()).toHaveLength(2);
+  });
+
+  it("reaches someone who has only one level open as that level's part, and the rest not even as a number", async () => {
+    const slab = (elementId: string, levelId: string) => ({ type: "create_element", elementId, levelId, kind: "slab", placement: { kind: "area", outline: [{ x: 0, y: 0 }, { x: 4000, y: 0 }, { x: 4000, y: 4000 }] }, size: { thicknessMm: 150 } }) as Command;
+    const { a, b, id } = await ready(batch(level("L9", 30_000), slab("up", "L9"), slab("down", "L1")), (people) => people.b.client.setInterest({ areas: [{ level: "L1" }] }));
+    expect(a.changes()).toMatchObject([{ id, count: 3 }]);
+    const [seen] = b.changes();
+    expect(seen).toMatchObject({ id, drawn: { removed: [] } });
+    const ids = seen?.drawn?.elements.map((el) => el.id) ?? [];
+    expect(ids).toContain("down");
+    expect(ids).not.toContain("up");
+    expect(seen?.count).toBe(ids.length);
+  });
+
+  /** Every plan waits until the test finishes it. The first one made is `plans[0]`. */
+  function slowPlans() {
+    const plans: { finish: () => Promise<void> }[] = [];
+    const real = Sequencer.prototype.propose;
+    jest.spyOn(Sequencer.prototype, "propose").mockImplementation(async function (this: Sequencer, ...input) {
+      const answer = await real.apply(this, input);
+      await new Promise<void>((go) => plans.push({ finish: async () => { go(); await settle(); } }));
+      return answer;
+    });
+    return plans;
+  }
+  afterEach(() => { jest.restoreAllMocks(); });
+
+  it("is the change it is ready with now, however late an older one is worked out", async () => {
+    const { hub, a, b } = await meeting();
+    await a.say({ kind: "ask", text: "a level" });
+    const mine = connect(hub, assistantOf(avery), "agent-a");
+    await settle();
+    const { asks: [ask] } = await mine.client.listenForAsks(0);
+    const plans = slowPlans();
+    // From two connections of the same assistant, so neither report waits for the other.
+    const other = connect(hub, assistantOf(avery), "agent-a2");
+    await settle();
+    void mine.client.reportAsk(ask?.id ?? "", { state: "ready", change: "One", command: batch(level("ONE", 30_000)) });
+    await settle();
+    void other.client.reportAsk(ask?.id ?? "", { state: "ready", change: "Two", command: batch(level("TWO", 40_000)) });
+    await settle();
+    // The newest first where both are at work, then the old one.
+    for (let i = plans.length - 1; i >= 0; i--) await plans[i]?.finish();
+    for (let i = 0; i < 4; i++) await plans.at(-1)?.finish();
+    expect(b.sees()).toMatchObject([{ state: "ready", change: "Two" }]);
+    expect(b.changes().map((c) => c.drawn?.elements.map((el) => el.id))).toEqual([["TWO"]]);
+  });
+
+  it("is worked out one at a time, and once more for all that was saved meanwhile", async () => {
+    const { a, b } = await ready(batch({ type: "update_level", levelId: "L1", name: "Lobby" } as Command));
+    const plans = slowPlans();
+    for (const elevationMm of [100, 200, 300, 400, 500]) {
+      b.client.submit({ type: "update_level", levelId: "L1", elevationMm } as Command);
+      await settle();
+    }
+    expect(plans).toHaveLength(1);
+    await plans[0]?.finish();
+    expect(plans).toHaveLength(2);
+    await plans[1]?.finish();
+    expect(plans).toHaveLength(2);
+    expect(a.changes().at(-1)).toMatchObject({ drawn: { elements: [{ id: "L1", name: "Lobby", elevationMm: 500 }] } });
+  });
+
+  it("goes from everyone the moment its person says no, and only that change", async () => {
+    const { hub, a, b } = await meeting();
+    await a.say({ kind: "ask", text: "a level" });
+    const mine = connect(hub, assistantOf(avery), "agent-a");
+    const another = connect(hub, assistantOf(avery, "run-2"), "agent-2");
+    await settle();
+    const { asks: [ask] } = await mine.client.listenForAsks(0);
+    const id = ask?.id ?? "";
+    await mine.client.reportAsk(id, { state: "ready", change: "Add a level", result: "hash-1", command: batch(level("L9", 30_000)) });
+    await settle();
+    expect(b.changes()).toHaveLength(1);
+    expect(await mine.client.reportAsk(null, { state: "stopped", result: "hash-0" })).toBe(false);
+    expect(await mine.client.reportAsk(null, { state: "stopped" })).toBe(false);
+    expect(await another.client.reportAsk(null, { state: "stopped", result: "hash-1" })).toBe(false);
+    expect(b.sees()).toMatchObject([{ state: "ready" }]);
+    expect(await mine.client.reportAsk(null, { state: "stopped", result: "hash-1" })).toBe(true);
+    for (const p of [a, b]) expect(p.sees()).toEqual([{ id, from: "a", state: "stopped", text: "a level" }]);
+    // Whoever comes later isn't sent it either, and they can ask again.
+    const c = connect(hub, { id: "user:casey", name: "Casey", kind: "human" }, "c");
+    await settle();
+    await c.say({ kind: "join", start: false });
+    expect(c.changes()).toEqual([]);
+    await a.say({ kind: "ask", text: "a lower level" });
+    expect(b.sees()).toMatchObject([{ state: "waiting", text: "a lower level" }]);
+  });
+
+  it("says so when it can't be saved as the model is", async () => {
+    const { a, b, id } = await ready(batch({ type: "update_level", levelId: "not-here", name: "Lobby" } as Command));
+    for (const p of [a, b]) expect(p.changes()).toEqual([{ id, count: 0, drawn: null }]);
+  });
+
+  it("works nothing out for an assistant whose person asked for nothing", async () => {
+    const { hub, a, b } = await meeting();
+    const mine = connect(hub, assistantOf(avery), "agent-a");
+    await settle();
+    expect(await mine.client.reportAsk("made-up", { state: "ready", command: batch(level("L9", 30_000)) })).toBe(false);
+    await settle();
+    expect([a.changes(), b.changes()]).toEqual([[], []]);
   });
 });
 
@@ -196,7 +342,7 @@ describe("without a hub", () => {
   function book(people: readonly AskPerson[]) {
     let now = 1_000_000;
     const sent = new Map<string, readonly MeetingAsk[]>();
-    const asks = new AskBook({ people: () => people, now: () => now, send: (id, event) => { if (event.kind === "asks") sent.set(id, event.asks); } });
+    const asks = new AskBook({ people: () => people, asSeenBy: (_, cs) => cs, plan: () => Promise.resolve(null), now: () => now, send: (id, event) => { if (event.kind === "asks") sent.set(id, event.asks); } });
     const listen = (hearer: string | null, run = "run-1") => {
       let heard: readonly HeardAsk[] = [];
       asks.handle("agent", run, hearer, { type: "asks_listen", requestId: "r", waitMs: 0 }, (m) => { if (m.type === "asks_heard") heard = m.asks; });
@@ -213,6 +359,37 @@ describe("without a hub", () => {
     asks.handle("agent", "run-1", "account-a", { type: "ask_report", requestId: "r", id: ask?.id ?? "", state: "ready", change: "Move the safe" }, () => undefined);
     expect(sent.get("a")).toEqual([{ id: ask?.id, from: "a", state: "ready", text: "move the safe behind the hidden door", change: "Move the safe" }]);
     expect(sent.has("g")).toBe(false);
+  });
+
+  it("sends each person the part of a change that is theirs to see, and a guest nothing of it", async () => {
+    const [host, part, guest] = [person("a"), person("p"), person("g", { guest: true })];
+    const got = new Map<string, MeetingEvent[]>();
+    const wall = (id: string, pad = "") => ({ id, kind: "wall", pad });
+    const changeset = (elements: readonly object[]) => ({ elements, readSet: {}, removedIds: ["old"] }) as unknown as Changeset;
+    let would: Changeset;
+    const asks = new AskBook({
+      people: () => [host, part, guest], now: () => 1_000_000, plan: () => Promise.resolve(would),
+      send: (id, event) => { got.set(id, [...(got.get(id) ?? []), event]); },
+      asSeenBy: (id, cs) => (id === "p" ? { elements: cs.elements.slice(0, 1) } : cs),
+    });
+    const show = async (elements: readonly object[]) => {
+      got.clear();
+      asks.act(host, { kind: "ask", text: "build it" });
+      let id = "";
+      asks.handle("agent", "run-1", "account-a", { type: "asks_listen", requestId: "r", waitMs: 0 }, (m) => { if (m.type === "asks_heard") id = m.asks[0]?.id ?? ""; });
+      asks.handle("agent", "run-1", "account-a", { type: "ask_report", requestId: "r", id, state: "ready", change: "Hide the safe" }, () => undefined);
+      would = changeset(elements);
+      asks.propose(id, {} as Command, avery);
+      await settle();
+      return (who: string) => (got.get(who) ?? []).flatMap((e) => (e.kind === "ask_change" ? [{ count: e.count, drawn: e.drawn }] : []));
+    };
+    const small = await show([wall("w1"), wall("w2")]);
+    expect(small("a")).toEqual([{ count: 3, drawn: { elements: [wall("w1"), wall("w2")], removed: ["old"] } }]);
+    expect(small("p")).toEqual([{ count: 1, drawn: { elements: [wall("w1")], removed: [] } }]);
+    expect(got.has("g")).toBe(false);
+    // Too many elements, and a few very heavy ones.
+    expect((await show(Array.from({ length: 2_001 }, (_, i) => wall(`w${i}`))))("a")).toEqual([{ count: 2_002, drawn: null }]);
+    expect((await show([wall("w1", "x".repeat(2_100_000))]))("a")).toEqual([{ count: 2, drawn: null }]);
   });
 
   it("keeps people the server can't name apart from those it can", () => {

@@ -32,9 +32,13 @@ function rig(first: Partial<MeetInput> = {}, { mayAsk = true, invite = null }: {
     comeToWalker: (id, place) => { calls.push(`come ${id} at ${place}`) },
     hearWalker: () => null,
   }
-  const asker = { mayAsk: () => mayAsk, askPlace: () => ({ at: { x: 1000, y: 2000, z: 0 }, facing: ['wall-1'] }) }
+  const asker: NonNullable<MeetInput['asker']> = {
+    mayAsk: () => mayAsk,
+    askPlace: () => ({ at: { x: 1000, y: 2000, z: 0 }, facing: ['wall-1'] }),
+    showProposed: async (changes) => { calls.push(`shown ${changes.map((c) => c.id).join()}`); return Object.fromEntries(changes.map((c) => [c.id, 'all' as const])) },
+  }
   const input: MeetInput = {
-    session, asker, branch: null, online: true, denied: false, walking: false, joinOnOpen: false, onJoined: () => calls.push('joined'),
+    session, asker, branch: null, online: true, denied: false, walking: false, joinOnOpen: false, onJoined: () => calls.push('joined'), onChange: () => calls.push('look'),
     goWalk: (place) => { calls.push(`walk at ${place}`) }, ...first,
   }
   function Editor(props: MeetInput) {
@@ -261,7 +265,7 @@ test('asks how people are heard in plain words, with everyone at full volume cho
   const chosen: boolean[] = []
   let now: RoomState = {
     you: 'blake', host: 'avery', startedAt: 1, people: people('avery', 'blake'), canEnd: false, muted: true, noVoice: null, direct: false,
-    fading: false, chat: [], asks: [], unheard: null, soundBlocked: false, failed: [], notice: null, passing: null,
+    fading: false, chat: [], asks: [], unheard: null, changes: [], soundBlocked: false, failed: [], notice: null, passing: null,
   }
   const listeners = new Set<() => void>()
   const room = {
@@ -269,7 +273,7 @@ test('asks how people are heard in plain words, with everyone at full volume cho
     snapshot: () => now,
     fadeVoices: (fading: boolean) => { chosen.push(fading); now = { ...now, fading }; for (const listen of listeners) listen() },
   } as unknown as MeetRoom
-  const meet: Meet = { available: true, people: 2, joining: false, room, walking: true, canStart: true, turnedAway: null, following: null, join: jest.fn(), follow: jest.fn(), stopFollowing: jest.fn(), askPlace: null }
+  const meet: Meet = { available: true, people: 2, joining: false, room, walking: true, canStart: true, turnedAway: null, following: null, join: jest.fn(), follow: jest.fn(), stopFollowing: jest.fn(), askPlace: null, shown: {} }
   render(<TooltipProvider><MeetPanel meet={meet} room={room} link={() => ''} open onOpen={() => undefined} onClose={() => undefined} /></TooltipProvider>)
   const choice = screen.getByRole('radiogroup', { name: 'How you hear people' })
   const full = within(choice).getByRole('radio', { name: 'Everyone at full volume' })
@@ -413,5 +417,22 @@ describe('asking your own assistant for a change', () => {
     hidePanel()
     fireEvent.keyDown(window, { key: '/', code: 'Slash' })
     expect(screen.queryByTestId('meet-panel')).toBeNull()
+  })
+
+  test('shows a ready change in the building, says what it does, and takes it away with its request', async () => {
+    const r = await inMeeting('a', 'a', 'a', 'b')
+    r.event(asks({ id: 'ask-1', from: 'b', state: 'ready', text: 'a door here', change: 'Add a door' }))
+    r.event({ kind: 'ask_change', id: 'ask-1', count: 2, drawn: { elements: [], removed: ['wall-9'] } })
+    expect(await screen.findByTestId('meet-change')).toHaveTextContent('2 things change. See-through green is new, red goes away.')
+    expect(r.calls).toEqual(expect.arrayContaining(['shown ask-1', 'look']))
+    // Worked out again: the person isn't called to look a second time.
+    r.event({ kind: 'ask_change', id: 'ask-1', count: 0, drawn: null })
+    await waitFor(() => expect(screen.getByTestId('meet-change')).toHaveTextContent("It can't be shown on the building as it is now."))
+    r.event({ kind: 'ask_change', id: 'ask-1', count: 2340, drawn: null })
+    await waitFor(() => expect(screen.getByTestId('meet-change')).toHaveTextContent('2340 things change. Too much to show here.'))
+    expect(r.calls.filter((call) => call === 'look')).toHaveLength(1)
+    r.event(asks())
+    await waitFor(() => expect(screen.queryByTestId('meet-change')).toBeNull())
+    expect(r.calls.at(-1)).toBe('shown ')
   })
 })

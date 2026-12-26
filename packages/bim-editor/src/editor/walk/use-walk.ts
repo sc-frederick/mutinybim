@@ -6,7 +6,7 @@ import { useMeet, type Meet, type MeetInput } from '../meet/use-meet'
 /** The saved view people walk: how they move and what there is to play. */
 export type WalkView = Pick<ViewElement, 'id' | 'viewType' | 'props'>
 
-export interface WalkInput extends Omit<MeetInput, 'walking' | 'goWalk'> {
+export interface WalkInput extends Omit<MeetInput, 'walking' | 'goWalk' | 'onChange'> {
   readonly viewer: ModelViewer3D | null
   readonly me: { readonly id: string; readonly name: string }
   /** The open 3D view. Null while something else is open: the free model walks as itself. */
@@ -64,9 +64,9 @@ export function useWalk({ viewer, me, view, ready, showModel, ...meeting }: Walk
     viewer.enterWalk(wanted)
   }, [wanted, viewer, ready, showModel])
 
-  const meet = useMeet({ ...meeting, walking, goWalk: setWanted })
   const [panelOpen, setPanelOpen] = useState(true)
   const openPanel = useCallback(() => setPanelOpen(true), [])
+  const meet = useMeet({ ...meeting, walking, goWalk: setWanted, onChange: openPanel })
   const closePanel = useCallback(() => setPanelOpen(false), [])
   const toggle = useCallback(() => {
     if (!viewer) return

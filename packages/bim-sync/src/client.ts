@@ -27,7 +27,8 @@ import {
 } from "@permitzip/bim-kernel";
 import { withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { PointReadsBuilder } from "./point-reads-idle";
-import { ASK_SERVER_TYPES, ASKS_FEATURE, type AskClientMessage, type AskServerMessage, type HeardAsks } from "./meetings/ask-protocol";
+import { ASK_SERVER_TYPES, type AskClientMessage, type AskReport, type AskServerMessage, type HeardAsks } from "./meetings/ask-agent";
+import { ASKS_FEATURE } from "./meetings/ask-protocol";
 import { MEETINGS_FEATURE, meetingServerMessageSchema, type MeetingAct, type MeetingServerMessage } from "./meetings/protocol";
 import { presenceSchema, type ClientMessage, type Presence, type ServerMessage } from "./protocol";
 import { clientProtocol, peerHas, PROTOCOL_FEATURES, type Protocol } from "./protocol-version";
@@ -517,8 +518,8 @@ export class SyncClient implements SyncAdapter {
   }
 
   /** For an assistant: how the change its person asked for is going. False when they no longer want it. */
-  async reportAsk(id: string, state: "working" | "ready", change?: string): Promise<boolean> {
-    const answer = await this.ask({ type: "ask_report", id, state, ...(change ? { change } : {}) }, BRANCH_REQUEST_TIMEOUT_MS, (a): a is Extract<RequestAnswer, { type: "ask_reported" | "request_refused" }> => a.type === "ask_reported" || a.type === "request_refused");
+  async reportAsk(id: string | null, report: AskReport): Promise<boolean> {
+    const answer = await this.ask({ type: "ask_report", ...(id === null ? {} : { id }), ...report }, BRANCH_REQUEST_TIMEOUT_MS, (a): a is Extract<RequestAnswer, { type: "ask_reported" | "request_refused" }> => a.type === "ask_reported" || a.type === "request_refused");
     return answer.type === "ask_reported" && answer.open;
   }
 

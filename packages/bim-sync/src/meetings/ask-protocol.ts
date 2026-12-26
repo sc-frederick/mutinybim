@@ -31,49 +31,44 @@ const askSchema = z.object({
   id: z.string(),
   /** Who asked, by the connection the meeting knows them by. */
   from: z.string(),
-  /** What they asked, and what the change is called. A guest is sent neither, since both can name what a guest may not see. */
+  /** What they asked, and what the change is called. */
   text: z.string().optional(),
   change: z.string().optional(),
   /**
    * waiting: no assistant has it yet. working: theirs does. ready: it has a change to approve.
-   * stopped: it was given the request twice and came back without a change. An open list.
+   * stopped: it was given the request twice and came back without a change, or its person said no to it. An open list.
    */
   state: z.string(),
 });
 export type MeetingAsk = z.infer<typeof askSchema>;
 
-/** Every open request of the people in the meeting, each time one changes. */
-export const askEventSchema = z.object({ kind: z.literal("asks"), asks: z.array(askSchema) });
+/** The most of one change that is sent to be drawn. More than this is told by its name and count. */
+export const ASK_DRAWN_ELEMENTS = 2_000;
+export const ASK_DRAWN_CHARS = 2_000_000;
 
-const requestId = z.string().min(1).max(200);
+/**
+ * An element's own kind says what the rest of it holds, and drawing it reads that. The model's own types stay out of
+ * here: a page that only meets reads these messages too, and knows nothing of buildings.
+ */
+export interface DrawnElement { readonly id: string; readonly kind: string }
+const drawnElement = z.looseObject({ id: z.string(), kind: z.string() });
 
-/** From an assistant, about the person it acts for. */
-export const askClientMessageSchemas = [
-  /** Hear what they asked. Answered at once when there is something, else when they ask or the wait is over. */
-  z.object({ type: z.literal("asks_listen"), requestId, waitMs: z.int().min(0).max(ASK_WAIT_MAX_MS) }),
-  z.object({ type: z.literal("ask_report"), requestId, id: z.string().min(1).max(100), state: z.enum(["working", "ready"]), change: z.string().max(200).optional() }),
+/** What a ready change would do, as this person may see it. Nothing of it is saved. */
+const askChangeSchema = z.object({
+  kind: z.literal("ask_change"),
+  id: z.string(),
+  /** How many elements change. */
+  count: z.int().nonnegative(),
+  /** Those elements as they would be, and the ids of the ones that would go. Null when there is too much to draw, or, with a count of 0, nothing that can be shown. */
+  drawn: z.object({
+    elements: z.custom<readonly DrawnElement[]>((list) => drawnElement.array().safeParse(list).success),
+    removed: z.array(z.string()),
+  }).nullable(),
+});
+export type AskChange = Omit<z.infer<typeof askChangeSchema>, "kind">;
+
+export const askEventSchemas = [
+  /** Every open request of the people in the meeting, each time one changes. */
+  z.object({ kind: z.literal("asks"), asks: z.array(askSchema) }),
+  askChangeSchema,
 ] as const;
-export type AskClientMessage = z.infer<(typeof askClientMessageSchemas)[number]>;
-
-/** A request as the person's own assistant gets it. */
-export interface HeardAsk {
-  readonly id: string;
-  readonly text: string;
-  readonly place?: AskPlace;
-  readonly askedAt: number;
-  /** It was handed out before, so an answer may have been lost on the way. */
-  readonly again?: true;
-}
-
-/** What a listening call came back with. `replaced`: a newer call is listening for them now, so this one is over. */
-export interface HeardAsks {
-  readonly asks: readonly HeardAsk[];
-  readonly replaced: boolean;
-}
-
-export type AskServerMessage =
-  | { readonly type: "asks_heard"; readonly requestId: string; readonly asks: readonly HeardAsk[]; readonly replaced?: true }
-  /** `open` false: the person took the request back or asked for something else. */
-  | { readonly type: "ask_reported"; readonly requestId: string; readonly open: boolean };
-
-export const ASK_SERVER_TYPES: readonly AskServerMessage["type"][] = ["asks_heard", "ask_reported"];

@@ -307,6 +307,13 @@ export class Sequencer {
     };
   }
 
+  /** What this command would change if it were saved now, under the same rules. Nothing is kept and nobody is told. */
+  async propose(request: CommandRequest, server: SubmissionContext = {}): Promise<CommitDecision> {
+    const earlier = await this.earlierFor(request);
+    const head = await this.store.head();
+    return this.plan({ ...request, baseRevision: head.revision }, earlier, server)(head, []);
+  }
+
   /** Undo inverts a committed changeset and must see everything after it. Committed changesets never change. */
   private earlierFor(request: CommandRequest): Promise<readonly Changeset[] | null> {
     const command = request.command;

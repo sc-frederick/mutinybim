@@ -11,7 +11,7 @@ import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import { createBimToolServer, LOCAL_SCHEMAS } from "@permitzip/bim-mcp";
 import { createLocalHost, LOCAL_RUNS_WHERE, startInMemoryModelServer, starterModel, type LocalModelServer } from "@permitzip/bim-mcp/local";
-import { SyncClient, type MeetingAct, type MeetingAsk } from "@permitzip/bim-sync";
+import { SyncClient, type AskChange, type MeetingAct, type MeetingAsk } from "@permitzip/bim-sync";
 import { z } from "zod";
 
 const SOURCE = [
@@ -43,6 +43,7 @@ async function until(done: () => boolean): Promise<void> {
 /** Somebody with the model open, in its meeting. */
 async function inMeeting() {
   let asks: readonly MeetingAsk[] = [];
+  let change: AskChange | null = null;
   let live = false;
   let joined = false;
   const client: SyncClient = new SyncClient(
@@ -53,6 +54,7 @@ async function inMeeting() {
       onMeeting: (m) => {
         if (m.type !== "meeting") return;
         if (m.event.kind === "asks") asks = m.event.asks;
+        if (m.event.kind === "ask_change") change = m.event;
         if (m.event.kind === "state") joined = true;
       },
     },
@@ -62,7 +64,7 @@ async function inMeeting() {
   await until(() => live);
   client.meet({ kind: "join", start: true });
   await until(() => joined);
-  return { say: (act: MeetingAct) => client.meet(act), sees: () => asks, leave: () => client.dispose() };
+  return { say: (act: MeetingAct) => client.meet(act), sees: () => asks, change: (): AskChange | null => change, leave: () => client.dispose() };
 }
 
 async function assistant(approve: () => Promise<boolean>) {
@@ -98,6 +100,8 @@ it("goes from the person's words to a change they approve, and saves nothing bef
   expect(preview).toMatchObject({ status: "previewed", request: expect.stringContaining("told it is ready") });
   await until(() => person.sees()[0]?.state === "ready");
   expect(person.sees()[0]?.change).toBe("Add a level");
+  await until(() => person.change() !== null);
+  expect(person.change()).toMatchObject({ id: request?.id, count: 1, drawn: { elements: [{ id: "level-2", kind: "level", elevationMm: 4000 }], removed: [] } });
   expect(await models.head("demo")).toEqual(before);
 
   // The approval is asked exactly as without a meeting: the request isn't even part of what is applied.
@@ -128,7 +132,7 @@ it("says so when the person took the request back, and the preview still works",
   await client.close();
 }, 60_000);
 
-it("ends a request whose change they declined when the assistant listens again", async () => {
+it("takes a declined change out of the meeting at once, without the assistant listening again", async () => {
   const before = await models.head("demo");
   const person = await inMeeting();
   const { client, call } = await assistant(() => Promise.resolve(false));
@@ -137,13 +141,10 @@ it("ends a request whose change they declined when the assistant listens again",
   const { requests: [request] } = z.looseObject({ requests: z.array(z.looseObject({ id: z.string() })) }).parse(await listening);
   const preview = await call("bim_run_script", { model_id: "demo", script: { source: SOURCE, reads: { levels: true } }, request: request?.id });
   const { args } = z.object({ tool: z.string(), args: z.record(z.string(), z.unknown()) }).parse(preview.apply_with);
-  await call("bim_apply_output", args);
-  expect(person.sees()).toMatchObject([{ state: "ready" }]);
-  const stop = new AbortController();
-  const again = call("bim_model_summary", { model_id: "demo", wait_for_requests: true }, stop.signal);
-  await until(() => person.sees().length === 0);
-  stop.abort();
-  await expect(again).rejects.toThrow();
+  await until(() => person.sees()[0]?.state === "ready");
+  expect(await call("bim_apply_output", args)).toMatchObject({ status: "not_approved" });
+  await until(() => person.sees()[0]?.state === "stopped");
+  expect(person.sees()[0]).not.toHaveProperty("change");
   expect(await models.head("demo")).toEqual(before);
   person.leave();
   await client.close();
