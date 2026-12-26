@@ -230,6 +230,7 @@ import { showcaseWoodTrusses } from "./showcase-wood-trusses";
 import { showcaseWallFraming } from "./showcase-wall-framing";
 import { showcaseWoodDesign, showcaseWoodDesignSheet } from "./showcase-wood-design";
 import { showcaseFloorFraming, showcaseFloorFramingSheet } from "./showcase-floor-framing";
+import { showcaseRoofFraming, showcaseRoofFramingSheet } from "./showcase-roof-framing";
 import { STRUCTURAL_FRAME_PARTS_SYSTEMS, showcaseStructuralFrameParts } from "./showcase-structural-frame-parts";
 import { showcaseSecondaryGirder } from "./showcase-secondary-girder";
 import { showcaseShellCrossings } from "./showcase-shell-crossings";
@@ -8609,6 +8610,9 @@ function buildShowcase(modelId: string): ModelState {
   // S-609: a Level 2 floor framed in wood round a stair hole, on two walls and a girder on posts; a joist and header checked.
   m = runCmds(m, showcaseFloorFraming());
   m = runCmds(m, showcaseFloorFramingSheet(m));
+  // S-610: a gable roof framed in wood on two eave walls and a ridge beam on posts; a rafter and the ridge beam checked.
+  m = runCmds(m, showcaseRoofFraming());
+  m = runCmds(m, showcaseRoofFramingSheet(m));
   // A-202: partitions whose tops stop short of the slab or flat roof over them (wall-top-structure-gap).
   m = runCmds(m, showcaseWallHeadGap());
   // A-203: a ceiling out through a roof, a truss through brick and one through a roof, each beside a clear one.

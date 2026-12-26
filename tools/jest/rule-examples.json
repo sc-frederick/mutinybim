@@ -14,6 +14,11 @@
   "packages/bim-first-party/__tests__/showcase-post-on-beam-s508.test.ts": [
     "struct.column_on_beam"
   ],
+  "packages/bim-first-party/__tests__/showcase-roof-framing-s610.test.ts": [
+    "struct.roof_framing_clash",
+    "struct.roof_framing_inputs",
+    "struct.roof_framing_review"
+  ],
   "packages/bim-first-party/__tests__/showcase-wall-framing-s607.test.ts": [
     "struct.wall_framing_inputs",
     "struct.wall_framing_review"

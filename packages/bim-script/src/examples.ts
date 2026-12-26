@@ -1311,6 +1311,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["structural", "wood", "floor framing", "joist", "joists", "rim joist", "band joist", "header", "trimmer", "tail joist", "girder", "post", "blocking", "bridging", "stair opening", "floor opening", "cut list", "schedule", "NDS", "residential", "struct.wood_floor_member"],
   },
   {
+    name: "wood-roof-framing",
+    title: "Wood roof framing: a gable on a ridge beam and a rafter design (NDS 2018)",
+    builds: "Frames a 30 ft x 24 ft gable at 6/12 in 2x8 rafters at 16 in. from the engineer's inputs: two eave walls with a 2 in. heel (4 in. seats) and a 3-2x12 ridge beam on three 6x6 posts. Reports the planes, schedule, cut list with pitch, seats and findings; designs rafter R5-f0 with struct.wood_roof_member under the NDS 2018 Code of Record (horizontal span, slope and seat from the framing, loads on plan and sample design values stated, converted to the equivalent beam along the slope); saves the design and the framing as parts and reads both back.",
+    topics: ["structural", "wood", "roof framing", "rafter", "rafters", "common rafter", "ridge beam", "ridge board", "hip", "jack rafter", "birdsmouth", "seat cut", "heel", "pitch", "skylight", "cut list", "schedule", "trusses", "NDS", "residential", "struct.wood_roof_member"],
+  },
+  {
     name: "wood-header-check",
     title: "Wood header size check (NDS 2018)",
     builds: "Tries a two-ply wood header at four depths with struct.wood_beam (bending with beam stability, shear, bearing, live and total deflection by allowable stress design), reports what governs each, draws the shallowest one within its limits and places its live calculation on a new sheet. The loads and design values are sample numbers: replace them with the values for your species and grade.",

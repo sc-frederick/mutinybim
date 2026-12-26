@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
-  designHeader, floorDesignRecordId, GEOMETRY_KEYS, headerGeometryOf, isRefused, ndsBasisOf, ndsCodeOfRecord, ndsRuleFor, WOOD_HEADER_DESIGN_CALC_ID, openingOverrideValues, readFramingSettings, saveWoodDesignCommand, studGeometryOf,
+  designHeader, floorDesignRecordId, roofDesignRecordId, GEOMETRY_KEYS, headerGeometryOf, isRefused, ndsBasisOf, ndsCodeOfRecord, ndsRuleFor, WOOD_HEADER_DESIGN_CALC_ID, openingOverrideValues, readFramingSettings, saveWoodDesignCommand, studGeometryOf,
   woodDesignRecordId, woodDesignRecords, woodDesignState, woodStud, type HeaderDesignResult, type OpeningOverride, type WoodStudResult,
 } from "@permitzip/bim-pack-structural";
 import { ScriptRunError, type ScriptContext } from "./context";
 import { elementsOf, framingElement, unitsOf } from "./kit-wall-framing";
 import { floorFramingElement, type FloorMemberDesignInfo } from "./kit-floor-framing";
+import { roofFramingElement, type RoofMemberDesignInfo } from "./kit-roof-framing";
 
 /**
  * structural.designWallHeader / designWallStud / saveWoodDesign / applyHeaderDesign / woodDesigns:
@@ -83,8 +84,8 @@ export interface WoodDesignRecordInfo {
   readonly id: string;
   readonly framing: string;
   readonly opening: string | null;
-  readonly member: "header" | "stud" | "floor_member";
-  /** A floor member design: the member's key. */
+  readonly member: "header" | "stud" | "floor_member" | "roof_member";
+  /** A floor or roof member design: the member's key. */
   readonly memberKey?: string;
   readonly status: string;
   readonly selected: string | null;
@@ -204,13 +205,14 @@ export const woodDesign = {
    * finds; it refuses an incomplete design and one whose geometry no longer matches the framing. Saving again replaces
    * the record. It never changes the framing. Returns the record id.
    */
-  saveWoodDesign(ctx: ScriptContext, design: WallHeaderDesignInfo | WallStudDesignInfo | FloorMemberDesignInfo, opts: { readonly revision: string; readonly savedAt?: string }): string {
+  saveWoodDesign(ctx: ScriptContext, design: WallHeaderDesignInfo | WallStudDesignInfo | FloorMemberDesignInfo | RoofMemberDesignInfo, opts: { readonly revision: string; readonly savedAt?: string }): string {
     const call = "structural.saveWoodDesign";
     if (design.status === "incomplete") fail(call, `the design is incomplete, so it is not saved: ${design.missing.slice(0, 3).join("; ")}.`);
     if (typeof opts?.revision !== "string" || !opts.revision.trim()) fail(call, "give the design a revision label, for example { revision: \"A\" }.");
     if ("memberKey" in design) {
-      ctx.edit(saveWoodDesignCommand({ framingId: design.framing, openingId: null, memberKey: design.memberKey, input: design.input, savedAt: opts.savedAt ?? "not stated", revision: opts.revision.trim() }));
-      return floorDesignRecordId(design.framing, design.memberKey);
+      const roof = "roof" in design && design.roof === true;
+      ctx.edit(saveWoodDesignCommand({ framingId: design.framing, openingId: null, memberKey: design.memberKey, roof, input: design.input, savedAt: opts.savedAt ?? "not stated", revision: opts.revision.trim() }));
+      return (roof ? roofDesignRecordId : floorDesignRecordId)(design.framing, design.memberKey);
     }
     const opening = "opening" in design ? design.opening : null;
     const command = saveWoodDesignCommand({ framingId: design.framing, openingId: opening, input: design.input, savedAt: opts.savedAt ?? "not stated", revision: opts.revision.trim() });
@@ -252,7 +254,11 @@ export const woodDesign = {
       try {
         return framingElement(ctx, "structural.woodDesigns", framingRef).id;
       } catch {
-        return floorFramingElement(ctx, "structural.woodDesigns", framingRef).id;
+        try {
+          return floorFramingElement(ctx, "structural.woodDesigns", framingRef).id;
+        } catch {
+          return roofFramingElement(ctx, "structural.woodDesigns", framingRef).id;
+        }
       }
     })();
     const units = unitsOf(ctx);

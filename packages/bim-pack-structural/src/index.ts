@@ -144,6 +144,7 @@ export { ANCHOR_GEOMETRY_RULE_ID, ANCHOR_REVIEW_RULE_ID } from "./anchorage-lint
 export * from "./wood-framing";
 export * from "./wood-design";
 export * from "./wood-floor";
+export * from "./wood-roof";
 export { ANCHOR_GEOMETRY_RULE, ANCHOR_REVIEW_RULE } from "./pack";
 
 export * from "./plan-symbols";

@@ -25,6 +25,7 @@ export const NDS_WOOD_DESIGN_RULES = [
   { family: "nds", edition: "2018", rule: "struct.wood_header_design" },
   { family: "nds", edition: "2018", rule: "struct.wood_stud" },
   { family: "nds", edition: "2018", rule: "struct.wood_floor_member" },
+  { family: "nds", edition: "2018", rule: "struct.wood_roof_member" },
 ] as const;
 
 const needed = (what: string) => ({ error: `State ${what}` });
@@ -43,7 +44,7 @@ export function ndsRuleFor(basis: NdsBasis, calcId: string): NdsRuleCheck {
   const resolved = resolveStructuralEdition("nds", { instrument: "NDS", edition: basis.edition, confirmed: true, sourceReference: basis.source_reference });
   const rule = requireStructuralRule(resolved, calcId, NDS_WOOD_DESIGN_RULES);
   if (!resolved.ok) return resolved;
-  if (!rule.ok) return { ok: false, reason: `${rule.reason} This release designs wood headers, studs and floor members to NDS 2018 only.` };
+  if (!rule.ok) return { ok: false, reason: `${rule.reason} This release designs wood headers, studs, floor members and sawn roof members to NDS 2018 only.` };
   return { ok: true, edition: resolved.edition, source: resolved.source };
 }
 

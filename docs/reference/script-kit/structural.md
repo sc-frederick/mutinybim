@@ -23,10 +23,15 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`structural.saveFloorFraming`](#structuralsavefloorframing): Save a floor's derived framing as parts, one per member under its stable id, classed struct.framing_part and tagged with its set and member key.
 - [`structural.unsaveFloorFraming`](#structuralunsavefloorframing): Turn saved floor framing back into derived framing: deletes only the parts saved from this framing set and clears its saved record.
 - [`structural.designFloorMember`](#structuraldesignfloormember): Check one sawn floor member (joist, tail joist, trimmer, header ply or girder ply) as a simply supported beam with struct.wood_floor_member (struct.wood_beam: bending with beam stability, shear, bearing and deflection; 2018 NDS ASD).
+- [`structural.frameRoof`](#structuralframeroof): Frame a roof in wood, or change its framing: one framing set per roof, updated in place.
+- [`structural.roofFraming`](#structuralroofframing): Read a roof's framing as it is now, by framing set id or roof id: its planes (slope and uphill direction), members with stable ids, keys, roles, sizes, cut lengths and slopes, what each end bears on, horizontal span, seat at each end, heel and overhang; the schedule by role and size; the cut list with pitch; openings with their plies; trusses with their marks, supplier and bearing walls; findings; whether it is complete, saved and stale.
+- [`structural.saveRoofFraming`](#structuralsaveroofframing): Save a roof's derived rafter framing as parts, one per member under its stable id, sloped to the roof's plane, classed struct.framing_part and tagged with its set and member key.
+- [`structural.unsaveRoofFraming`](#structuralunsaveroofframing): Turn saved roof framing back into derived framing: deletes only the parts saved from this framing set and clears its saved record.
+- [`structural.designRoofMember`](#structuraldesignroofmember): Check one sawn roof member (common rafter, tail rafter, trimmer, header or ridge beam piece) with struct.wood_roof_member: the member as the equivalent simply supported beam along its slope with struct.wood_beam (bending with beam stability, shear, bearing and deflection; 2018 NDS ASD).
 - [`structural.ndsCodeOfRecord`](#structuralndscodeofrecord): The project's NDS Code of Record as the wood designs read it: the one confirmed code_of_record.structural.nds record, its edition and its source. designed says whether the header and stud designs run for that edition (NDS 2018 only; NDS 2024 is recorded but refused, never run with 2018 provisions), and reason says why not.
 - [`structural.designWallHeader`](#structuraldesignwallheader): Design one opening's header from the wall framing (struct.wood_header_design, 2018 NDS ASD).
 - [`structural.designWallStud`](#structuraldesignwallstud): Check the wall framing's common studs in axial compression (struct.wood_stud, 2018 NDS ASD 3.6 to 3.7 and 3.10): their size and length come from the framing; give the load per stud (dead_lbf, live_lbf), load_duration_factor, ke, weak_axis bracing, bending: "none", plate_values, bearing_clear_of_plate_end and the design value set with its source.
-- [`structural.saveWoodDesign`](#structuralsavewooddesign): Save a header, stud or floor member design as a struct.wood_design_record beside the framing.
+- [`structural.saveWoodDesign`](#structuralsavewooddesign): Save a header, stud, floor or roof member design as a struct.wood_design_record beside the framing.
 - [`structural.applyHeaderDesign`](#structuralapplyheaderdesign): Write a saved header design's selected size into the framing as that opening's header override, keeping every other override and the header's member ids.
 - [`structural.woodDesigns`](#structuralwooddesigns): List the saved wood designs, for one framing set (its id or its wall's) or all, each with its status, selected size, governing check, whether the framing or the NDS Code of Record changed since it was saved (stale, with reasons), the NDS edition it ran under, and, for a header, whether the framing uses the selected size.
 
@@ -1675,6 +1680,681 @@ export default defineScript({
 
 </details>
 
+## structural.frameRoof
+
+Frame a roof in wood, or change its framing: one framing set per roof, updated in place. Stores only the engineer's inputs: rafterSize (sawn), spacing, layoutFrom, the walls the rafters bear on (supports, never inferred), the ridge (kind board or beam, size, and for a beam its posts along the ridge with postSize and postBase), hipSize, headerPlies and trimmerPlies for a shed or flat roof's holes, per-hole plies, blocking at supports and per-rafter double or skip; or system "trusses" with the placed truss parts, which are checked for fit (bearing on a listed wall, span with the slope, peak at the roof's underside, spacing) and never designed. Common rafters, jack rafters, hips, the ridge, its posts, trimmers, headers and tail rafters are derived from the roof's planes on every read, with stable keys. Refused or reported, never guessed: valleys and non-convex roofs, a plane with no eave, an angled edge, a rafter end over no support, a wall top that leaves no seat, a ridge beam with an end on nothing, a hip with no stock, an opening that is not a rectangle square to the rafters. Nothing is sized. Read architecture.roof, wall, component and part.
+
+```ts
+frameRoof(ctx: ScriptContext, spec: FrameRoofSpec): string
+```
+
+Topics: structural, wood, roof framing, rafter, rafters, common rafter, jack rafter, hip rafter, ridge board, ridge beam, post, birdsmouth, seat cut, heel, skylight, roof opening, header, trimmer, tail rafter, blocking, trusses, truss fit, residential, derived, regenerate
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Wood roof framing for a small gable: framed from what an engineer states,
+ * checked, saved as parts and inspected, with one rafter designed under the
+ * project's NDS Code of Record.
+ *
+ * A 30 ft x 24 ft gable at 6/12 with 12 in. eaves sits on two 2x6 eave walls
+ * 8 ft tall. 2x8 rafters at 16 in. bear on the walls with a 2 in. heel (a
+ * 4 in. seat) and hang on a 3-2x12 ridge beam carried by three 6x6 posts.
+ *
+ * 1. Frame the roof (structural.frameRoof). It stores only the rafter stock
+ *    and spacing, the walls they bear on, the ridge and its posts: nothing is
+ *    inferred. Rafters, the ridge beam's pieces and the posts are worked out
+ *    from the roof's two planes on every read.
+ * 2. Inspect it (structural.roofFraming): planes, members with stable ids,
+ *    seats and heels, the schedule, the cut list with pitch, and findings.
+ * 3. Design R5-f0 (structural.designRoofMember) with struct.wood_roof_member:
+ *    the horizontal span, slope and seat come from the framing; the loads,
+ *    their basis (on plan here) and the design values are the engineer's. It
+ *    runs only under a confirmed NDS 2018 Code of Record. On a model with
+ *    none, this example records a SAMPLE one; on a real project the engineer
+ *    confirms the edition and its source.
+ * 4. Save the design and the framing (structural.saveWoodDesign,
+ *    structural.saveRoofFraming), then read both back.
+ *
+ * The design values are SAMPLE numbers, not a real species and grade, and the
+ * loads are synthetic. Compare every result with the project's own calculations.
+ *
+ * Run it: `npm run example -- wood-roof-framing`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+// Away from anything else, so it also runs on a model that already has a building (the Showcase).
+const X0 = 1050 * 12;
+const Y0 = -380 * 12;
+const at = (xIn: number, yIn: number) => ({ x: inch(X0 + xIn), y: inch(Y0 + yIn) });
+// 2x8 at 6/12: plumb depth 7.25 x sqrt(1.25). The roof's underside at the eave edge puts the rafter's bottom
+// 2 in. below the walls' top at their outer face, 12 in. in from the edge (6 in. higher there).
+const WALL_H = 96;
+const BASE = WALL_H + 7.25 * Math.sqrt(1.25) - 2 - 6;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "architecture.roof", "beam", "component", "part", "struct.wood_design_record", "determination"] },
+  parameters: {},
+  notes: { publicNote: "Frame a 30 ft x 24 ft gable roof in 2x8 rafters at 16 in. on two walls and a ridge beam on posts; design one rafter under the NDS 2018 Code of Record and save the framing as parts. Sample values; not for construction." },
+  run(ctx) {
+    const level = building.level(ctx, { name: "RF Level 1", elevation: ft(0) });
+    const wall = (yIn: number) => building.wall(ctx, { level, from: at(0, yIn), to: at(360, yIn), thickness: inch(5.5), height: inch(WALL_H) });
+    const south = wall(2.75);
+    const north = wall(288 - 2.75);
+    const roof = building.roof(ctx, { level, points: [at(0, -12), at(360, -12), at(360, 300), at(0, 300)], form: "gable", slopeDirectionDeg: 90, slopeRise: 0.5, thickness: inch(1), baseOffset: inch(BASE) });
+
+    // 1. The engineer's framing: posts at both gable walls and mid-length, standing on the level.
+    const framing = structural.frameRoof(ctx, {
+      roof, rafterSize: "2x8", spacing: inch(16), supports: [south, north],
+      ridge: { kind: "beam", size: "3-2x12", posts: [inch(2.75), ft(15), inch(360 - 2.75)], postSize: "6x6", postBase: ft(0) },
+      blockingAtSupports: true,
+    });
+
+    // 2. What it framed.
+    const info = structural.roofFraming(ctx, framing);
+    const r5 = info.members.find((m) => m.key === "R5-f0");
+    ctx.report("2. Roof framing", {
+      complete: info.complete,
+      planes: info.planes.map((p) => `${p.id}: ${Math.round(p.slope * 12 * 100) / 100}/12, uphill ${p.uphillDeg} deg`),
+      members: info.members.length,
+      schedule: info.schedule.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")}, ${Math.round(units.in_(r.totalLength, "ft") * 10) / 10} ft in all`),
+      cutList: info.cutList.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")} @ ${Math.round(units.in_(r.length, "in") * 8) / 8} in., ${Math.round(r.slope * 12 * 100) / 100}/12`),
+      r5: r5 && { bearsOn: r5.bearsOn, heelIn: r5.heel && units.in_(r5.heel, "in"), seatIn: r5.seats && units.in_(r5.seats[0], "in"), spanFt: r5.span && Math.round(units.in_(r5.span, "ft") * 1000) / 1000 },
+      findings: info.findings.map((f) => `${f.severity}: ${f.message}`),
+    });
+    if (!info.complete) {
+      ctx.label("Roof framing incomplete: see the findings");
+      return;
+    }
+
+    // 3. The NDS edition: only a model with no NDS record gets the SAMPLE one.
+    const before = structural.ndsCodeOfRecord(ctx);
+    if (!before.ok && before.state === "missing") {
+      ctx.edit({
+        type: "record_determination", determinationId: "det-code-structural-nds-sample-roof", subject: { kind: "model" }, key: "code_of_record.structural.nds",
+        title: "Structural Code of Record — NDS 2018 (SAMPLE)", value: "NDS 2018",
+        inputs: [{ key: "instrument", value: "NDS" }, { key: "edition", value: "2018" }, { key: "source_reference", value: "SAMPLE record for the wood roof example; replace with the project's adoption record" }],
+        reasoning: "SAMPLE record so the example runs on a model with no NDS Code of Record. Not an adoption finding.",
+        decidedBy: "Example script", decidedAt: "2026-12-23T00:00:00Z", edition: "2018", confidence: "low",
+      });
+    }
+    // 12 psf dead and 20 psf roof live on plan, 16 in. apart. SAMPLE design values.
+    const design = structural.designRoofMember(ctx, {
+      framing, member: "R5-f0",
+      // R5 hangs on the ridge beam: the framing gives its plate seat, and this is a SAMPLE hanger's.
+      bearing_seat_in: 2,
+      load_basis: "horizontal", dead_plf: 16, live_plf: 26.67,
+      load_source: "SAMPLE: 12 psf dead and 20 psf roof live on plan, 16 in. spacing",
+      material: "sawn_lumber", fb_psi: 900, fv_psi: 180, fc_perp_psi: 625, e_psi: 1_600_000, emin_psi: 580_000,
+      design_value_source: "SAMPLE numbers for the worked example, not a real species or grade",
+      size_factor: 1.2, repetitive_member: true, compression_edge: "continuously_braced",
+      live_deflection_limit: 240, total_deflection_limit: 180,
+    });
+    ctx.report("3. R5-f0 design", {
+      member: design.memberKey, status: design.status, governing: design.governing, maxUtilisation: design.maxUtilisation, missing: design.missing,
+      fromTheFraming: { horizontalSpanFt: design.input.horizontal_span_ft, slope: design.input.slope, seatIn: design.input.bearing_seat_in },
+      alongTheSlope: { spanFt: design.values.sloped_span_ft, momentLbFt: design.values.max_moment, fbPsi: design.values.fb },
+    });
+
+    // 4. Save the design and the framing, then read them back.
+    if (design.status !== "incomplete") structural.saveWoodDesign(ctx, design, { revision: "A", savedAt: "2026-12-23" });
+    const saved = structural.saveRoofFraming(ctx, framing);
+    const after = structural.roofFraming(ctx, framing);
+    ctx.report("4. Saved", {
+      parts: saved.parts.length, saved: after.saved, stale: after.stale,
+      designs: structural.woodDesigns(ctx, framing).map((d) => ({ member: d.memberKey, status: d.status, codeOfRecord: d.codeOfRecord, stale: d.stale })),
+    });
+    ctx.label(`Roof framed: ${info.members.length} members saved as parts; R5-f0 ${design.status}. Sample values, not for construction.`);
+  },
+});
+```
+
+</details>
+
+## structural.roofFraming
+
+Read a roof's framing as it is now, by framing set id or roof id: its planes (slope and uphill direction), members with stable ids, keys, roles, sizes, cut lengths and slopes, what each end bears on, horizontal span, seat at each end, heel and overhang; the schedule by role and size; the cut list with pitch; openings with their plies; trusses with their marks, supplier and bearing walls; findings; whether it is complete, saved and stale. Read only.
+
+```ts
+roofFraming(ctx: ScriptContext, idOrRoof: string): RoofFramingInfo
+```
+
+Topics: structural, wood, roof framing, schedule, cut list, pitch, seat, heel, members, trusses, findings, complete, stale
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Wood roof framing for a small gable: framed from what an engineer states,
+ * checked, saved as parts and inspected, with one rafter designed under the
+ * project's NDS Code of Record.
+ *
+ * A 30 ft x 24 ft gable at 6/12 with 12 in. eaves sits on two 2x6 eave walls
+ * 8 ft tall. 2x8 rafters at 16 in. bear on the walls with a 2 in. heel (a
+ * 4 in. seat) and hang on a 3-2x12 ridge beam carried by three 6x6 posts.
+ *
+ * 1. Frame the roof (structural.frameRoof). It stores only the rafter stock
+ *    and spacing, the walls they bear on, the ridge and its posts: nothing is
+ *    inferred. Rafters, the ridge beam's pieces and the posts are worked out
+ *    from the roof's two planes on every read.
+ * 2. Inspect it (structural.roofFraming): planes, members with stable ids,
+ *    seats and heels, the schedule, the cut list with pitch, and findings.
+ * 3. Design R5-f0 (structural.designRoofMember) with struct.wood_roof_member:
+ *    the horizontal span, slope and seat come from the framing; the loads,
+ *    their basis (on plan here) and the design values are the engineer's. It
+ *    runs only under a confirmed NDS 2018 Code of Record. On a model with
+ *    none, this example records a SAMPLE one; on a real project the engineer
+ *    confirms the edition and its source.
+ * 4. Save the design and the framing (structural.saveWoodDesign,
+ *    structural.saveRoofFraming), then read both back.
+ *
+ * The design values are SAMPLE numbers, not a real species and grade, and the
+ * loads are synthetic. Compare every result with the project's own calculations.
+ *
+ * Run it: `npm run example -- wood-roof-framing`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+// Away from anything else, so it also runs on a model that already has a building (the Showcase).
+const X0 = 1050 * 12;
+const Y0 = -380 * 12;
+const at = (xIn: number, yIn: number) => ({ x: inch(X0 + xIn), y: inch(Y0 + yIn) });
+// 2x8 at 6/12: plumb depth 7.25 x sqrt(1.25). The roof's underside at the eave edge puts the rafter's bottom
+// 2 in. below the walls' top at their outer face, 12 in. in from the edge (6 in. higher there).
+const WALL_H = 96;
+const BASE = WALL_H + 7.25 * Math.sqrt(1.25) - 2 - 6;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "architecture.roof", "beam", "component", "part", "struct.wood_design_record", "determination"] },
+  parameters: {},
+  notes: { publicNote: "Frame a 30 ft x 24 ft gable roof in 2x8 rafters at 16 in. on two walls and a ridge beam on posts; design one rafter under the NDS 2018 Code of Record and save the framing as parts. Sample values; not for construction." },
+  run(ctx) {
+    const level = building.level(ctx, { name: "RF Level 1", elevation: ft(0) });
+    const wall = (yIn: number) => building.wall(ctx, { level, from: at(0, yIn), to: at(360, yIn), thickness: inch(5.5), height: inch(WALL_H) });
+    const south = wall(2.75);
+    const north = wall(288 - 2.75);
+    const roof = building.roof(ctx, { level, points: [at(0, -12), at(360, -12), at(360, 300), at(0, 300)], form: "gable", slopeDirectionDeg: 90, slopeRise: 0.5, thickness: inch(1), baseOffset: inch(BASE) });
+
+    // 1. The engineer's framing: posts at both gable walls and mid-length, standing on the level.
+    const framing = structural.frameRoof(ctx, {
+      roof, rafterSize: "2x8", spacing: inch(16), supports: [south, north],
+      ridge: { kind: "beam", size: "3-2x12", posts: [inch(2.75), ft(15), inch(360 - 2.75)], postSize: "6x6", postBase: ft(0) },
+      blockingAtSupports: true,
+    });
+
+    // 2. What it framed.
+    const info = structural.roofFraming(ctx, framing);
+    const r5 = info.members.find((m) => m.key === "R5-f0");
+    ctx.report("2. Roof framing", {
+      complete: info.complete,
+      planes: info.planes.map((p) => `${p.id}: ${Math.round(p.slope * 12 * 100) / 100}/12, uphill ${p.uphillDeg} deg`),
+      members: info.members.length,
+      schedule: info.schedule.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")}, ${Math.round(units.in_(r.totalLength, "ft") * 10) / 10} ft in all`),
+      cutList: info.cutList.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")} @ ${Math.round(units.in_(r.length, "in") * 8) / 8} in., ${Math.round(r.slope * 12 * 100) / 100}/12`),
+      r5: r5 && { bearsOn: r5.bearsOn, heelIn: r5.heel && units.in_(r5.heel, "in"), seatIn: r5.seats && units.in_(r5.seats[0], "in"), spanFt: r5.span && Math.round(units.in_(r5.span, "ft") * 1000) / 1000 },
+      findings: info.findings.map((f) => `${f.severity}: ${f.message}`),
+    });
+    if (!info.complete) {
+      ctx.label("Roof framing incomplete: see the findings");
+      return;
+    }
+
+    // 3. The NDS edition: only a model with no NDS record gets the SAMPLE one.
+    const before = structural.ndsCodeOfRecord(ctx);
+    if (!before.ok && before.state === "missing") {
+      ctx.edit({
+        type: "record_determination", determinationId: "det-code-structural-nds-sample-roof", subject: { kind: "model" }, key: "code_of_record.structural.nds",
+        title: "Structural Code of Record — NDS 2018 (SAMPLE)", value: "NDS 2018",
+        inputs: [{ key: "instrument", value: "NDS" }, { key: "edition", value: "2018" }, { key: "source_reference", value: "SAMPLE record for the wood roof example; replace with the project's adoption record" }],
+        reasoning: "SAMPLE record so the example runs on a model with no NDS Code of Record. Not an adoption finding.",
+        decidedBy: "Example script", decidedAt: "2026-12-23T00:00:00Z", edition: "2018", confidence: "low",
+      });
+    }
+    // 12 psf dead and 20 psf roof live on plan, 16 in. apart. SAMPLE design values.
+    const design = structural.designRoofMember(ctx, {
+      framing, member: "R5-f0",
+      // R5 hangs on the ridge beam: the framing gives its plate seat, and this is a SAMPLE hanger's.
+      bearing_seat_in: 2,
+      load_basis: "horizontal", dead_plf: 16, live_plf: 26.67,
+      load_source: "SAMPLE: 12 psf dead and 20 psf roof live on plan, 16 in. spacing",
+      material: "sawn_lumber", fb_psi: 900, fv_psi: 180, fc_perp_psi: 625, e_psi: 1_600_000, emin_psi: 580_000,
+      design_value_source: "SAMPLE numbers for the worked example, not a real species or grade",
+      size_factor: 1.2, repetitive_member: true, compression_edge: "continuously_braced",
+      live_deflection_limit: 240, total_deflection_limit: 180,
+    });
+    ctx.report("3. R5-f0 design", {
+      member: design.memberKey, status: design.status, governing: design.governing, maxUtilisation: design.maxUtilisation, missing: design.missing,
+      fromTheFraming: { horizontalSpanFt: design.input.horizontal_span_ft, slope: design.input.slope, seatIn: design.input.bearing_seat_in },
+      alongTheSlope: { spanFt: design.values.sloped_span_ft, momentLbFt: design.values.max_moment, fbPsi: design.values.fb },
+    });
+
+    // 4. Save the design and the framing, then read them back.
+    if (design.status !== "incomplete") structural.saveWoodDesign(ctx, design, { revision: "A", savedAt: "2026-12-23" });
+    const saved = structural.saveRoofFraming(ctx, framing);
+    const after = structural.roofFraming(ctx, framing);
+    ctx.report("4. Saved", {
+      parts: saved.parts.length, saved: after.saved, stale: after.stale,
+      designs: structural.woodDesigns(ctx, framing).map((d) => ({ member: d.memberKey, status: d.status, codeOfRecord: d.codeOfRecord, stale: d.stale })),
+    });
+    ctx.label(`Roof framed: ${info.members.length} members saved as parts; R5-f0 ${design.status}. Sample values, not for construction.`);
+  },
+});
+```
+
+</details>
+
+## structural.saveRoofFraming
+
+Save a roof's derived rafter framing as parts, one per member under its stable id, sloped to the roof's plane, classed struct.framing_part and tagged with its set and member key. Refused in words for incomplete framing, a duplicate set and trusses (already parts). Saving again replaces only this set's own parts, so an unchanged roof saved twice gives the same parts; other elements are never touched. The set then draws nothing of its own and is reported stale when the roof, its supports or its settings change.
+
+```ts
+saveRoofFraming(ctx: ScriptContext, idOrRoof: string): { readonly parts: readonly string[]; readonly replaced: number }
+```
+
+Topics: structural, wood, roof framing, save, parts, idempotent, stale
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Wood roof framing for a small gable: framed from what an engineer states,
+ * checked, saved as parts and inspected, with one rafter designed under the
+ * project's NDS Code of Record.
+ *
+ * A 30 ft x 24 ft gable at 6/12 with 12 in. eaves sits on two 2x6 eave walls
+ * 8 ft tall. 2x8 rafters at 16 in. bear on the walls with a 2 in. heel (a
+ * 4 in. seat) and hang on a 3-2x12 ridge beam carried by three 6x6 posts.
+ *
+ * 1. Frame the roof (structural.frameRoof). It stores only the rafter stock
+ *    and spacing, the walls they bear on, the ridge and its posts: nothing is
+ *    inferred. Rafters, the ridge beam's pieces and the posts are worked out
+ *    from the roof's two planes on every read.
+ * 2. Inspect it (structural.roofFraming): planes, members with stable ids,
+ *    seats and heels, the schedule, the cut list with pitch, and findings.
+ * 3. Design R5-f0 (structural.designRoofMember) with struct.wood_roof_member:
+ *    the horizontal span, slope and seat come from the framing; the loads,
+ *    their basis (on plan here) and the design values are the engineer's. It
+ *    runs only under a confirmed NDS 2018 Code of Record. On a model with
+ *    none, this example records a SAMPLE one; on a real project the engineer
+ *    confirms the edition and its source.
+ * 4. Save the design and the framing (structural.saveWoodDesign,
+ *    structural.saveRoofFraming), then read both back.
+ *
+ * The design values are SAMPLE numbers, not a real species and grade, and the
+ * loads are synthetic. Compare every result with the project's own calculations.
+ *
+ * Run it: `npm run example -- wood-roof-framing`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+// Away from anything else, so it also runs on a model that already has a building (the Showcase).
+const X0 = 1050 * 12;
+const Y0 = -380 * 12;
+const at = (xIn: number, yIn: number) => ({ x: inch(X0 + xIn), y: inch(Y0 + yIn) });
+// 2x8 at 6/12: plumb depth 7.25 x sqrt(1.25). The roof's underside at the eave edge puts the rafter's bottom
+// 2 in. below the walls' top at their outer face, 12 in. in from the edge (6 in. higher there).
+const WALL_H = 96;
+const BASE = WALL_H + 7.25 * Math.sqrt(1.25) - 2 - 6;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "architecture.roof", "beam", "component", "part", "struct.wood_design_record", "determination"] },
+  parameters: {},
+  notes: { publicNote: "Frame a 30 ft x 24 ft gable roof in 2x8 rafters at 16 in. on two walls and a ridge beam on posts; design one rafter under the NDS 2018 Code of Record and save the framing as parts. Sample values; not for construction." },
+  run(ctx) {
+    const level = building.level(ctx, { name: "RF Level 1", elevation: ft(0) });
+    const wall = (yIn: number) => building.wall(ctx, { level, from: at(0, yIn), to: at(360, yIn), thickness: inch(5.5), height: inch(WALL_H) });
+    const south = wall(2.75);
+    const north = wall(288 - 2.75);
+    const roof = building.roof(ctx, { level, points: [at(0, -12), at(360, -12), at(360, 300), at(0, 300)], form: "gable", slopeDirectionDeg: 90, slopeRise: 0.5, thickness: inch(1), baseOffset: inch(BASE) });
+
+    // 1. The engineer's framing: posts at both gable walls and mid-length, standing on the level.
+    const framing = structural.frameRoof(ctx, {
+      roof, rafterSize: "2x8", spacing: inch(16), supports: [south, north],
+      ridge: { kind: "beam", size: "3-2x12", posts: [inch(2.75), ft(15), inch(360 - 2.75)], postSize: "6x6", postBase: ft(0) },
+      blockingAtSupports: true,
+    });
+
+    // 2. What it framed.
+    const info = structural.roofFraming(ctx, framing);
+    const r5 = info.members.find((m) => m.key === "R5-f0");
+    ctx.report("2. Roof framing", {
+      complete: info.complete,
+      planes: info.planes.map((p) => `${p.id}: ${Math.round(p.slope * 12 * 100) / 100}/12, uphill ${p.uphillDeg} deg`),
+      members: info.members.length,
+      schedule: info.schedule.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")}, ${Math.round(units.in_(r.totalLength, "ft") * 10) / 10} ft in all`),
+      cutList: info.cutList.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")} @ ${Math.round(units.in_(r.length, "in") * 8) / 8} in., ${Math.round(r.slope * 12 * 100) / 100}/12`),
+      r5: r5 && { bearsOn: r5.bearsOn, heelIn: r5.heel && units.in_(r5.heel, "in"), seatIn: r5.seats && units.in_(r5.seats[0], "in"), spanFt: r5.span && Math.round(units.in_(r5.span, "ft") * 1000) / 1000 },
+      findings: info.findings.map((f) => `${f.severity}: ${f.message}`),
+    });
+    if (!info.complete) {
+      ctx.label("Roof framing incomplete: see the findings");
+      return;
+    }
+
+    // 3. The NDS edition: only a model with no NDS record gets the SAMPLE one.
+    const before = structural.ndsCodeOfRecord(ctx);
+    if (!before.ok && before.state === "missing") {
+      ctx.edit({
+        type: "record_determination", determinationId: "det-code-structural-nds-sample-roof", subject: { kind: "model" }, key: "code_of_record.structural.nds",
+        title: "Structural Code of Record — NDS 2018 (SAMPLE)", value: "NDS 2018",
+        inputs: [{ key: "instrument", value: "NDS" }, { key: "edition", value: "2018" }, { key: "source_reference", value: "SAMPLE record for the wood roof example; replace with the project's adoption record" }],
+        reasoning: "SAMPLE record so the example runs on a model with no NDS Code of Record. Not an adoption finding.",
+        decidedBy: "Example script", decidedAt: "2026-12-23T00:00:00Z", edition: "2018", confidence: "low",
+      });
+    }
+    // 12 psf dead and 20 psf roof live on plan, 16 in. apart. SAMPLE design values.
+    const design = structural.designRoofMember(ctx, {
+      framing, member: "R5-f0",
+      // R5 hangs on the ridge beam: the framing gives its plate seat, and this is a SAMPLE hanger's.
+      bearing_seat_in: 2,
+      load_basis: "horizontal", dead_plf: 16, live_plf: 26.67,
+      load_source: "SAMPLE: 12 psf dead and 20 psf roof live on plan, 16 in. spacing",
+      material: "sawn_lumber", fb_psi: 900, fv_psi: 180, fc_perp_psi: 625, e_psi: 1_600_000, emin_psi: 580_000,
+      design_value_source: "SAMPLE numbers for the worked example, not a real species or grade",
+      size_factor: 1.2, repetitive_member: true, compression_edge: "continuously_braced",
+      live_deflection_limit: 240, total_deflection_limit: 180,
+    });
+    ctx.report("3. R5-f0 design", {
+      member: design.memberKey, status: design.status, governing: design.governing, maxUtilisation: design.maxUtilisation, missing: design.missing,
+      fromTheFraming: { horizontalSpanFt: design.input.horizontal_span_ft, slope: design.input.slope, seatIn: design.input.bearing_seat_in },
+      alongTheSlope: { spanFt: design.values.sloped_span_ft, momentLbFt: design.values.max_moment, fbPsi: design.values.fb },
+    });
+
+    // 4. Save the design and the framing, then read them back.
+    if (design.status !== "incomplete") structural.saveWoodDesign(ctx, design, { revision: "A", savedAt: "2026-12-23" });
+    const saved = structural.saveRoofFraming(ctx, framing);
+    const after = structural.roofFraming(ctx, framing);
+    ctx.report("4. Saved", {
+      parts: saved.parts.length, saved: after.saved, stale: after.stale,
+      designs: structural.woodDesigns(ctx, framing).map((d) => ({ member: d.memberKey, status: d.status, codeOfRecord: d.codeOfRecord, stale: d.stale })),
+    });
+    ctx.label(`Roof framed: ${info.members.length} members saved as parts; R5-f0 ${design.status}. Sample values, not for construction.`);
+  },
+});
+```
+
+</details>
+
+## structural.unsaveRoofFraming
+
+Turn saved roof framing back into derived framing: deletes only the parts saved from this framing set and clears its saved record.
+
+```ts
+unsaveRoofFraming(ctx: ScriptContext, idOrRoof: string): { readonly deleted: number }
+```
+
+Topics: structural, wood, roof framing, unsave, derived, parts
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Wood roof framing for a small gable: framed from what an engineer states,
+ * checked, saved as parts and inspected, with one rafter designed under the
+ * project's NDS Code of Record.
+ *
+ * A 30 ft x 24 ft gable at 6/12 with 12 in. eaves sits on two 2x6 eave walls
+ * 8 ft tall. 2x8 rafters at 16 in. bear on the walls with a 2 in. heel (a
+ * 4 in. seat) and hang on a 3-2x12 ridge beam carried by three 6x6 posts.
+ *
+ * 1. Frame the roof (structural.frameRoof). It stores only the rafter stock
+ *    and spacing, the walls they bear on, the ridge and its posts: nothing is
+ *    inferred. Rafters, the ridge beam's pieces and the posts are worked out
+ *    from the roof's two planes on every read.
+ * 2. Inspect it (structural.roofFraming): planes, members with stable ids,
+ *    seats and heels, the schedule, the cut list with pitch, and findings.
+ * 3. Design R5-f0 (structural.designRoofMember) with struct.wood_roof_member:
+ *    the horizontal span, slope and seat come from the framing; the loads,
+ *    their basis (on plan here) and the design values are the engineer's. It
+ *    runs only under a confirmed NDS 2018 Code of Record. On a model with
+ *    none, this example records a SAMPLE one; on a real project the engineer
+ *    confirms the edition and its source.
+ * 4. Save the design and the framing (structural.saveWoodDesign,
+ *    structural.saveRoofFraming), then read both back.
+ *
+ * The design values are SAMPLE numbers, not a real species and grade, and the
+ * loads are synthetic. Compare every result with the project's own calculations.
+ *
+ * Run it: `npm run example -- wood-roof-framing`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+// Away from anything else, so it also runs on a model that already has a building (the Showcase).
+const X0 = 1050 * 12;
+const Y0 = -380 * 12;
+const at = (xIn: number, yIn: number) => ({ x: inch(X0 + xIn), y: inch(Y0 + yIn) });
+// 2x8 at 6/12: plumb depth 7.25 x sqrt(1.25). The roof's underside at the eave edge puts the rafter's bottom
+// 2 in. below the walls' top at their outer face, 12 in. in from the edge (6 in. higher there).
+const WALL_H = 96;
+const BASE = WALL_H + 7.25 * Math.sqrt(1.25) - 2 - 6;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "architecture.roof", "beam", "component", "part", "struct.wood_design_record", "determination"] },
+  parameters: {},
+  notes: { publicNote: "Frame a 30 ft x 24 ft gable roof in 2x8 rafters at 16 in. on two walls and a ridge beam on posts; design one rafter under the NDS 2018 Code of Record and save the framing as parts. Sample values; not for construction." },
+  run(ctx) {
+    const level = building.level(ctx, { name: "RF Level 1", elevation: ft(0) });
+    const wall = (yIn: number) => building.wall(ctx, { level, from: at(0, yIn), to: at(360, yIn), thickness: inch(5.5), height: inch(WALL_H) });
+    const south = wall(2.75);
+    const north = wall(288 - 2.75);
+    const roof = building.roof(ctx, { level, points: [at(0, -12), at(360, -12), at(360, 300), at(0, 300)], form: "gable", slopeDirectionDeg: 90, slopeRise: 0.5, thickness: inch(1), baseOffset: inch(BASE) });
+
+    // 1. The engineer's framing: posts at both gable walls and mid-length, standing on the level.
+    const framing = structural.frameRoof(ctx, {
+      roof, rafterSize: "2x8", spacing: inch(16), supports: [south, north],
+      ridge: { kind: "beam", size: "3-2x12", posts: [inch(2.75), ft(15), inch(360 - 2.75)], postSize: "6x6", postBase: ft(0) },
+      blockingAtSupports: true,
+    });
+
+    // 2. What it framed.
+    const info = structural.roofFraming(ctx, framing);
+    const r5 = info.members.find((m) => m.key === "R5-f0");
+    ctx.report("2. Roof framing", {
+      complete: info.complete,
+      planes: info.planes.map((p) => `${p.id}: ${Math.round(p.slope * 12 * 100) / 100}/12, uphill ${p.uphillDeg} deg`),
+      members: info.members.length,
+      schedule: info.schedule.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")}, ${Math.round(units.in_(r.totalLength, "ft") * 10) / 10} ft in all`),
+      cutList: info.cutList.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")} @ ${Math.round(units.in_(r.length, "in") * 8) / 8} in., ${Math.round(r.slope * 12 * 100) / 100}/12`),
+      r5: r5 && { bearsOn: r5.bearsOn, heelIn: r5.heel && units.in_(r5.heel, "in"), seatIn: r5.seats && units.in_(r5.seats[0], "in"), spanFt: r5.span && Math.round(units.in_(r5.span, "ft") * 1000) / 1000 },
+      findings: info.findings.map((f) => `${f.severity}: ${f.message}`),
+    });
+    if (!info.complete) {
+      ctx.label("Roof framing incomplete: see the findings");
+      return;
+    }
+
+    // 3. The NDS edition: only a model with no NDS record gets the SAMPLE one.
+    const before = structural.ndsCodeOfRecord(ctx);
+    if (!before.ok && before.state === "missing") {
+      ctx.edit({
+        type: "record_determination", determinationId: "det-code-structural-nds-sample-roof", subject: { kind: "model" }, key: "code_of_record.structural.nds",
+        title: "Structural Code of Record — NDS 2018 (SAMPLE)", value: "NDS 2018",
+        inputs: [{ key: "instrument", value: "NDS" }, { key: "edition", value: "2018" }, { key: "source_reference", value: "SAMPLE record for the wood roof example; replace with the project's adoption record" }],
+        reasoning: "SAMPLE record so the example runs on a model with no NDS Code of Record. Not an adoption finding.",
+        decidedBy: "Example script", decidedAt: "2026-12-23T00:00:00Z", edition: "2018", confidence: "low",
+      });
+    }
+    // 12 psf dead and 20 psf roof live on plan, 16 in. apart. SAMPLE design values.
+    const design = structural.designRoofMember(ctx, {
+      framing, member: "R5-f0",
+      // R5 hangs on the ridge beam: the framing gives its plate seat, and this is a SAMPLE hanger's.
+      bearing_seat_in: 2,
+      load_basis: "horizontal", dead_plf: 16, live_plf: 26.67,
+      load_source: "SAMPLE: 12 psf dead and 20 psf roof live on plan, 16 in. spacing",
+      material: "sawn_lumber", fb_psi: 900, fv_psi: 180, fc_perp_psi: 625, e_psi: 1_600_000, emin_psi: 580_000,
+      design_value_source: "SAMPLE numbers for the worked example, not a real species or grade",
+      size_factor: 1.2, repetitive_member: true, compression_edge: "continuously_braced",
+      live_deflection_limit: 240, total_deflection_limit: 180,
+    });
+    ctx.report("3. R5-f0 design", {
+      member: design.memberKey, status: design.status, governing: design.governing, maxUtilisation: design.maxUtilisation, missing: design.missing,
+      fromTheFraming: { horizontalSpanFt: design.input.horizontal_span_ft, slope: design.input.slope, seatIn: design.input.bearing_seat_in },
+      alongTheSlope: { spanFt: design.values.sloped_span_ft, momentLbFt: design.values.max_moment, fbPsi: design.values.fb },
+    });
+
+    // 4. Save the design and the framing, then read them back.
+    if (design.status !== "incomplete") structural.saveWoodDesign(ctx, design, { revision: "A", savedAt: "2026-12-23" });
+    const saved = structural.saveRoofFraming(ctx, framing);
+    const after = structural.roofFraming(ctx, framing);
+    ctx.report("4. Saved", {
+      parts: saved.parts.length, saved: after.saved, stale: after.stale,
+      designs: structural.woodDesigns(ctx, framing).map((d) => ({ member: d.memberKey, status: d.status, codeOfRecord: d.codeOfRecord, stale: d.stale })),
+    });
+    ctx.label(`Roof framed: ${info.members.length} members saved as parts; R5-f0 ${design.status}. Sample values, not for construction.`);
+  },
+});
+```
+
+</details>
+
+## structural.designRoofMember
+
+Check one sawn roof member (common rafter, tail rafter, trimmer, header or ridge beam piece) with struct.wood_roof_member: the member as the equivalent simply supported beam along its slope with struct.wood_beam (bending with beam stability, shear, bearing and deflection; 2018 NDS ASD). The framing gives the horizontal span between bearing centres, slope, plies, size and level seat (leave them out); give load_basis (horizontal: loads per foot on plan, times cos squared; along_slope: per foot of member, times cos), dead_plf and live_plf with load_source, the design values with design_value_source, size_factor, repetitive_member, compression_edge and the deflection limits. A built-up member (a ridge beam, header or doubled trimmer) is designed whole from any of its plies: state the whole member's loads. Where an end hangs (a rafter on a ridge beam), state bearing_seat_in, the hanger's seat: the shorter of it and the framing's own seat governs, and without it the design is incomplete. Refused: hips, jacks, rafters on a ridge board (they need ties and thrust is not checked), members carried by more than two supports, posts and trusses. Axial force is not checked. The NDS edition is the project's confirmed Code of Record, 2018 only; 2024, a draft or none leaves it incomplete and says why. Changes nothing; save it with structural.saveWoodDesign.
+
+```ts
+designRoofMember(ctx: ScriptContext, spec: RoofMemberDesignSpec): RoofMemberDesignInfo
+```
+
+Topics: structural, wood, roof framing, rafter, ridge beam, header, trimmer, design, check, NDS, bending, shear, bearing, deflection, slope, struct.wood_roof_member
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Wood roof framing for a small gable: framed from what an engineer states,
+ * checked, saved as parts and inspected, with one rafter designed under the
+ * project's NDS Code of Record.
+ *
+ * A 30 ft x 24 ft gable at 6/12 with 12 in. eaves sits on two 2x6 eave walls
+ * 8 ft tall. 2x8 rafters at 16 in. bear on the walls with a 2 in. heel (a
+ * 4 in. seat) and hang on a 3-2x12 ridge beam carried by three 6x6 posts.
+ *
+ * 1. Frame the roof (structural.frameRoof). It stores only the rafter stock
+ *    and spacing, the walls they bear on, the ridge and its posts: nothing is
+ *    inferred. Rafters, the ridge beam's pieces and the posts are worked out
+ *    from the roof's two planes on every read.
+ * 2. Inspect it (structural.roofFraming): planes, members with stable ids,
+ *    seats and heels, the schedule, the cut list with pitch, and findings.
+ * 3. Design R5-f0 (structural.designRoofMember) with struct.wood_roof_member:
+ *    the horizontal span, slope and seat come from the framing; the loads,
+ *    their basis (on plan here) and the design values are the engineer's. It
+ *    runs only under a confirmed NDS 2018 Code of Record. On a model with
+ *    none, this example records a SAMPLE one; on a real project the engineer
+ *    confirms the edition and its source.
+ * 4. Save the design and the framing (structural.saveWoodDesign,
+ *    structural.saveRoofFraming), then read both back.
+ *
+ * The design values are SAMPLE numbers, not a real species and grade, and the
+ * loads are synthetic. Compare every result with the project's own calculations.
+ *
+ * Run it: `npm run example -- wood-roof-framing`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+// Away from anything else, so it also runs on a model that already has a building (the Showcase).
+const X0 = 1050 * 12;
+const Y0 = -380 * 12;
+const at = (xIn: number, yIn: number) => ({ x: inch(X0 + xIn), y: inch(Y0 + yIn) });
+// 2x8 at 6/12: plumb depth 7.25 x sqrt(1.25). The roof's underside at the eave edge puts the rafter's bottom
+// 2 in. below the walls' top at their outer face, 12 in. in from the edge (6 in. higher there).
+const WALL_H = 96;
+const BASE = WALL_H + 7.25 * Math.sqrt(1.25) - 2 - 6;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "architecture.roof", "beam", "component", "part", "struct.wood_design_record", "determination"] },
+  parameters: {},
+  notes: { publicNote: "Frame a 30 ft x 24 ft gable roof in 2x8 rafters at 16 in. on two walls and a ridge beam on posts; design one rafter under the NDS 2018 Code of Record and save the framing as parts. Sample values; not for construction." },
+  run(ctx) {
+    const level = building.level(ctx, { name: "RF Level 1", elevation: ft(0) });
+    const wall = (yIn: number) => building.wall(ctx, { level, from: at(0, yIn), to: at(360, yIn), thickness: inch(5.5), height: inch(WALL_H) });
+    const south = wall(2.75);
+    const north = wall(288 - 2.75);
+    const roof = building.roof(ctx, { level, points: [at(0, -12), at(360, -12), at(360, 300), at(0, 300)], form: "gable", slopeDirectionDeg: 90, slopeRise: 0.5, thickness: inch(1), baseOffset: inch(BASE) });
+
+    // 1. The engineer's framing: posts at both gable walls and mid-length, standing on the level.
+    const framing = structural.frameRoof(ctx, {
+      roof, rafterSize: "2x8", spacing: inch(16), supports: [south, north],
+      ridge: { kind: "beam", size: "3-2x12", posts: [inch(2.75), ft(15), inch(360 - 2.75)], postSize: "6x6", postBase: ft(0) },
+      blockingAtSupports: true,
+    });
+
+    // 2. What it framed.
+    const info = structural.roofFraming(ctx, framing);
+    const r5 = info.members.find((m) => m.key === "R5-f0");
+    ctx.report("2. Roof framing", {
+      complete: info.complete,
+      planes: info.planes.map((p) => `${p.id}: ${Math.round(p.slope * 12 * 100) / 100}/12, uphill ${p.uphillDeg} deg`),
+      members: info.members.length,
+      schedule: info.schedule.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")}, ${Math.round(units.in_(r.totalLength, "ft") * 10) / 10} ft in all`),
+      cutList: info.cutList.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")} @ ${Math.round(units.in_(r.length, "in") * 8) / 8} in., ${Math.round(r.slope * 12 * 100) / 100}/12`),
+      r5: r5 && { bearsOn: r5.bearsOn, heelIn: r5.heel && units.in_(r5.heel, "in"), seatIn: r5.seats && units.in_(r5.seats[0], "in"), spanFt: r5.span && Math.round(units.in_(r5.span, "ft") * 1000) / 1000 },
+      findings: info.findings.map((f) => `${f.severity}: ${f.message}`),
+    });
+    if (!info.complete) {
+      ctx.label("Roof framing incomplete: see the findings");
+      return;
+    }
+
+    // 3. The NDS edition: only a model with no NDS record gets the SAMPLE one.
+    const before = structural.ndsCodeOfRecord(ctx);
+    if (!before.ok && before.state === "missing") {
+      ctx.edit({
+        type: "record_determination", determinationId: "det-code-structural-nds-sample-roof", subject: { kind: "model" }, key: "code_of_record.structural.nds",
+        title: "Structural Code of Record — NDS 2018 (SAMPLE)", value: "NDS 2018",
+        inputs: [{ key: "instrument", value: "NDS" }, { key: "edition", value: "2018" }, { key: "source_reference", value: "SAMPLE record for the wood roof example; replace with the project's adoption record" }],
+        reasoning: "SAMPLE record so the example runs on a model with no NDS Code of Record. Not an adoption finding.",
+        decidedBy: "Example script", decidedAt: "2026-12-23T00:00:00Z", edition: "2018", confidence: "low",
+      });
+    }
+    // 12 psf dead and 20 psf roof live on plan, 16 in. apart. SAMPLE design values.
+    const design = structural.designRoofMember(ctx, {
+      framing, member: "R5-f0",
+      // R5 hangs on the ridge beam: the framing gives its plate seat, and this is a SAMPLE hanger's.
+      bearing_seat_in: 2,
+      load_basis: "horizontal", dead_plf: 16, live_plf: 26.67,
+      load_source: "SAMPLE: 12 psf dead and 20 psf roof live on plan, 16 in. spacing",
+      material: "sawn_lumber", fb_psi: 900, fv_psi: 180, fc_perp_psi: 625, e_psi: 1_600_000, emin_psi: 580_000,
+      design_value_source: "SAMPLE numbers for the worked example, not a real species or grade",
+      size_factor: 1.2, repetitive_member: true, compression_edge: "continuously_braced",
+      live_deflection_limit: 240, total_deflection_limit: 180,
+    });
+    ctx.report("3. R5-f0 design", {
+      member: design.memberKey, status: design.status, governing: design.governing, maxUtilisation: design.maxUtilisation, missing: design.missing,
+      fromTheFraming: { horizontalSpanFt: design.input.horizontal_span_ft, slope: design.input.slope, seatIn: design.input.bearing_seat_in },
+      alongTheSlope: { spanFt: design.values.sloped_span_ft, momentLbFt: design.values.max_moment, fbPsi: design.values.fb },
+    });
+
+    // 4. Save the design and the framing, then read them back.
+    if (design.status !== "incomplete") structural.saveWoodDesign(ctx, design, { revision: "A", savedAt: "2026-12-23" });
+    const saved = structural.saveRoofFraming(ctx, framing);
+    const after = structural.roofFraming(ctx, framing);
+    ctx.report("4. Saved", {
+      parts: saved.parts.length, saved: after.saved, stale: after.stale,
+      designs: structural.woodDesigns(ctx, framing).map((d) => ({ member: d.memberKey, status: d.status, codeOfRecord: d.codeOfRecord, stale: d.stale })),
+    });
+    ctx.label(`Roof framed: ${info.members.length} members saved as parts; R5-f0 ${design.status}. Sample values, not for construction.`);
+  },
+});
+```
+
+</details>
+
 ## structural.ndsCodeOfRecord
 
 The project's NDS Code of Record as the wood designs read it: the one confirmed code_of_record.structural.nds record, its edition and its source. designed says whether the header and stud designs run for that edition (NDS 2018 only; NDS 2024 is recorded but refused, never run with 2018 provisions), and reason says why not. A missing, draft or doubled record is ok: false with its reason. Read only.
@@ -2154,10 +2834,10 @@ export default defineScript({
 
 ## structural.saveWoodDesign
 
-Save a header, stud or floor member design as a struct.wood_design_record beside the framing. The command runs the calc again on the stored input and keeps what it finds, refuses an incomplete design, one whose geometry no longer matches the framing, and one whose NDS edition or source is not the project's confirmed NDS Code of Record, keeps which record it ran under, and replaces an earlier record for the same member. It never changes the framing. Give a revision label. Returns the record id.
+Save a header, stud, floor or roof member design as a struct.wood_design_record beside the framing. The command runs the calc again on the stored input and keeps what it finds, refuses an incomplete design, one whose geometry no longer matches the framing, and one whose NDS edition or source is not the project's confirmed NDS Code of Record, keeps which record it ran under, and replaces an earlier record for the same member. It never changes the framing. Give a revision label. Returns the record id.
 
 ```ts
-saveWoodDesign(ctx: ScriptContext, design: WallHeaderDesignInfo | WallStudDesignInfo | FloorMemberDesignInfo, opts: { readonly revision: string; readonly savedAt?: string }): string
+saveWoodDesign(ctx: ScriptContext, design: WallHeaderDesignInfo | WallStudDesignInfo | FloorMemberDesignInfo | RoofMemberDesignInfo, opts: { readonly revision: string; readonly savedAt?: string }): string
 ```
 
 Topics: structural, wood, header, stud, design, save, record, stale, revision

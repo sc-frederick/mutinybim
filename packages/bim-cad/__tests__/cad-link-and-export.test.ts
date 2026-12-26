@@ -546,6 +546,7 @@ describe("@permitzip/bim-cad: DWG/DXF export, 3D plane CAD/PDF linking, and alig
       ["group-s607-wall-framing", 4],
       ["group-s608-wood-design", 1],
       ["group-s609-floor-framing", 2],
+      ["group-s610-roof-framing", 2],
     ] as const) {
       const studyWalls = Object.values(showcase.elements).filter((el) => el.kind === "wall" && el.groupId === groupId);
       expect(studyWalls).toHaveLength(count);

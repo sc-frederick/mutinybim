@@ -9,8 +9,11 @@ import { wallFramingOf } from "../wood-framing/wall-framing-from-model";
 import { isWallFraming } from "../wood-framing/wall-framing-settings";
 import { floorFramingOf } from "../wood-floor/floor-framing-from-model";
 import { isFloorFraming } from "../wood-floor/floor-framing-settings";
-import { floorDesignRecordId, readWoodDesignRecord, woodDesignDependencies, woodDesignRecordId, woodDesignRecords, woodDesignState, type WoodDesignRecord } from "./design-record";
+import { floorDesignRecordId, readWoodDesignRecord, roofDesignRecordId, woodDesignDependencies, woodDesignRecordId, woodDesignRecords, woodDesignState, type WoodDesignRecord } from "./design-record";
 import { designFloorMember, WOOD_FLOOR_MEMBER_NOT_CHECKED, WOOD_FLOOR_MEMBER_REVIEW } from "./floor-member-design";
+import { designRoofMember, WOOD_ROOF_MEMBER_NOT_CHECKED, WOOD_ROOF_MEMBER_REVIEW } from "./roof-member-design";
+import { roofFramingOf } from "../wood-roof/roof-framing-from-model";
+import { isRoofFraming } from "../wood-roof/roof-framing-settings";
 import { designHeader } from "./header-design";
 import { isNdsCodeOfRecord } from "./nds-edition";
 import { WOOD_STUD_NOT_CHECKED, woodStud } from "./stud-design";
@@ -30,10 +33,11 @@ export const WOOD_DESIGN_SHEET_ID = "struct.wood_design";
 type Refusal = { readonly refused: string };
 
 export function woodDesignSheetSpec(model: ModelState, request: CalcSheetBuildRequest): CalcSheetSpec | Refusal {
-  if (!request.subjectId) return { refused: "Pick a wall or floor framing set for this block." };
+  if (!request.subjectId) return { refused: "Pick a wall, floor or roof framing set for this block." };
   const framing = model.elements[request.subjectId];
   if (framing && isFloorFraming(framing)) return floorSheet(model, framing, request);
-  if (!framing || !isWallFraming(framing)) return { refused: "Pick a wall or floor framing set for this block." };
+  if (framing && isRoofFraming(framing)) return roofSheet(model, framing, request);
+  if (!framing || !isWallFraming(framing)) return { refused: "Pick a wall, floor or roof framing set for this block." };
   const opening = typeof request.options?.opening === "string" && request.options.opening.trim() ? request.options.opening.trim() : null;
   const units = unitSystemOf(model);
   const recordId = woodDesignRecordId(framing.id, opening);
@@ -160,9 +164,57 @@ function floorSheet(model: ModelState, framing: BimElement, request: CalcSheetBu
   };
 }
 
+/** A roof member's stored design (struct.wood_roof_member), run again from its input. */
+function roofSheet(model: ModelState, framing: BimElement, request: CalcSheetBuildRequest): CalcSheetSpec | Refusal {
+  const framingId = framing.id;
+  const key = typeof request.options?.member === "string" ? request.options.member.trim() : "";
+  if (!key) return { refused: `Name the roof member whose design to print: options.member, a key from structural.roofFraming.` };
+  const r: WoodDesignRecord | undefined = woodDesignRecords(model.elements, framingId).find((x) => x.id === roofDesignRecordId(framingId, key));
+  if (!r) return { refused: `There is no saved design for roof member ${key} on ${framingId}. Save one with structural.saveWoodDesign.` };
+  const state = woodDesignState(model.elements, r, unitSystemOf(model));
+  const d = designRoofMember(r.input);
+  if (!d.ok) return { refused: `The stored roof member design no longer runs: ${d.missing.slice(0, 3).join("; ")}` };
+  const stale = state.stale ? " (STALE design)" : "";
+  const value = (k: string) => d.output.values.find((x) => x.key === k)?.value;
+  const typed = (k: string, label: string, unit: string, v: number, basis: string): CalcSheetInput => ({ key: k, label, unit, bind: { from: "typed", value: round(v, 3) }, basis: printableCalcText(basis) });
+  const util = typeof value("max_utilisation") === "number" ? Number(value("max_utilisation")) : 0;
+  const governing = typeof value("governing") === "string" ? String(value("governing")) : "-";
+  const roof = roofFramingOf(model.elements, framing)?.roofId ?? framingId;
+  const basis = d.loadBasis === "horizontal" ? "per foot of horizontal projection" : "per foot along the slope";
+  return {
+    template: WOOD_DESIGN_SHEET_ID,
+    title: `Roof ${d.role.replace("_", " ")} ${key}: ${inUnitSystem(`${d.beam.plies} x ${d.beam.thickness_in} x ${d.beam.depth_in} in.`, unitSystemOf(model))} at ${round(d.conversion.slope * 12, 2)}/12${stale}`,
+    inputs: [
+      typed("span_h", "Horizontal span, bearing centre to centre", "ft", d.stated.horizontalSpanFt, `from the framing of ${roof}`),
+      typed("slope", "Slope (rise over run)", "1", d.conversion.slope, "from the roof's plane"),
+      typed("span", "Span along the slope", "ft", d.conversion.spanFt, "horizontal span / cos(slope)"),
+      typed("seat", "Level seat", "in", d.stated.seatIn, d.statedBearingAt ? printableCalcText(`the shortest; the engineer states it at ${d.statedBearingAt}`) : "the shorter seat, from the framing"),
+      typed("dead", "Dead load", "plf", d.stated.deadPlf, printableCalcText(`stated ${basis}: ${d.loadSource}`)),
+      typed("live", "Roof live or snow load", "plf", d.stated.livePlf, `stated ${basis}`),
+      typed("max_utilisation", "Largest demand / limit", "1", util, `governs: ${governing}`),
+    ],
+    lookups: [], steps: [], checks: [],
+    citations: [
+      { section: "NDS 3.3, 3.4, 3.5, 3.10 and Chapter 4", edition: r.codeOfRecord.edition, note: "allowable stress design, the project's NDS Code of Record" },
+      { section: "Not for construction", note: WOOD_ROOF_MEMBER_REVIEW },
+      { section: "Engineer's review", note: WOOD_BEAM_NOTICE },
+      { section: "Design values", note: printableCalcText(String(r.input.design_value_source ?? "not stated")) },
+      { section: "Not checked", note: WOOD_ROOF_MEMBER_NOT_CHECKED.replace(/^Not checked: /, "") },
+    ],
+    sections: [
+      {
+        title: `Design status: ${r.status}${stale}`, headers: ["Item", "Value"],
+        rows: [["Status", `${r.status}${stale}`], ...state.reasons.map((x) => ["Stale", printableCalcText(x)]), ["Code of Record", printableCalcText(`NDS ${r.codeOfRecord.edition} (${r.codeOfRecord.source})`)], ["Saved", `${r.savedAt}, revision ${r.revision}`]],
+      },
+      { title: "Steps", headers: ["Step", "Working"], rows: d.output.steps.slice(0, 40).map((x) => [printableCalcText(x.label), printableCalcText(inUnitSystem(x.detail, unitSystemOf(model)))]) },
+    ],
+    result: { key: "max_utilisation", label: util <= 1 + 1e-9 ? "Largest demand / limit (within the limits listed)" : "Largest demand / limit (OVER: a listed check exceeds its limit)" },
+  };
+}
+
 export const WOOD_DESIGN_SHEET: CalcSheetTemplateRow = {
   id: WOOD_DESIGN_SHEET_ID,
-  label: "Wood header, stud or floor member design (NDS 2018)",
+  label: "Wood header, stud, floor or roof member design (NDS 2018)",
   discipline: "structure",
   subjectKinds: ["component"],
   build: (model, request) => woodDesignSheetSpec(model, request),
@@ -173,15 +225,15 @@ export const WOOD_DESIGN_BLOCK_DEPENDENCY: BlockDependencyDef = {
   id: "struct.wood_design",
   collect(elements, id, out) {
     const el = elements[id];
-    if (!el || (!isWallFraming(el) && !isFloorFraming(el))) return false;
+    if (!el || (!isWallFraming(el) && !isFloorFraming(el) && !isRoofFraming(el))) return false;
     out.add(el.id);
-    for (const dep of (isFloorFraming(el) ? floorFramingOf(elements, el)?.dependsOn : wallFramingOf(elements, el)?.dependsOn) ?? []) if (elements[dep]) out.add(elements[dep].id);
+    for (const dep of (isFloorFraming(el) ? floorFramingOf(elements, el)?.dependsOn : isRoofFraming(el) ? roofFramingOf(elements, el)?.dependsOn : wallFramingOf(elements, el)?.dependsOn) ?? []) if (elements[dep]) out.add(elements[dep].id);
     for (const dep of woodDesignDependencies({ elements }, el.id)) { const e = elements[dep]; if (e) out.add(e.id); }
     return true;
   },
   // An NDS record or a design of this set saved after the sheet was drawn.
   couldRead(elements, id, candidate) {
     const el = elements[id];
-    return !!el && (isWallFraming(el) || isFloorFraming(el)) && (isNdsCodeOfRecord(candidate) || readWoodDesignRecord(candidate)?.framingId === el.id);
+    return !!el && (isWallFraming(el) || isFloorFraming(el) || isRoofFraming(el)) && (isNdsCodeOfRecord(candidate) || readWoodDesignRecord(candidate)?.framingId === el.id);
   },
 };

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { lengthText, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
+import { postSeats } from "../wood-framing/post-seats";
 import type { FindingSeverity, FramingFinding } from "../wood-framing/wall-framing-members";
 
 /**
@@ -491,8 +492,14 @@ export function frameFloor(input: FloorFramingInput): FloorFramingResult {
     const post = g.post && g.postBaseZ < top - EPS ? g.post : null;
     if (!g.post && inside.length) findings.push(finding("post-size", "error", `Girder ${id}: state the post size (post_size).`, { incomplete: true }));
     if (g.post && !post) findings.push(finding("post-base", "error", `Girder ${id}: the posts' base is not below the girder.`, { incomplete: true }));
-    const positions = post ? inside : [];
     const postD = post?.depthMm ?? 0;
+    const place = postSeats(len, postD);
+    const positions: number[] = [];
+    if (post) for (const at of inside) {
+      const centre = place(at);
+      if (centre === null) findings.push(finding("post-overlap", "error", `Girder ${id}: the post at ${say(at)} overlaps another post or does not fit under the girder.`, { incomplete: true }));
+      else positions.push(centre);
+    }
     // A wall or beam can itself have the id "post". Never infer a seat from its name.
     const endSupport = (v: number) => {
       if (positions.some((p) => Math.abs(box.v0 + p - v) <= 150)) return { id: "post", end: "seat" as const, bearing: r1(postD) };
@@ -524,7 +531,7 @@ export function frameFloor(input: FloorFramingInput): FloorFramingResult {
     if (post) {
       const pw = post.widthMm;
       positions.forEach((p, n) => {
-        const v = Math.min(Math.max(box.v0 + p, box.v0 + postD / 2), box.v1 - postD / 2);
+        const v = box.v0 + p;
         members.push({ key: `${id}-post-${n + 1}`, role: "post", size: post.label, girderId: id, lengthMm: r1(top - g.postBaseZ), u0: g.atU - pw / 2, u1: g.atU + pw / 2, v0: v - postD / 2, v1: v + postD / 2, z0: g.postBaseZ, z1: top });
       });
     }

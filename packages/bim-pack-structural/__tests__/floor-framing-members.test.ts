@@ -97,6 +97,13 @@ describe("a girder on posts and a framed opening", () => {
     near(j1[0]?.spanMm ?? 0, 2368.55);
   });
 
+  it.each([0, 1, 6 * 12, 6 * 12 + 1])("rejects a fourth post at %i inches overlapping another after placement", (at) => {
+    const result = frameFloor(base({ girders: [{ ...girders[0]!, postsAt: [0, 6 * FT, 12 * FT, at * IN] }] }));
+    expect(result.findings).toContainEqual(expect.objectContaining({ code: "post-overlap", incomplete: true }));
+    expect(result.members.filter((m) => m.role === "post")).toHaveLength(3);
+    expect(result.members.filter((m) => m.role === "girder").map((m) => m.lengthMm)).toEqual(Array(6).fill(1828.8));
+  });
+
   it("builds the girder of three plies cut at the middle post, and posts down to their base", () => {
     const g = of("girder");
     // 3 plies x 2 pieces (cut at the 6 ft post): 6 pieces of 6 ft.
