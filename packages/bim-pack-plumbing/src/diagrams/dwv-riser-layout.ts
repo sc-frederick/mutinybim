@@ -55,19 +55,19 @@ function parseNum(s: string | undefined): number {
 
 function parseNominalIn(sizeLabel: string | undefined): number {
   if (!sizeLabel) return 0;
-  const dn = /^\s*DN\s*(\d+)/i.exec(sizeLabel);
-  if (dn) return inchesOfDn(Number(dn[1])) ?? Number(dn[1]) / 25.4;
+  const dn = /^\s*DN\s*(\d+)\s*$/i.exec(sizeLabel);
+  if (dn) return inchesOfDn(Number(dn[1])) ?? 0;
   const s = sizeLabel
     .replace(/½/g, ".5")
     .replace(/¼/g, ".25")
     .replace(/¾/g, ".75")
-    .replace(/["″]/g, "")
+    .replace(/["″]\s*$/, "")
     .trim();
   const mixed = /^(\d+)[-\s]+(\d+)\/(\d+)$/.exec(s);
   if (mixed) return Number(mixed[1]) + Number(mixed[2]) / Number(mixed[3]);
   const frac = /^(\d+)\/(\d+)$/.exec(s);
   if (frac) return Number(frac[1]) / Number(frac[2]);
-  const num = Number.parseFloat(s);
+  const num = /^\d+(?:\.\d+)?$/.test(s) ? Number(s) : 0;
   return Number.isFinite(num) ? num : 0;
 }
 

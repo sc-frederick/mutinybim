@@ -73,6 +73,6 @@ it.each([true, false])("uses the actual 4-inch stack and 3-inch branch regardles
   expect(lines.filter((t) => t.includes('3"') && t.includes('4 / 20 DFU'))).toHaveLength(2);
 });
 
-it.each(['3.9"', 'DN105'])("does not round an unlisted %s pipe up to the 4-inch limit", (drain) => {
-  expect(riser({ drain, slope: at(0.25) }).join()).not.toMatch(/\/ 216 DFU/);
+it.each(['3.9"', 'DN105', 'DN127', '4 1/2" PVC', 'DN80.5'])("does not assign a table limit to an ambiguous or unlisted %s label", (drain) => {
+  expect(riser({ drain, slope: at(0.25) }).join()).not.toMatch(/\/ [\d,]+ DFU/);
 });
