@@ -564,7 +564,7 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(section.findings?.every(f => f.elementIds.includes("cad-arch-sec-ew"))).toBe(true);
   }, 120_000);
 
-  it("civil-swept-terrain replays preset and custom grades plus four clearance cases without an edit", async () => {
+  it("civil-swept-terrain replays preset and custom grades plus five clearance cases without an edit", async () => {
     const result = await runExample(KIT_EXAMPLE_SOURCES["civil-swept-terrain"] ?? "", {
       repoRoot: REPO_ROOT, start: freshShowcase(),
     });
@@ -579,6 +579,11 @@ describe("examples: every showcase script runs through the core tools", () => {
       { label: "C-107 route B · custom yard truck", value: {
         vehicleId: "yard-18", vehicleSource: "custom", surfaceId: "gs-c107-ramp", maxGradePct: 10,
         status: "CONFLICT", peakGradePct: expect.closeTo(12, 6), firstConflictMm: 7800,
+      } },
+      { label: "C-108 trench · 5 ft request", value: {
+        planOnly: { status: "PASS", firstConflictMm: null },
+        defaultTerrain: { status: "CONFLICT", firstConflictMm: 3600 },
+        coarseTerrain: { status: "CONFLICT", firstConflictMm: 3600 },
       } },
     ]);
   }, 120_000);
