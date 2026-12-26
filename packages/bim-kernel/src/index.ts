@@ -99,6 +99,8 @@ export * from "./walk/word-point";
 export * from "./walk/areas";
 export * from "./walk/game";
 export * from "./walk/bind";
+export * from "./walk/sight";
+export * from "./walk/chase";
 export * from "./walk/rules";
 export * from "./walk/round";
 export * from "./walk/course";

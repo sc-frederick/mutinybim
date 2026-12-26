@@ -1291,6 +1291,7 @@ describe("createShowcaseDemoModel", () => {
       "G-445",
       "G-446",
       "G-447",
+      "G-448",
       "G-449",
       "G-450",
       "G-700",
@@ -1547,6 +1548,16 @@ describe("createShowcaseDemoModel", () => {
         const open = (["wine", "back-door"] as const).map((part) => ({ kind: "use", part, interaction: "door", state: "Open" }) as const);
         const tries = [open, [{ kind: "pick", part: "key" } as const, ...open]].map((server) => simulateWalkGame(game, model.elements, { maxSeconds: 60, people: { server } }));
         expect(tries.map((t) => [t.counters[0]?.value, t.log.some((e) => e.type === "say" && e.text === "The bread is here")])).toEqual([[0, false], [1, true]]);
+      } else if (sh.number === "G-448") {
+        // The game with a chase. showcase-chase-game.test.ts plays it.
+        const svg = sceneToSvg(scene);
+        for (const mark of ["MAIN-1", "WARDROBE-1", "TIRED-1"]) expect(svg).toContain(mark);
+        const view = model.elements["view-g448-chase-game"];
+        const game = view?.kind === "view" ? view.props?.walkGame : undefined;
+        if (!game || view?.kind !== "view") throw new Error("G-448 should hold a game");
+        // A floor, two walls and three parts.
+        expect(view3dShownElements(model, view)).toHaveLength(6);
+        expect(game.roles.some((r) => r.chases)).toBe(true);
       } else if (sh.number === "G-444") {
         // The warehouse, in 3D and in plan. The forklift can be driven while walking, and works its forks and mast. The ladder, the wall and the pole can be climbed.
         const svg = sceneToSvg(scene);

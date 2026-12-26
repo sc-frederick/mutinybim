@@ -7,6 +7,7 @@ import { INDOOR_DECKS_GROUP } from "./showcase-indoor-decks";
 import { EXCLUDE_AVATARS } from "./showcase-avatars";
 import { EXCLUDE_DRIVABLE_PARTS } from "./showcase-drivable-parts";
 import { EXCLUDE_PLAYABLE_PARTS } from "./showcase-playable-parts";
+import { EXCLUDE_CHASE_GAME } from "./showcase-chase-game";
 import { EXCLUDE_WALK_GAME } from "./showcase-walk-game";
 import { POWERED_ROOM_GROUP } from "./showcase-powered-room";
 import { CEILING_CLEARANCE_GROUP } from "./showcase-ceiling-clearance";
@@ -59,6 +60,7 @@ export const EXCLUDE_SHOWCASE_STUDIES = {
     EXCLUDE_PLAYABLE_PARTS.value,
     EXCLUDE_AVATARS.value,
     EXCLUDE_WALK_GAME.value,
+    EXCLUDE_CHASE_GAME.value,
     EXCLUDE_DRIVABLE_PARTS.value,
   ],
 } as const;

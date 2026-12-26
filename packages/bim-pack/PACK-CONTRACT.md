@@ -1,4 +1,4 @@
-# MutinyBIM pack contract, version 1.36.0
+# MutinyBIM pack contract, version 1.37.0
 
 **Internal, versioned, enforced. Not a public promise** until MutinyBIM is
 open-sourced (product decision, Oct 29 2026). Pack authors import `@permitzip/bim-pack`
@@ -1244,6 +1244,9 @@ own words. Every name is trade-neutral.
   says which parts are put on an element, and a mover may call the optional `riders` in place of `take`
   to get what goes along piece by piece (`WalkRider`: `mesh`, `ride`). A readout's optional `key` says where the
   use key shows so it doesn't cover the value. `viewer.walk_mover` and `kernel.usable_source` stay v1.
+- 1.37.0 (Dec 24 2026), additive: what a `kernel.walk_word` reads of the play (`now`) also says how far
+  apart two roles are and whether one can see the other.
+  `kernel.walk_word` stays v1.
 - 1.36.0 (Dec 26 2026), additive: a third look for a part of a class body, `closure`, for what moves to
   close an opening: a door's leaf, a garage door's section, a shutter's curtain. With no finish of its own it is
   drawn in a plain light gray paint, so it stands out from the frame round it. Printed lines don't change.
@@ -1294,6 +1297,7 @@ own words. Every name is trade-neutral.
 - 1.13.0: round 15.
 - 1.14.0: IFC occurrence subtypes and synthetic-object placement.
 - 1.18.0: joints and IFC pieces of an assembled part.
+- 1.37.0: how far apart two people in a game are, and who can see whom.
 - 1.36.0: what moves to close an opening has a look of its own.
 - 1.35.0: surfaces that follow several bodies of a part, and what an avatar does with them.
 - 1.33.0: what a guest's copy of the building holds.

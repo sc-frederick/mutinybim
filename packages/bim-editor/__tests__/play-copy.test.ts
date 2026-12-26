@@ -297,10 +297,12 @@ test("a game keeps its words and names, and leaves behind sounds at an address a
   const when = [
     { kind: "begin" }, { kind: "used", ...use, role: "me" }, { kind: "state", ...use }, { kind: "reading", part: "door", interaction: "door", ...range }, { kind: "enter", place: "hall", role: "me" }, { kind: "leave", place: "hall" },
     { kind: "timer", seconds: 5, every: true }, { kind: "counter", counter: "found", ...range }, { kind: "pick", part: "key", role: "me" }, { kind: "drop", part: "key", place: "hall" }, { kind: "done", objective: "go" },
+    { kind: "near", other: "it", role: "me", withinMm: 900, sees: true },
   ];
   const holds = [
     { kind: "counter", counter: "found", ...range, not: true }, { kind: "state", ...use }, { kind: "reading", part: "door", interaction: "door", ...range }, { kind: "holds", part: "key", role: "me" },
     { kind: "role", role: "me" }, { kind: "inside", place: "hall" }, { kind: "done", objective: "go" },
+    { kind: "near", other: "it", withinMm: 900, sees: true, not: true },
   ];
   const does = [
     { kind: "set", ...use }, { kind: "count", counter: "found", by: 1 }, { kind: "say", text: "Who's there?", seconds: 3, place: "hall" }, { kind: "sound", sound: "chime", place: "hall" },
@@ -317,11 +319,15 @@ test("a game keeps its words and names, and leaves behind sounds at an address a
     const extra = spoil ? secret : {};
     const loud = { kind: "sound", sound: spoil ? address : "none" };
     const strange = more([added]);
+    const fog = { visibilityMm: 4000, color: "#223344" };
+    // A sky at an address stays behind; the light it goes with doesn't.
+    const look = { kind: "look", atmosphere: { darkness: 0.8, flicker: 0.5, hdriMode: spoil ? "custom" : "auto", hdriUri: spoil ? `https://skies.example/${MARK}.hdr` : null, fog: { ...fog, ...extra }, flashlight: { on: true, ...extra }, ...extra } };
     return walkGameSchema.parse({
       version: 1, title: "Lights out", intro: "Find the key.", timeLimitSeconds: 90, ordered: true, pointsPerSecondLeft: 1, ...extra,
       bindings: { ...extra, levels: { floor: "L1" }, parts: { door: "d1", key: null }, places: { hall: { level: "floor", x: 1, y: 2, radiusMm: 900, ...extra } }, aisles: more([{ level: "floor", points: more([{ x: 0, y: 0 }, { x: 1, y: 1 }]) }]) },
       counters: more([{ id: "found", label: "Found", start: 0 }]),
-      roles: more([{ id: "me", name: "Guard", start: "hall", avatar: "person", speedMmPerSec: 900, npc: false, does: [...more([...moves, ...does]), { ...loud, ...extra }, ...strange] }]),
+      roles: more([{ id: "me", name: "Guard", start: "hall", avatar: "person", speedMmPerSec: 900, npc: false, does: [...more([...moves, ...does]), { ...loud, ...extra }, ...strange] },
+        { id: "it", name: "Shadow", start: "hall", npc: true, away: true, chases: { roles: ["me"], seesMm: 9000, nearMm: 500, speedMmPerSec: 3000, lookSeconds: 3, avoids: ["hall"], if: [...more(holds), ...strange], ...extra } }]),
       items: more([{ part: "key", name: "Rusty key", at: "hall" }]),
       objectives: more([
         { id: "go", kind: "reach", at: "hall", ...step }, { id: "use", kind: "use", at: "hall", ...use, ...step, after: ["go"] }, { id: "bring", kind: "bring", part: "key", at: "hall", heightMm: 10, ...step }, { id: "stay", kind: "stay", at: "hall", seconds: 3, ...step },
@@ -329,7 +335,9 @@ test("a game keeps its words and names, and leaves behind sounds at an address a
       ]),
       penalties: more([{ id: "slip", label: "Too loud", points: 2, role: "me", when: [...more(when), ...strange], if: more(holds) }]),
       locks: more([{ part: "door", interaction: "door", if: [...more(holds), ...strange], say: "It is stuck" }]),
-      rules: more([{ id: "all", when: more(when), if: more(holds), do: [...more(does), { ...loud, ...extra }, ...strange], afterSeconds: 1, times: 2 }]),
+      hides: more([{ place: "hall", if: [...more(holds), ...strange] }]),
+      rules: more([{ id: "soft", when: more([{ kind: "begin" }]), if: more([{ kind: "gentle", not: true }]), do: [{ ...look, ...extra }] },
+        { id: "boo", when: more([{ kind: "begin" }]), do: more([{ kind: "move", before: "me", aheadMm: 900, role: "it" }, { kind: "away", role: "it" }]) }, { id: "all", when: more(when), if: more(holds), do: [...more(does), { ...loud, ...extra }, ...strange], afterSeconds: 1, times: 2 }]),
     });
   };
   const view = model.elements[GAME_VIEW as BimElement["id"]];

@@ -172,6 +172,22 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
   let climbed: [left: FigureHold | null, right: FigureHold | null] | null = null;
   const driven: [left: FigureHold | null, right: FigureHold | null] = [null, null];
   let sinceHeld = 0;
+  /** Put on what they want once it is made. */
+  const dressed = (dt: number, avatar: string | undefined) => {
+    sinceDressed += dt;
+    const wanted = wardrobe?.wearable(avatar) ?? null;
+    if (wanted === wears && !(waiting && sinceDressed >= DRESS_AGAIN_SECONDS)) return;
+    wears = wanted;
+    // Until what they put on is made they stay as they were.
+    const next = dress() ?? (wears ? null : plain());
+    if (!next) return;
+    figure.dispose();
+    figure = next;
+    root.add(figure.root);
+    // In its stride from the first frame, not from standing.
+    unseen.seconds = Math.max(unseen.seconds, 2 * SETTLE_SECONDS);
+    unseen.movedM = Math.max(unseen.movedM, paceMPerS * unseen.seconds);
+  };
   return {
     target: person.pose,
     seen: now,
@@ -193,23 +209,13 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
       climbed = climb && [held(left), held(right)];
       sinceHeld = 0;
     },
+    /** For someone out of sight, who isn't stepped: they are dressed by the time they are seen. */
+    dress(dt: number) {
+      dressed(dt, this.target.avatar);
+    },
     step(dt: number, camera: THREE.Camera, driver: ReturnType<SharedDriving["seatOf"]> = null) {
       const p = this.target;
-      sinceDressed += dt;
-      const wanted = wardrobe?.wearable(p.avatar) ?? null;
-      if (wanted !== wears || (waiting && sinceDressed >= DRESS_AGAIN_SECONDS)) {
-        wears = wanted;
-        // Until what they put on is made they stay as they were.
-        const next = dress() ?? (wears ? null : plain());
-        if (next) {
-          figure.dispose();
-          figure = next;
-          root.add(figure.root);
-          // In its stride from the first frame, not from standing.
-          unseen.seconds = Math.max(unseen.seconds, 2 * SETTLE_SECONDS);
-          unseen.movedM = Math.max(unseen.movedM, paceMPerS * unseen.seconds);
-        }
-      }
+      dressed(dt, p.avatar);
       const alpha = 1 - Math.exp(-16 * dt);
       let stride = 0;
       const wasAt = root.position.y;

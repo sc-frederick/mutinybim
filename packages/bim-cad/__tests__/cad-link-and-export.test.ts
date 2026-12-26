@@ -541,8 +541,8 @@ describe("@permitzip/bim-cad: DWG/DXF export, 3D plane CAD/PDF linking, and alig
         offCampus.push(wall.id);
       }
     }
-    // G-443's walk game is played in a shell north of the plan, and G-447's powered room stands further north.
-    for (const [groupId, count] of [["group-g443-walk-game", 1], ["group-g447-powered-room", 4]] as const) {
+    // G-443's walk game and G-448's chase are each played in a shell north of the plan, and G-447's powered room stands further north.
+    for (const [groupId, count] of [["group-g443-walk-game", 1], ["group-g447-powered-room", 4], ["group-g448-chase-game", 2]] as const) {
       const northWalls = Object.values(showcase.elements).filter((el) => el.kind === "wall" && el.groupId === groupId);
       expect(northWalls).toHaveLength(count);
       for (const wall of northWalls) {
