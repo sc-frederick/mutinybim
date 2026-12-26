@@ -2157,9 +2157,11 @@ export function ThermalLoadsPanel({
                           ? 'OA meets Vot'
                           : result.unitComparison === 'short'
                             ? 'OA short'
-                            : result.ev !== null
-                              ? `Ev ${FMT_RATIO.format(result.ev)}`
-                              : 'Needs airflow'}
+                            : result.unitComparison === 'insufficient_data'
+                              ? 'Insufficient zone data'
+                              : result.ev !== null
+                                ? `Ev ${FMT_RATIO.format(result.ev)}`
+                                : 'Needs airflow'}
                       </Badge>
                     </div>
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">

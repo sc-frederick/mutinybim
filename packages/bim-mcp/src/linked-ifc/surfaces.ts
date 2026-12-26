@@ -76,11 +76,14 @@ export function matchesRegistration(model: string, refs: readonly IfcReference[]
  * `expected` guards a read made for a working copy of `model`: an array pins the whole
  * registration, and "current" reads it as it stands. Both answer with `verify`, which the
  * caller runs again after the script and before an approved edit saves.
+ *
+ * `list` names every registered link, loaded or not, and throws when it can't read them all: an empty list is the
+ * host's word that there are none (`registrationEmpty`), which a travel check may answer "clear" on.
  */
 export function hostedSurfaces(list: (model: string) => Promise<readonly IfcReference[]>, read: Read) {
   return async (model: string, allowed: () => Promise<boolean>, points?: readonly Probe[], expected?: readonly string[] | "current"): Promise<{
     sources: readonly LinkedSurfaceSource[]; note: string | null; samples?: readonly LinkedPointSample[]; verify?: () => Promise<boolean>;
-    currentRevisions?: readonly string[];
+    currentRevisions?: readonly string[]; registrationEmpty?: true;
   }> => {
     try {
       if (!/^[a-z0-9-]{1,100}$/.test(model) || !await allowed()) return unavailable;
@@ -91,9 +94,9 @@ export function hostedSurfaces(list: (model: string) => Promise<readonly IfcRefe
       const snapshot = JSON.stringify(refs);
       // The caller can pin an entire current registration. Never use a pin as
       // an object key or let it select a subset of the obstacles.
-      // A stale pin gets the registration it must name instead. The caller was admitted above,
-      // and a report on Main shows the same revisions.
+      // Access can change during the list. Recheck before returning even a stale pin's replacement revisions.
       if (expected && expected !== "current" && !matchesRegistration(model, refs, expected)) {
+        if (!await allowed()) return unavailable;
         return { ...unavailable, currentRevisions: refs.map(ref => sourceRevision(model, ref)) };
       }
       const verify = async () => {
@@ -131,14 +134,15 @@ export function hostedSurfaces(list: (model: string) => Promise<readonly IfcRefe
           return element;
         });
         sources.push({
-          modelId: ref.id, linkId: ref.id, label: ref.label.slice(0, 400), elements,
+          modelId: ref.id, linkId: ref.id, versionId: version.id, label: ref.label.slice(0, 400), elements,
           discipline: discipline === "architecture" || discipline === "structure" || discipline === "mep" ? discipline : "other",
           revision,
         });
       }
-      if (!sources.length) return { sources, note: null };
-      if (!await verify()) return unavailable;
       const guard = expected ? { verify } : {};
+      // An empty registration is evidence too. On a copy it must stay empty through approval.
+      if (!refs.length) return await allowed() ? { sources, ...guard, note: null, registrationEmpty: true } : unavailable;
+      if (!await verify()) return unavailable;
       if (faceCount) return { sources, ...guard, ...(samples ? { samples } : {}), note:
         `Linked IFC: ${count} indexed, ${skipped} skipped. ${faceCount} roof/slab faces available for straight-run hard clashes, static clearance zones and stated host elevations. Other clash checks use bounds. Verify openings and partial samples.` };
       if (samples) return { sources, ...guard, samples, note: "Only linkedPointSamples reads mesh elevations. Linked clash checks and surfacesAt use bounds. Verify partial or ambiguous samples." };

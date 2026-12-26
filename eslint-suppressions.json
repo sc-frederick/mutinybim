@@ -1561,11 +1561,6 @@
       "count": 5
     }
   },
-  "packages/bim-kernel/src/part-model/mat4.ts": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
   "packages/bim-kernel/src/part-model/mesh-file.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 33
@@ -3211,7 +3206,7 @@
   },
   "packages/bim-viewer-3d/src/procedural-textures.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 19
+      "count": 1
     }
   },
   "packages/bim-viewer-3d/src/realistic-pipeline.ts": {

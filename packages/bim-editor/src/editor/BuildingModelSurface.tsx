@@ -87,6 +87,7 @@ import type { LineageRequest, MergePreview } from '@permitzip/bim-sync'
 const EditCatalogPart = dynamic(() => import('./parts-list/EditCatalogPart').then(m => m.EditCatalogPart), { ssr: false })
 const PartLibrary = dynamic(() => import('./parts-list/PartLibrary'), { ssr: false })
 const PartEditorWindow = dynamic(() => import('./part-editor/PartEditorWindow'), { ssr: false })
+const PaintOnPart = dynamic(() => import('./part-editor/PaintWindow').then((m) => m.PaintOnPart), { ssr: false })
 const ModelSchedulePane = dynamic(() => import('./schedules/ModelSchedulePane').then((m) => m.ModelSchedulePane), { ssr: false })
 const ChecklistPane = dynamic(() => import('./checklist/ChecklistPane').then((m) => m.ChecklistPane), { ssr: false })
 const DivergenceBadge = dynamic(() => import('./submittals/DivergenceBadge').then((m) => m.DivergenceBadge), { ssr: false })
@@ -681,6 +682,8 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [partEditor, setPartEditor] = useState<{ definition: PartTypeDefinition | null; projectDefinition?: PartTypeDefinition; freshCopy?: boolean; sketchAction?: CatalogSketchAction; spot?: InPlaceSpot | null } | null>(null)
   const [shapeEditor,setShapeEditor] = useState<{ entry: CatalogEntry; partId?: string } | null>(null)
+  /** The part being drawn on. Kept here, so the drawing outlasts the selection it began from. */
+  const [paintOn, setPaintOn] = useState<string | null>(null)
   const partPage = libraryOpen || partEditor !== null || shapeEditor !== null
   function browseLibrary(section: LibrarySection) {
     setLibrarySection(section)
@@ -1526,6 +1529,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
     ready: live3dOpen && model !== null,
     showModel: useCallback(() => openItem({ kind: 'model', mode: '3d' }), [openItem]),
     session: live?.walks ?? null,
+    asker: live,
     branch: pageBranch,
     online: socketLive && (onBranch?.branchId ?? null) === pageBranch && !problem,
     denied: connection === 'denied',
@@ -4080,7 +4084,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
   })
   const headerStatus = (
     <div className="flex shrink-0 items-center gap-2">
-      <MeetButton meet={walk.meet} panelOpen={walk.panelOpen} onTogglePanel={() => walk.setPanelOpen(!walk.panelOpen)} />
+      <MeetButton meet={walk.meet} panelOpen={walk.panelOpen} onTogglePanel={walk.panelOpen ? walk.closePanel : walk.openPanel} />
       {/* Guests keep walking when a meeting ends, so the way to close their link stays in sight. */}
       {invite?.link && !walk.meet.room && <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-destructive" disabled={invite.busy} title="Guests can still walk in this building. This puts them out." onClick={invite.end}>End guest link</Button>}
       {others.length > 0 && (
@@ -5401,7 +5405,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
               onUseArchitectLevels={() => setLevelRequest('architect')}
             />
           )}
-          <WalkShell walk={walk} views={index?.views} shown={live3dOpen} units={unitSystem} link={meetLink} invite={invite} />
+          <WalkShell walk={walk} views={index?.views} shown={live3dOpen} units={unitSystem} link={meetLink} invite={invite} assistant={{ projectId: assistantProjectId, modelId: authorityModelId ?? '' }} />
           {!gameWalking && toolHint && !dragHint && !blocker && (
             <ToolHintBar text={toolHint} tone={toolHint === refusal ? 'warning' : 'info'} style={propertiesOpen ? { right: propertiesWidth + 24 } : undefined} />
           )}
@@ -5661,6 +5665,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
                     onDelete={requestDelete}
                     editTypeRequest={editTypeRequest}
                     onEditDefinition={editProjectPart}
+                    onDrawOn={setPaintOn}
                     onRouteLike={routeLike}
                     onOpenView={(id) => openItem({ kind: 'view', id })}
                   />
@@ -6086,6 +6091,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
             return error
           }} />
       )}
+      {paintOn !== null && live && <PaintOnPart key={paintOn} partId={paintOn} viewStore={viewStore} session={live} onClose={() => setPaintOn(null)} />}
       {partEditor && (
         <PartEditorWindow
           backLabel={libraryOpen ? 'Library' : openTitle}

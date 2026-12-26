@@ -235,9 +235,10 @@ export class SceneWriter {
       if (counted) this.counts[key] += n;
     };
     const pen = <E extends Entity>(entity: E, p: Extract<Primitive, { kind: "line" | "rect" | "circle" }>): E => {
-      const tone = p.kind === "rect" ? undefined : p.tone;
+      const tone = p.tone ?? "ink";
       entity.lineWeight = cadLineWeight(lineWidthMm(p));
-      entity.color = this.drawing.ink(p.color) ?? this.drawing.grey(TONE_GREY[tone ?? "ink"]);
+      // As in print, a screened line keeps its grey and only full ink takes a color.
+      entity.color = (tone === "ink" ? this.drawing.ink(p.color) : null) ?? this.drawing.grey(TONE_GREY[tone]);
       const dash = p.kind === "rect" ? undefined : p.dash;
       if (dash && dash.length > 0 && dash.some((d) => d > 0)) {
         entity.lineType = this.drawing.linetype(dash, place.dashUnitsPerMm);

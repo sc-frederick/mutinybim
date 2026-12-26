@@ -73,8 +73,9 @@ import { measureIn, type Measure } from "@permitzip/bim-units";
 import type { Point3Spec } from "./kit-documents";
 import type { ScriptContext } from "./context";
 import { assertKnownOptions, knownOptionKeys, nearestOf } from "./option-keys";
+import { move } from "./kit-move";
 import { ScriptReadError, sliceAsModel, sliceHoldsAll, type ModelSlice } from "./slice";
-import { ScriptBuildError, comparingResults, onCompleteWorking, onUneditedInput, onWorking, onWorkingWithTouched, reportKeys, sliceOf } from "./working";
+import { ScriptBuildError, comparingResults, onCompleteWorking, onWorking, onWorkingWithTouched, reportKeys, sliceOf } from "./working";
 import { floorFinishCoverage } from "./floor-finish-coverage";
 import { orphanRuns, type OrphanRunsOptions, type OrphanRunsReport } from "./kit-reachability";
 import { whichChanged, type WhichChangedReport, type WhichChangedSpec } from "./which-changed";
@@ -896,7 +897,8 @@ export function compactClashFinding(f: Finding): CompactClashFinding {
     severity: f.severity,
     elementIds: f.elementIds,
     elements: f.elementIds,
-    ...(f.linked && f.linked.length > 0 ? { linked: f.linked } : {}),
+    // One finding can stand for every stair of a linked tower. The message gives the count.
+    ...(f.linked && f.linked.length > 0 ? { linked: f.linked.slice(0, 20) } : {}),
     level: f.at.level,
     message: f.message,
     ...(f.subject ? { subject: f.subject } : {}),
@@ -1297,21 +1299,13 @@ function contactPointMm(p: Point3Spec) {
   return { x: measureIn(p.x, "mm"), y: measureIn(p.y, "mm"), z: measureIn(p.z, "mm") };
 }
 
-export type MoveCheckSpec = Omit<import("@permitzip/bim-moves").StraightMove, "fromMm" | "toMm"> & { from: Measure; to: Measure };
+export type { DriveSegmentSpec, MoveCheckSpec, ObstacleSpec, SlideCheckSpec, TurnCheckSpec, VehicleCheckSpec, VehiclePieceSpec } from "./kit-move";
 
 const REGISTER_OPTIONS = knownOptionKeys<CompareRegistersSpec>({ a: true, b: true, key: true, fields: true });
 const REGISTER_SIDE_OPTIONS = knownOptionKeys<RegisterSide>({ name: true, rows: true });
 
 export const checks = {
-  async move(ctx: ScriptContext, spec: MoveCheckSpec): Promise<import("@permitzip/bim-moves").MoveAnswer> {
-    const { checkStraightMove, linkedMoveBounds } = await import("@permitzip/bim-moves");
-    return onCompleteWorking(ctx, "checks.move", model => {
-      const links = onUneditedInput(ctx, "checks.move", (_, slice) =>
-        linkedMoveBounds(slice?.linkedSources ?? [], slice?.moveLinkInventoryComplete));
-      return checkStraightMove(model, { partId: spec.partId, kind: spec.kind, localAxis: spec.localAxis,
-        fromMm: measureIn(spec.from, "mm"), toMm: measureIn(spec.to, "mm") }, links);
-    });
-  },
+  move,
   /** Attach the current sprinkler evidence tag to every dependent code note. */
   sprinklered(ctx: ScriptContext, notes: readonly string[] = []): SprinkleredReport {
     return readSprinklered(ctx, notes);
@@ -1401,11 +1395,11 @@ export const checks = {
   /**
    * Building-code geometry for stairs, guards and parking garages (IBC 2021 1011, 1015, 406):
    * every item measured, each `fail`, `pass` (with the measured value and the limit) or
-   * `unverified` (the model lacks what the check needs). Limits are the rules' parameters in
+   * `unverified` (the model lacks what the check needs, or stairs are in a linked model). Limits are the rules' parameters in
    * force, so `checks.configureRules` changes them for a jurisdiction. Needs `reads: { all: true }`.
    */
   buildingCode(ctx: ScriptContext, spec: BuildingCodeSpec = {}): BuildingCodeReport {
-    return onCompleteWorking(ctx, "checks.buildingCode", (model) => evaluateBuildingCode(model, spec, (ids) => listCheckRules(model, { ids })));
+    return onCompleteWorking(ctx, "checks.buildingCode", (model) => evaluateBuildingCode(model, spec, (ids) => listCheckRules(model, { ids }), sliceOf(ctx)?.linkedSources));
   },
   /**
    * The check rules this model runs: each rule's id, what it flags (with its code clause), pack, version

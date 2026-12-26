@@ -48,6 +48,8 @@ export interface KeynotesTableSpec {
   /** The sheet whose placed views the list reads. */
   readonly sheetId: ElementId;
   readonly table: KeynoteTableSnapshot;
+  /** Default to all visible keys, including unresolved ones. A list can instead use its own visible or complete dictionary. */
+  readonly keyScope?: "visible" | "visible_defined" | "all_defined";
   /** Keynote callout badge shape drawn beside each description (default `"box"`). */
   readonly keyBadge?: KeynoteBadgeShape;
   /** Print group sub-header banners from `KeynoteRow.group` (default `true`). */
@@ -90,12 +92,16 @@ function visibleCarriers(model: ModelState, view: ViewElement, ids: ReadonlySet<
   return candidates.length ? candidates.filter(elementInCrop(model, view)) : [];
 }
 
-/** Only a dedicated keynote marker follows the list. Independent labels and
- * multi-field tags retain their own visibility, including missing-host warnings. */
+/** A dedicated keynote marker follows the list. Styled and multi-field labels are independent. */
+export function isDedicatedKeynoteTag(tag: TagSpec): boolean {
+  return !tag.styleId && tag.template === "fields" && tag.fields?.length === 1 && tag.fields[0] === KEYNOTE_FIELD;
+}
+
+/** Independent labels retain their own visibility, including missing-host warnings. */
 export function keynoteTagFilter(model: ModelState, view: ViewElement): (tag: TagSpec) => boolean {
   let visible: Set<string> | undefined;
   return tag => {
-    if (tag.styleId || tag.template !== "fields" || tag.fields?.length !== 1 || tag.fields[0] !== KEYNOTE_FIELD) return true;
+    if (!isDedicatedKeynoteTag(tag)) return true;
     if (!visible) visible = new Set(visibleCarriers(model, view, keynoteCarriers(model.elements)).map(el => el.id));
     return visible.has(tag.elementId);
   };
@@ -193,12 +199,20 @@ function keysShownOn(model: Pick<ModelState, "elements"> & Partial<ModelState>, 
   return [...keys].sort(compareKeynoteKeys);
 }
 
+/** Filter only this list. Other lists and tags on the same sheet keep their own scope. */
+export function keynoteListRows(model: Pick<ModelState, "elements">, sheet: Sheet, spec: KeynotesTableSpec) {
+  const byKey = new Map(spec.table.keynotes.map(row => [row.key, row]));
+  if (spec.keyScope === "all_defined") return { keys: [...byKey.keys()], byKey };
+  const visible = sheetKeynoteKeys(model, sheet);
+  const keys = spec.keyScope === "visible_defined" ? visible.filter(key => byKey.has(key)) : visible;
+  return { keys, byKey };
+}
+
 /** The sheet's keynote list as a block's text: "KEY  words" per line, grouped as the table groups them; a key the table lacks says so. */
 export function renderKeynotesTable(model: Pick<ModelState, "elements">, spec: KeynotesTableSpec): RenderedBlock {
   const sheet = model.elements[spec.sheetId];
   if (sheet?.kind !== "sheet" || sheet.deleted) return { text: "This keynote list's sheet no longer exists", unresolved: ["sheet"], dependsOn: [] };
-  const keys = sheetKeynoteKeys(model, sheet);
-  const byKey = new Map(spec.table.keynotes.map((k) => [k.key, k] as const));
+  const { keys, byKey } = keynoteListRows(model, sheet, spec);
   const missing = keys.filter((k) => !byKey.has(k));
   const lines: string[] = [];
   let group: string | undefined;

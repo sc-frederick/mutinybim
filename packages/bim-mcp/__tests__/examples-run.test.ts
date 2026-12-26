@@ -359,6 +359,30 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(value<{ room: string }[]>("Rooms that lose service").length).toBeGreaterThan(0);
   }, 120_000);
 
+  // G-057's asset basis note sends a person here, and G-059 is already the Receiving Hall sheet.
+  it("asset-generation runs on the Showcase, puts its plan on a new sheet and leaves the Receiving Hall sheet as it was", async () => {
+    const start = freshShowcase();
+    const hall = start.elements["sheet-g059-receiving-hall"];
+    expect(hall).toMatchObject({ kind: "sheet", number: "G-059" });
+    const run = await runScriptThroughCoreTools(start, KIT_EXAMPLE_SOURCES["asset-generation"] ?? "", { repoRoot: REPO_ROOT, apply: true });
+    expect(run.preview).toMatchObject({ status: "previewed" });
+    expect(run.preview?.kernel_code).toBeUndefined();
+    expect(run.ok).toBe(true);
+    const made = ofKind(run.model, "sheet").filter((s) => !(s.id in start.elements));
+    expect(made).toHaveLength(1);
+    expect(made[0]).toMatchObject({ number: "G-060", title: "Asset generation proof" });
+    const sheet = buildSheetSceneFor(run.model, made[0]!.id, { projectName: "Showcase" });
+    const labels = sheet.primitives.flatMap((p) => p.kind === "text" ? [p.text] : []);
+    for (const prefix of ["G-X", "G-Y", "D-X", "D-Y"]) {
+      for (const n of [1, 2, 3, 4]) expect(labels).toContain(`${prefix}${n}`);
+    }
+    // The original uncropped plan also printed the existing building's grids and fixtures.
+    expect(labels).not.toContain("GRID A");
+    expect(labels).not.toContain("WC-1");
+    expect(run.model.elements["sheet-g059-receiving-hall"]).toEqual(hall);
+    expect(ofKind(run.model, "sheet").filter((s) => field(s, "number") === "G-059")).toHaveLength(1);
+  }, 120_000);
+
   it("standby-sources declares a generic inverter without inventing any connected load", async () => {
     const run = await runScriptThroughCoreTools(freshShowcase(), KIT_EXAMPLE_SOURCES["standby-sources"] ?? "", {
       repoRoot: REPO_ROOT, apply: true, values: { declareInverter: true },
@@ -1150,6 +1174,33 @@ describe("examples: every showcase script runs through the core tools", () => {
     } }]);
   }, 120_000);
 
+  it("check-showcase-moves names what stops each move on G-451 without saving", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["check-showcase-moves"] ?? "", {
+      repoRoot: REPO_ROOT, start: freshShowcase(),
+    });
+    expect(result.steps).toBe(0);
+    expect(result.report).toMatchObject(["RAIL-A", "COLUMN-A", "PALLET-A1"].map((meets) => ({ value: { state: "blocked", meets } })));
+  }, 120_000);
+
+  it("yard-race names what stops each machine on G-452 and finishes the race without saving", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["yard-race"] ?? "", {
+      repoRoot: REPO_ROOT, start: freshShowcase(),
+    });
+    expect(result.steps).toBe(0);
+    expect(result.report).toMatchObject([{ value: { state: "blocked", meets: "LOWBEAM-1" } }, { value: { state: "blocked", meets: "BARRIER-2" } }, { value: { phase: "complete", laps: 3 } }]);
+  }, 120_000);
+
+  it("carry-a-load says what the crate meets on G-456 and the empty truck doesn't, without saving", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["carry-a-load"] ?? "", {
+      repoRoot: REPO_ROOT, start: freshShowcase(),
+    });
+    expect(result.steps).toBe(0);
+    expect(result.report).toMatchObject([
+      { value: { state: "not-proven", confirmedAtMm: null, stopsMm: null } },
+      { value: { state: "blocked", hits: "CRATE-1 meets LOWBEAM-2", confirmedAtMm: 7170, stopsMm: null } },
+    ]);
+  }, 120_000);
+
   it("inspect-decision records four Showcase clash decisions across three edits", async () => {
     const result = await runExample(KIT_EXAMPLE_SOURCES["inspect-decision"] ?? "", {
       repoRoot: REPO_ROOT, start: freshShowcase(),
@@ -1193,10 +1244,53 @@ describe("examples: every showcase script runs through the core tools", () => {
     } }]);
   }, 120_000);
 
+  it("condensate-stack names CD-1 on a blank model and only lists it on a second run", async () => {
+    const fresh = await run("condensate-stack");
+    expect(fresh.report?.[0]?.value).toMatchObject([{ number: "CD-1", tag: '1-1/2"//CD//CD-1' }]);
+    const again = await runExample(KIT_EXAMPLE_SOURCES["condensate-stack"] ?? "", {
+      repoRoot: REPO_ROOT, start: fresh.model,
+    });
+    expect(again.steps).toBe(0);
+    expect(again.report).toEqual(fresh.report);
+  }, 120_000);
+
+  it("condensate-stack lists Showcase stacks with their fixture loads and makes no edits", async () => {
+    const demo = await runExample(KIT_EXAMPLE_SOURCES["condensate-stack"] ?? "", {
+      repoRoot: REPO_ROOT, start: freshShowcase(),
+    });
+    expect(demo.steps).toBe(0);
+    // Each P-111 stack carries two 4 DFU water closets, one on each floor.
+    expect(demo.report?.[0]?.value).toEqual(expect.arrayContaining(
+      ["a", "b", "c"].map((suffix) => expect.objectContaining({
+        stack_id: `stack-p109-${suffix}`, pipe_id: expect.any(String), dfu_at_base: 8,
+      })),
+    ));
+  }, 120_000);
   it("typed-detail-lengths keeps both zeroes in the saved endpoints", async () => {
     const { model } = await run("typed-detail-lengths");
     expect(model.elements["length-150"]).toMatchObject({ shape: "line", points: [{ x: 0, y: 0 }, { x: 150, y: 0 }] });
     expect(model.elements["length-204"]).toMatchObject({ shape: "line", points: [{ x: 0, y: 23 }, { x: 204, y: 23 }] });
+  });
+  it("zone-airflow-splits reports a shortfall or insufficient data without edits", async () => {
+    const result = await run("zone-airflow-splits");
+    expect(result.steps).toBe(0);
+    expect(result.report).toMatchObject([
+      { label: "With splits", value: { unitComparison: "short", votCfm: 481.25 } },
+      { label: "Missing splits", value: { unitComparison: "insufficient_data", votCfm: null } },
+    ]);
+  }, 120_000);
+
+  it("gas-pressure-pair refuses the two impossible inputs without writing anything", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["gas-pressure-pair"] ?? "", {
+      repoRoot: REPO_ROOT, start: freshShowcase(),
+    });
+    expect(result.steps).toBe(0);
+    const refusal = { sizing: "refused", pair: { ok: false, input: "drop" }, reason: expect.stringMatching(/drop: .*absolute outlet/) };
+    expect(result.report).toMatchObject([
+      { label: "1 psi drop", value: { sizing: "calculated", pair: { ok: true, outletPsig: 1 } } },
+      { label: "20 psi drop", value: refusal },
+      { label: "40 psi drop", value: refusal },
+    ]);
   });
 
   it("undo-delete-keeps-phase inspects the untouched Showcase fixture without saving", async () => {

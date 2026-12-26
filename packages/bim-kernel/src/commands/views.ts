@@ -107,7 +107,7 @@ import { executeTextNoteCommand, isTextNoteCommand, textNoteCommandSchemas } fro
 import { DOCUMENT_FIELDS, documentFieldValue, propValue } from "../document-fields";
 import { BOX_EDGE_ANCHORS, dimensionPointRange, dimSpecSchema, tagSpecNeedsMaskLeaderPeers, tagSpecSchema, tagStyleCategoryOf, type DimSpec, type TagSpec } from "../annotation/annotations";
 import { DRAFTING_COMPONENT_OPTIONS_FEATURE, componentFormOf, componentOptionProblems } from "../annotation/component-forms";
-import { DRAFTING_CAD_STANDARDS_FEATURE, DRAFTING_CALLOUTS_FEATURE, DRAFTING_CATEGORIES, battSpecSchema, componentPlacementSchema, detailComponent, detailPointRange, lineStyleSchema, regionFillNeedsCadStandards, regionFillSchema } from "../annotation/detailing";
+import { DRAFTING_CAD_STANDARDS_FEATURE, DRAFTING_CALLOUTS_FEATURE, DRAFTING_LINE_COLOUR_FEATURE, DRAFTING_CATEGORIES, battSpecSchema, componentPlacementSchema, detailComponent, detailPointRange, lineStyleSchema, regionFillNeedsCadStandards, regionFillSchema } from "../annotation/detailing";
 import { carryOrganization, organizationOf, viewOrganizationProblem } from "../organization/model";
 import { carryClassIndexes } from "../registry/recognition";
 import { carryRevision } from "../revision-carry";
@@ -546,6 +546,12 @@ const WALK_SETTINGS = [["walkCourse", VIEW_WALK_COURSE_FEATURE, "walk course"], 
 /** Shared by writes, document restore and collaborative undo. Preserve settings
  * when only an unrelated field changes, even with an older peer connected. */
 export function documentRestoreRefusal(restored: BimElement, current: BimElement | undefined): string | null {
+  if (restored.kind === "drawing_item" && !restored.deleted && restored.lineStyle?.colour) {
+    const previous = current?.kind === "drawing_item" && !current.deleted ? current.lineStyle?.colour : undefined;
+    if (restored.lineStyle.colour !== previous && !peersReadStoredFeature(DRAFTING_LINE_COLOUR_FEATURE)) {
+      return "Line colours can't be saved yet. The model server or another open page is an older version. Leave the colour off or update it first.";
+    }
+  }
   if (restored.kind === "sheet" && !restored.deleted && restored.props) {
     return titleBlockSettingsRefusal(restored.props, current?.kind === "sheet" && !current.deleted ? current.props : undefined);
   }
@@ -2778,6 +2784,12 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
           mustBeNew(model, nid);
           // Tags label the model: they copy only into a plan or section.
           if (it.tag && !(target.kind === "view" && MODEL_VIEW_TYPES.has(target.viewType))) fail("Tags copy only into a plan or a section.", [it.id]);
+          // Keep the dictionary, but collect its keys from the new sheet's viewports.
+          let block = it.block;
+          if (block?.table?.kind === "keynotes") {
+            if (target.kind !== "sheet") fail("A keynote list reads the views placed on its sheet. Copy it to a sheet.", [it.id], "wrong_kind");
+            block = { ...block, table: { ...block.table, sheetId: target.id } };
+          }
           const refs = it.dim?.refs?.map((r) => (r && copied.has(r.elementId) ? { ...r, elementId: newId(r.elementId) } : r));
           const note = it.note ? { ...it.note, ...(it.note.leader ? { leader: { ...it.note.leader, to: shift(it.note.leader.to), ...(it.note.leader.elbow ? { elbow: shift(it.note.leader.elbow) } : {}) } } : {}), ...(it.note.leaders ? { leaders: it.note.leaders.map((l) => ({ ...l, to: shift(l.to), ...(l.elbow ? { elbow: shift(l.elbow) } : {}) })) } : {}) } : undefined;
           const tag = it.tag?.elbow && it.tag.elbow !== "auto" ? { ...it.tag, elbow: shift(it.tag.elbow) } : it.tag;
@@ -2788,6 +2800,7 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
             id: asElementId(nid),
             ownerId: target.id,
             points: it.points.map(shift),
+            ...(block ? { block } : {}),
             ...(tag ? { tag } : {}),
             ...(it.dim ? { dim: { ...it.dim, ...(refs ? { refs } : {}) } } : {}),
             ...(note ? { note } : {}),

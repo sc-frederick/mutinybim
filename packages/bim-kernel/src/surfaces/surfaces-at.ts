@@ -80,6 +80,8 @@ export interface LinkedSurfaceElement {
 export interface LinkedSurfaceSource {
   /** Stable across revisions of a linked file. */
   readonly linkId?: string;
+  /** The version of the linked file read here: what an import of it records as its `source`. Absent: `modelId`, where a host uses that for the version. */
+  readonly versionId?: string;
   readonly modelId: string;
   readonly label: string;
   readonly elements: readonly LinkedSurfaceElement[];

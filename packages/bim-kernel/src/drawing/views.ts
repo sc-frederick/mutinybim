@@ -98,7 +98,7 @@ import { loadPointPosition, loadPointsOnHost } from "../load-points/model";
 import { drawScheduleView } from "../schedules/view";
 import { defaultTagStyleFor, dimensionPoints, paperTextWidth, drawDimension, drawTag, tagColumns, tagItemBox, tagLines, type AnnotationDrawContext } from "../annotation/annotations";
 import { annotation3dState, noteIn3dView } from "../annotation/view3d-anchors";
-import { PATTERN_DASH, categoryOf, drawDetailItem } from "../annotation/detailing";
+import { PATTERN_DASH, categoryOf, drawDetailItem, inkDrawingLines } from "../annotation/detailing";
 import type { SheetRevision } from "../documents";
 import type { RunFitting } from "../routing/types";
 import { resolvePartPlan } from "./part-outline";
@@ -352,11 +352,13 @@ function drawSlabSlopeArrow(p: Painter, outline: readonly Vec2[], gradient: Vec2
   textIn(p, label, `UP ${(Math.round(rise * 1000) / 10).toFixed(1)}%`, 2.5, "middle", tone, { mask: true });
 }
 
-function lineIn(p: Painter, a: Vec2, b: Vec2, pen: Pen, tone: Tone, explicitDash?: readonly number[], runMeta?: RunLineMeta): void {
+function lineIn(p: Painter, a: Vec2, b: Vec2, pen: Pen, tone: Tone, explicitDash?: readonly number[], runMeta?: RunLineMeta, color?: string): void {
   const dash = explicitDash ?? p.dash;
   const clipped = clipSegment(a, b, p.min, p.max);
   if (!clipped) return;
-  const meta = runMeta ? { runGroup: runMeta.group, runElevationMm: runMeta.elevationMm } : {};
+  const run = runMeta ? { runGroup: runMeta.group, runElevationMm: runMeta.elevationMm } : undefined;
+  // An add-on can colour its plan strokes without making them routed lines.
+  const meta = color ? { ...(run ?? { authoredInk: true }), color } : run;
   if (p.clipPoly) {
     for (const seg of clipSegmentToPolygon(clipped[0], clipped[1], p.clipPoly)) {
       const prim: Primitive = { kind: "line", a: p.toPaper(seg[0]), b: p.toPaper(seg[1]), pen, ...(tone !== "ink" ? { tone } : {}), ...(dash ? { dash } : {}), ...meta };
@@ -784,7 +786,7 @@ function fillFaces(p: Painter, faces: readonly Face[], roleOf: (owner: string) =
 // ── Plans ────────────────────────────────────────────────────────────────────
 
 /** One element's linework pen: (a, b, pen, dash). */
-type PlanLine = (a: Vec2, b: Vec2, pen: Pen, dash?: number[]) => void;
+type PlanLine = (a: Vec2, b: Vec2, pen: Pen, dash?: number[], color?: string) => void;
 
 /** A model element's linework, held until hidden lines are resolved. */
 interface PendingLine {
@@ -796,6 +798,8 @@ interface PendingLine {
   readonly owner: string;
   readonly category: ViewCategory | null;
   readonly runMeta?: RunLineMeta;
+  /** The record's own ink (`PlanGraphic.colour`). */
+  readonly color?: string;
 }
 
 
@@ -1294,13 +1298,13 @@ function drawPlan(
     const elementDash = p.dash;
     const body = kindHasBody(el.kind);
     const lineToned = (lineTone: Tone, runMeta?: RunLineMeta): PlanLine => {
-      const direct = (a: Vec2, b: Vec2, pen: Pen, dash?: number[]) => lineIn(p, a, b, projectionPen(pen), lineTone, dash, runMeta);
-      const held = (a: Vec2, b: Vec2, pen: Pen, dash?: number[]) => {
+      const direct = (a: Vec2, b: Vec2, pen: Pen, dash?: number[], color?: string) => lineIn(p, a, b, projectionPen(pen), lineTone, dash, runMeta, color);
+      const held = (a: Vec2, b: Vec2, pen: Pen, dash?: number[], color?: string) => {
         const d = dash ?? elementDash;
-        pending.push({ a, b, pen: projectionPen(pen), tone: lineTone, ...(d ? { dash: d } : {}), owner: el.id, category, ...(runMeta ? { runMeta } : {}) });
+        pending.push({ a, b, pen: projectionPen(pen), tone: lineTone, ...(d ? { dash: d } : {}), owner: el.id, category, ...(runMeta ? { runMeta } : {}), ...(color ? { color } : {}) });
       };
       const drawn = body ? held : direct;
-      return (a, b, pen, dash) => (dash !== INSULATION_DASH ? drawn(a, b, pen, dash) : runInsulationHidden(view) ? undefined : (body ? pending.push({ a, b, pen: display.pen("insulation", "projection", pen), tone: lineTone, dash, owner: el.id, category }) : lineIn(p, a, b, display.pen("insulation", "projection", pen), lineTone, dash)));
+      return (a, b, pen, dash, color) => (dash !== INSULATION_DASH ? drawn(a, b, pen, dash, color) : runInsulationHidden(view) ? undefined : (body ? pending.push({ a, b, pen: display.pen("insulation", "projection", pen), tone: lineTone, dash, owner: el.id, category }) : lineIn(p, a, b, display.pen("insulation", "projection", pen), lineTone, dash)));
     };
     // Looking up, the runs below the ceiling print screened.
     const line = lineToned(ceiling && el.kind === "run_segment" ? "halftone" : tone);
@@ -1616,7 +1620,7 @@ function drawPlan(
   if (!hidesEdges(style) && !fillsFaces(style)) {
     for (const l of pending) {
       drawing(p, { elementId: l.owner });
-      lineIn(p, l.a, l.b, l.pen, l.tone, l.dash, l.runMeta);
+      lineIn(p, l.a, l.b, l.pen, l.tone, l.dash, l.runMeta, l.color);
     }
     for (const t of pendingInline) emitInline(t);
     drawing(p);
@@ -1754,7 +1758,7 @@ function drawPlan(
   for (const l of pending) {
     drawing(p, { elementId: l.owner });
     if (!hidesEdges(style)) {
-      lineIn(p, l.a, l.b, l.pen, l.tone, l.dash, l.runMeta);
+      lineIn(p, l.a, l.b, l.pen, l.tone, l.dash, l.runMeta, l.color);
       continue;
     }
     const ownerEl = model.elements[l.owner];
@@ -1770,8 +1774,8 @@ function drawPlan(
       ? (f: Face) => f.owner === l.owner || singleLineRunOwners.has(f.owner)
       : (f: Face) => f.owner === l.owner;
     const split = splitHidden({ u: l.a.x, v: l.a.y, near: near0 }, { u: l.b.x, v: l.b.y, near: near1 }, index, edgeNear, ignoreFace);
-    for (const [a, b] of split.visible) lineIn(p, { x: a.u, y: a.v }, { x: b.u, y: b.v }, l.pen, l.tone, l.dash, l.runMeta);
-    if (display.dashed(l.category)) for (const [a, b] of split.hidden) lineIn(p, { x: a.u, y: a.v }, { x: b.u, y: b.v }, "thin", l.tone, HIDDEN_DASH);
+    for (const [a, b] of split.visible) lineIn(p, { x: a.u, y: a.v }, { x: b.u, y: b.v }, l.pen, l.tone, l.dash, l.runMeta, l.color);
+    if (display.dashed(l.category)) for (const [a, b] of split.hidden) lineIn(p, { x: a.u, y: a.v }, { x: b.u, y: b.v }, "thin", l.tone, HIDDEN_DASH, undefined, l.color);
   }
   for (const t of pendingInline) {
     if (!hidesEdges(style)) {
@@ -1828,8 +1832,9 @@ function drawPlanGraphics(
           }
         }
         for (const [a, b] of graphicSegments(g)) {
-          if (g.pen === "cut") lineIn(p, a, b, cutPen, screened ? "halftone" : tone, dash);
-          else line(a, b, penOf(g.pen), dash);
+          const color = g.form === "line" || g.form === "polyline" ? g.colour : undefined;
+          if (g.pen === "cut") lineIn(p, a, b, cutPen, screened ? "halftone" : tone, dash, undefined, color);
+          else line(a, b, penOf(g.pen), dash, color);
         }
         break;
       }
@@ -3429,6 +3434,7 @@ function halftoned(prim: Primitive): Primitive {
 function drawItemInModel(p: Painter, item: DrawingItem, a: Vec2, b: Vec2 | undefined, ctx: AnnotationDrawContext, window: { min: Vec2; max: Vec2 }, model: ModelState): void {
   const drawnDetail: Primitive[] = [];
   if (drawDetailItem({ unitSystem: unitSystemOf(model), toPaper: p.toPaper, scale: p.scale, prims: drawnDetail }, item)) {
+    inkDrawingLines(drawnDetail, 0, item.lineStyle);
     for (const prim of drawnDetail) {
       if (prim.kind === "line") {
         const clipped = clipSegment(prim.a, prim.b, window.min, window.max);
@@ -3498,11 +3504,16 @@ function drawItemInModel(p: Painter, item: DrawingItem, a: Vec2, b: Vec2 | undef
       break;
     }
     case "line":
-      if (b) lineIn(p, a, b, item.lineStyle?.weight ?? "medium", item.lineStyle?.tone ?? "ink", item.lineStyle?.pattern ? PATTERN_DASH[item.lineStyle.pattern] : undefined);
+    case "rect": {
+      if (!b) break;
+      const from = p.prims.length;
+      const { weight = "medium", tone = "ink", pattern } = item.lineStyle ?? {};
+      const dash = pattern ? PATTERN_DASH[pattern] : undefined;
+      if (item.shape === "line") lineIn(p, a, b, weight, tone, dash);
+      else polygonIn(p, [a, { x: b.x, y: a.y }, b, { x: a.x, y: b.y }], weight, tone, dash);
+      inkDrawingLines(p.prims, from, item.lineStyle);
       break;
-    case "rect":
-      if (b) polygonIn(p, [a, { x: b.x, y: a.y }, b, { x: a.x, y: b.y }], item.lineStyle?.weight ?? "medium", item.lineStyle?.tone ?? "ink", item.lineStyle?.pattern ? PATTERN_DASH[item.lineStyle.pattern] : undefined);
-      break;
+    }
     case "dimension":
       if (b) {
         const startIdx = p.prims.length;
@@ -4723,7 +4734,11 @@ function drawSheetItems(
   for (const item of items) {
     const [a, b] = item.points;
     if (!a) continue;
-    if (drawDetailItem({ unitSystem: unitSystemOf(model), toPaper: (q) => q, scale: 1, prims }, item)) continue;
+    const from = prims.length;
+    if (drawDetailItem({ unitSystem: unitSystemOf(model), toPaper: (q) => q, scale: 1, prims }, item)) {
+      inkDrawingLines(prims, from, item.lineStyle);
+      continue;
+    }
     const pen = item.lineStyle?.weight ?? "medium";
     const dash = item.lineStyle?.pattern ? PATTERN_DASH[item.lineStyle.pattern] : undefined;
     switch (item.shape) {
@@ -4736,9 +4751,11 @@ function drawSheetItems(
       }
       case "line":
         if (b) prims.push({ kind: "line", a, b, pen, ...(dash ? { dash } : {}) });
+        inkDrawingLines(prims, from, item.lineStyle);
         break;
       case "rect":
         if (b) prims.push({ kind: "rect", at: { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y) }, size: { x: Math.abs(b.x - a.x), y: Math.abs(b.y - a.y) }, pen });
+        inkDrawingLines(prims, from, item.lineStyle);
         break;
       case "cloud":
         if (b) for (const seg of revisionCloud(a, b)) prims.push({ kind: "line", a: seg[0], b: seg[1], pen: "medium" });

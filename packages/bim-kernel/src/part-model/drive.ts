@@ -77,6 +77,8 @@ export const partDriveSchema = z.looseObject({
   controls: z.array(driveControlSchema).max(MAX_DRIVE_CONTROLS).optional(),
   /** What each of the driver's hands holds, in the part's own frame as drawn: the sides of a wheel, a pair of levers. Absent: nothing. */
   grips: z.looseObject({ left: drivenGrip.optional(), right: drivenGrip.optional() }).optional(),
+  /** The body that goes in under a load and lifts it, by id, and the most it lifts, kilograms (load.ts). Absent: it lifts nothing. */
+  forks: z.looseObject({ body: bodyId, capacityKg: z.number().positive().max(1_000_000).optional() }).optional(),
   /** The length parameter that says how far it has rolled, backward down. It goes round between that parameter's min and max, so whole turns apart they look the same. */
   rolled: z.string().regex(PARAM_NAME).optional(),
   /** The angle parameter that says how far it is steered: its max at full left, 0 straight ahead, its min at full right. */
@@ -152,8 +154,8 @@ function driveIssues(drive: PartDrive, part: PartBehaviorSubject): PartIssue[] {
   }
   if (definition.model && isPartModel3(definition.model)) {
     const bodies = [GROUND_BODY, ...definition.model.bodies.map((b) => b.id)];
-    const { seatBody, grips } = drive;
-    for (const [field, what, body] of [["seatBody", "seat", seatBody], ["grips.left", "left hand", grips?.left?.body], ["grips.right", "right hand", grips?.right?.body]] as const) {
+    const { seatBody, grips, forks } = drive;
+    for (const [field, what, body] of [["seatBody", "seat", seatBody], ["grips.left", "left hand", grips?.left?.body], ["grips.right", "right hand", grips?.right?.body], ["forks", "fork", forks?.body]] as const) {
       if (body !== undefined && !bodies.includes(body)) issues.push({ field, message: `${drive.name}'s ${what} is on the body ${body}, which the part doesn't have (it has ${bodies.join(", ")})` });
     }
   }

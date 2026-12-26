@@ -136,6 +136,8 @@ export interface LinkedModelIndex {
   readonly modelId: string;
   /** The link itself, stable across its versions (references to its elements are kept by this). Absent from indexes cached before it was sent. */
   readonly linkId?: string;
+  /** The version of the linked file, when `modelId` doesn't name it. */
+  readonly versionId?: string;
   readonly label: string;
   readonly discipline: "architecture" | "structure" | "mep" | "other";
   readonly storeys: readonly LinkedStorey[];
@@ -168,6 +170,7 @@ export function linkedIndexesFromSources(sources: readonly LinkedSurfaceSource[]
     return {
       modelId: source.modelId,
       ...(linkId !== undefined ? { linkId } : {}),
+      ...(source.versionId ? { versionId: source.versionId } : {}),
       label: source.label,
       discipline: normalizeLinkedDiscipline(source.discipline),
       storeys: source.storeys ? source.storeys.map((s) => ({ name: s.name, elevationMm: s.elevationMm })) : [],

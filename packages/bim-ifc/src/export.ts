@@ -21,6 +21,7 @@ import {
   ifcRelationRowsFor,
   kindNatureOf,
   kindRowOf,
+  isReadonlyArray,
   spaceBoundaryFacts,
   withPackParameters,
   buildClassIndex,
@@ -532,7 +533,8 @@ function recordWords(el: { readonly kind: string }): string {
 function suspectFields(el: object): string[] {
   const found: string[] = [];
   const walk = (v: object, at: string, depth: number): void => {
-    for (const [k, x] of Object.entries(v)) {
+    const entries: [string, unknown][] = Object.entries(v);
+    for (const [k, x] of entries) {
       if (found.length >= 3) return;
       const path = at ? `${at}.${k}` : k;
       if (x === null || x === undefined || (typeof x === "number" && !Number.isFinite(x))) found.push(path);
@@ -2201,7 +2203,7 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
     const edges: (() => void)[] = [];
     const plan = (): void => {
       const facts = spaceBoundaryFacts(model, sp.id);
-      if (!Array.isArray(facts)) return;
+      if (!isReadonlyArray(facts)) return;
       // The facts are the stored edges whose element is still in the model, in the same order.
       const stored = bounds.boundary.filter((b) => model.elements[b.elementId] !== undefined);
       const matched = stored.length === facts.length && stored.every((b, i) => b.elementId === facts[i]?.elementId);

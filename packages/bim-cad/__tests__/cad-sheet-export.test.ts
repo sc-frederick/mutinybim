@@ -210,6 +210,20 @@ it.each(FORMATS)("frames a standalone %s plan in model axes even when north turn
   expect(high).toBeGreaterThanOrEqual(19500);
 });
 
+it.each(FORMATS)("draws a %s line in its own color, and a screened one in grey, as they print", (format) => {
+  const item = (itemId: string, shape: "line" | "rect", y: number, lineStyle: object): Command =>
+    ({ type: "add_drawing_item", itemId, ownerId: "s", shape, points: [{ x: 20, y }, { x: 60, y: y + 5 }], lineStyle: { colour: "#ff0000", ...lineStyle } });
+  const m = after(model, item("red", "line", 500, {}), item("grey", "line", 520, { tone: "halftone" }), item("red-box", "rect", 540, {}), item("grey-box", "rect", 560, { tone: "halftone" }));
+  const drawn = [...(read(write(m, format, "sheet", { version: "AC1032", unit: "mm" }).bytes, format).paperSpace?.entities ?? [])]
+    .filter((e): e is Line | LwPolyline => (e instanceof Line || e instanceof LwPolyline) && e.color.isTrueColor)
+    .map((e) => [e instanceof Line ? "line" : "box", e.color.r, e.color.g, e.color.b] as const);
+  for (const kind of ["line", "box"]) {
+    const colors = drawn.filter(([k, r, g, b]) => k === kind && (r !== g || g !== b));
+    expect(colors).toEqual([[kind, 255, 0, 0]]);
+    expect(drawn.some(([k, r, g, b]) => k === kind && r === g && g === b && r > 0)).toBe(true);
+  }
+});
+
 it.each(FORMATS)("opens a %s sheet on its layout, and a view or a 3D model on the drawing", (format) => {
   const opensOnModel = (bytes: Uint8Array) => {
     if (format === "dwg") return read(bytes, format).header?.showModelSpace;

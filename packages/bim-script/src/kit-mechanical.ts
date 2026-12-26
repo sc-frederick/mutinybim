@@ -806,7 +806,7 @@ export interface VentilationMultiZoneResult {
   readonly occupantDiversity: { readonly value: number; readonly stored: number; readonly reason: string; readonly used: boolean } | null;
   /** The system for cooling and for heating supply, and which one the result is. Null when no served space stores an Ez. */
   readonly supplyCases: { readonly cooling: VentilationSupplyCase; readonly heating: VentilationSupplyCase; readonly governing: "cooling" | "heating" } | null;
-  /** The unit's outdoor air against the need: "meets", "short", or "unknown" with the reason in `issues`. With cool supply air, and with warm too when the unit states an outdoor airflow for heating: short in either is "short". */
+  /** The unit's outdoor air against the need: "meets", "short", or "unknown" with the reason in `issues`. With cool supply air, and with warm too when the unit states an outdoor airflow for heating: short in either is "short". A split-dependent verdict returns "insufficient_data" and null votCfm. */
   readonly unitComparison: string;
   /** Model mode: the outdoor airflow the unit states for heating (`heating_outdoor_cfm`) against the need with warm supply air. Null when it states none. */
   readonly heatingOutdoorAir: { readonly outdoorAirCfm: number; readonly requiredCfm: number | null; readonly comparison: string; readonly marginCfm: number | null } | null;
@@ -3134,8 +3134,26 @@ export const mechanical = {
       [SPACE_GAIN_PARAM.equipmentVentedPct]: equipment?.ventedPct,
     };
     for (const [key, value] of Object.entries(gains)) if (value !== undefined) values[key] = value;
-    const [problem] = resolveRoomGainInputs(values, undefined).problems;
-    if (problem) throw new ScriptRunError(`mechanical.setSpaceThermalLoads: ${problem.replace(/, so the .*? used\./, ".")}`);
+    // Check each edited split with the shares this call leaves in place. A
+    // previous script step can have changed them since the input snapshot.
+    const retained = [
+      [SPACE_GAIN_PARAM.lightingToReturnPct, SPACE_GAIN_PARAM.lightingRadiantPct, SPACE_GAIN_PARAM.lightingVisiblePct],
+      [SPACE_GAIN_PARAM.equipmentRadiantPct, SPACE_GAIN_PARAM.equipmentLatentPct, SPACE_GAIN_PARAM.equipmentVentedPct],
+    ].filter(group => group.some(key => values[key] !== undefined)).flat().filter(key => values[key] === undefined);
+    const validate = (input: Readonly<Record<string, unknown>>, room = "") => {
+      const [problem] = resolveRoomGainInputs(input, undefined).problems;
+      if (problem) throw new ScriptRunError(`mechanical.setSpaceThermalLoads${room}: ${problem.replace(/, so the .*? used\./, ".")}`);
+    };
+    if (retained.length === 0) validate(values);
+    else onWorking(ctx, "mechanical.setSpaceThermalLoads", model => {
+      for (const id of ids) {
+        const space = model.elements[id];
+        if (space?.kind !== "space") throw new ScriptRunError(`mechanical.setSpaceThermalLoads: cannot check the heat shares for "${id}". Include the space in reads or create it first.`);
+        const combined: Record<string, unknown> = { ...values };
+        for (const key of retained) combined[key] = space.values?.[key];
+        validate(combined, ` for "${id}"`);
+      }
+    });
 
     if (Object.keys(values).length === 0) {
       throw new ScriptRunError(

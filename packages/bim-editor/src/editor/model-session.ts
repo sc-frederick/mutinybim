@@ -9,6 +9,8 @@
 import { isReadonlyArray, branchApprovalsOf, parseBranchModelId, type BranchApprovals, FLEX_DOMAIN, ROUTING_PLUS_EVERY_RUN_FEATURE, branchClosedMessage, collectHeightChange, elementEntries, elementsOfKind, hostName, legalRunAngles, openEndsNear, planOrthogonalLRoute, type BranchRef, type LegalRunAngles, type PartHost } from '@permitzip/bim-kernel'
 import type { Actor, BimElement, Command, CommandRequest, Connection, DisplayContext, DuctInsulation, ElementId, FittingChoice, FittingSlot, IntakeChoice, Level, ModelState, ParamDef, ParamValue, PartInstance, PartMount, PartTypeDefinition, PartTypeElement, RouteEndpoint, RouteJoin, RunFitting, RunPoint, RunSegment, RunSize, SelectionScopeKind, SystemKind, Vec2, WorkFrame, ReferenceSnapCandidates } from '@permitzip/bim-kernel'
 import type { DesignLimitSources } from '@permitzip/bim-kernel/policy'
+import type { AskChange, AskPlace } from '@permitzip/bim-sync/meetings'
+import type { Shown } from './meet/proposed'
 import { WalkLine } from './walk/walk-line'
 import type { CommitOutcome, ConnectionStatus, Presence, SaveState, ScheduleClientPort, ServerMessage, SyncClient } from '@permitzip/bim-sync'
 import type { CategoryView, LoadedReference, ModelViewer3D, Pick, ReferenceItemProperties, ViewerColors, ViewerStats, VisualAssetDecoderConfig } from '@permitzip/bim-viewer-3d'
@@ -572,6 +574,9 @@ function touchedIds(written: readonly ElementId[], change: TouchedRecord): Eleme
   return out
 }
 
+/** A walker standing on a floor can be this much under its level: a slab set down for a finish. */
+const ON_FLOOR_MM = 100
+
 export class ModelSession {
   viewer: ModelViewer3D | null = null
   private canvasCovered = false
@@ -645,6 +650,10 @@ export class ModelSession {
   private readonly undoing = new Map<string, { readonly direction: 'undo' | 'redo'; readonly label: string }>()
   /** Idempotency keys submitted by this session so own edits settle onto the undo stack even across socket reconnects. */
   private readonly sentKeys = new Set<string>()
+  /** Who waits to hear how an edit went, by its request key (`submitAndHear`). */
+  private readonly hearing = new Map<string, (refused: string | null) => void>()
+  /** Who is sending one now, and the answers that come before its key is known. */
+  private hearNext: { readonly hear: (refused: string | null) => void; readonly early: Map<string, string | null> } | null = null
   private placement: PlacementSpec | null = null
   private moving: { readonly ids: readonly string[]; readonly levelId: string; readonly from: Vec2; readonly elevationMm: number; host?: PartHost; delta: Vec2 | null } | null = null
   private targets: { readonly view: ModelState; readonly levelId: string; readonly exclude: string; readonly list: SnapTarget[] } | null = null
@@ -765,7 +774,7 @@ export class ModelSession {
     private readonly capabilities?: EditorHostCapabilities | null,
     private readonly visualAssetDecoderConfig?: VisualAssetDecoderConfig,
     /** Reads a picture file of the project, for what is painted on its parts. */
-    private readonly readPicture?: (fileId: string, signal: AbortSignal) => Promise<Uint8Array>,
+    readonly readPicture?: (fileId: string, signal: AbortSignal) => Promise<Uint8Array>,
   ) {}
 
   /** Why linked models can't be shown here, in words a person can act on. */
@@ -1854,6 +1863,12 @@ export class ModelSession {
       if (res.ok) {
         this.predictedIds.set(res.request.idempotencyKey, ids)
         this.sentKeys.add(res.request.idempotencyKey)
+        if (this.hearNext) {
+          const { hear, early } = this.hearNext
+          const answer = early.get(res.request.idempotencyKey)
+          if (answer === undefined) this.hearing.set(res.request.idempotencyKey, hear)
+          else hear(answer)
+        }
       } else if (
         res.error.code === 'forbidden' &&
         /Strict provenance enforcement refused/i.test(res.error.message) &&
@@ -2991,6 +3006,41 @@ export class ModelSession {
     return { s: limit.accepted, limited, reason: limit.binding ? (limit.binding.code === 'locked' ? limit.binding.message : operatorMessage(limit.binding.code)) : null }
   }
 
+  /** This person may ask their assistant for changes here: they can edit, and the server passes requests on. */
+  mayAsk(): boolean {
+    return this.client?.servesAsks() === true && this.copyCanWrite !== false
+  }
+
+  /** Where they walk and what they look at, for their assistant. Undefined when they aren't walking. */
+  askPlace(): AskPlace | undefined {
+    const place = this.viewer?.walkPlace()
+    if (!place) return undefined
+    let level: { readonly name: string; readonly elevationMm: number } | undefined
+    for (const l of elementsOfKind(this.client?.confirmedModel()?.elements ?? {}, 'level')) {
+      if (l.elevationMm <= place.at.z + ON_FLOOR_MM && (!level || l.elevationMm > level.elevationMm)) level = l
+    }
+    return { at: place.at, ...(place.toward ? { toward: place.toward } : {}), ...(level ? { level: level.name } : {}), facing: place.elementId ? [place.elementId] : [] }
+  }
+
+  private proposedAsked = 0
+
+  /** Show what people in the meeting have to approve, see-through in the building. Nothing of it is in the model. */
+  async showProposed(changes: readonly AskChange[]): Promise<Readonly<Record<string, Shown>>> {
+    const asked = ++this.proposedAsked
+    if (changes.length === 0) {
+      this.viewer?.setProposed(null)
+      return {}
+    }
+    const { proposedSolids } = await import('./meet/proposed')
+    const model = this.client?.confirmedModel()
+    // Something newer to show, or nothing to show it in.
+    if (asked !== this.proposedAsked || !this.viewer || !model) return {}
+    const drawn = await proposedSolids(model, changes, () => asked === this.proposedAsked)
+    if (!drawn || asked !== this.proposedAsked) return {}
+    this.viewer?.setProposed(drawn)
+    return drawn.shown
+  }
+
   /** Tell everyone what you're doing (e.g. editing a note, which others then can't open). Never a model edit. */
   publishActivity(activity: Presence['activity']) {
     this.client?.publishPresence(activity)
@@ -3045,6 +3095,12 @@ export class ModelSession {
     })
   }
 
+  private tellHearer(key: string, refused: string | null) {
+    this.hearing.get(key)?.(refused)
+    this.hearing.delete(key)
+    this.hearNext?.early.set(key, refused)
+  }
+
   private settleOutcome(request: CommandRequest, outcome: CommitOutcome, recovered = false) {
     const sentHere = this.sentKeys.delete(request.idempotencyKey)
     const mine = request.actor.id === this.actor.id && (sentHere || request.clientSessionId === this.client?.clientSessionId)
@@ -3075,8 +3131,10 @@ export class ModelSession {
       this.events.onActivity(recovered ? `Your change wasn’t saved to ${copyName}.` : notUnderstood ? message : `Your change wasn't saved. ${message}`)
       this.events.onRefused?.(message)
       this.emitUndoState()
+      this.tellHearer(request.idempotencyKey, message)
       return
     }
+    this.tellHearer(request.idempotencyKey, null)
     if (!mine) return
     if (recovered) this.events.onActivity(`Saved to ${copyName} at revision ${outcome.revision}.`)
     // A shortcut must never re-enable unattended work. Change the rule explicitly on Main.
@@ -5488,6 +5546,19 @@ export class ModelSession {
     return this.submitCommand({ type: 'save_part_types', label: `Save ${kernel.partGroupName(definition)}`, types }, `Save ${kernel.partGroupName(definition)}`)
   }
 
+  /**
+   * `submitCommand` for something that must not be lost: answers once the
+   * model server has, null when it is saved, else why it was refused.
+   */
+  submitAndHear(command: Command, undoLabel?: string): Promise<string | null> {
+    return new Promise((hear) => {
+      this.hearNext = { hear, early: new Map() }
+      const refused = this.submitCommand(command, undoLabel)
+      this.hearNext = null
+      if (refused !== null) hear(refused)
+    })
+  }
+
   submitCommand(command: Command, undoLabel?: string): string | null {
     const kernel = this.kernel
     const client = this.client
@@ -5627,6 +5698,8 @@ export class ModelSession {
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    for (const hear of this.hearing.values()) hear('The model was closed before it answered.')
+    this.hearing.clear()
     this.abortInFlightReferences()
     for (const request of this.unplacedReads.values()) request.abort()
     this.unplacedReads.clear()

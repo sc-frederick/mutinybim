@@ -3834,6 +3834,59 @@ export default defineScript({
 });
 ```
 
+## Stairs checked, and linked stairs that weren't
+
+Runs the building code stair checks and reports our own stairs (pass, fail or missing evidence) apart from the stairs in each linked model, which are never passed or failed. Read only.
+
+Run it: `npm run example -- linked-stair-check`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/linked-stair-check.ts`](../../packages/bim-script/examples/linked-stair-check.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Check the stairs against the building code, and list the linked stairs the
+ * checks could not measure. Read only.
+ *
+ * Only a stair in this model can pass or fail. A stair in a linked IFC file
+ * is reported once per linked model as not checked. Bring it in with Propose
+ * changes to have it measured. If the link is updated after that, its stairs
+ * are listed here again, because our copy still has the old shape.
+ */
+import { checks, defineScript } from "@permitzip/bim-script";
+
+const STAIR_RULES = [
+  "architecture.stair_riser_tread", "architecture.stair_width", "architecture.stair_landing",
+  "architecture.stair_flight_rise", "architecture.stair_headroom",
+];
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true, linked: true },
+  parameters: {},
+  run(ctx) {
+    // The report lists 200 items unless asked for more, so passes are only counted. A linked stair never passes or fails.
+    const { items, summary, by_rule: byRule } = checks.buildingCode(ctx, { rules: STAIR_RULES, status: ["fail", "unverified"], maxItems: 1000 });
+    // The counts cover every result, even those past the list's limit. This rule reports only linked stairs, once per linked model.
+    const unchecked = byRule["architecture.building_code_unverified"]?.unverified ?? 0;
+    // Reports share 16 KiB. Leave space for the counts and the notice when another report is too big.
+    let remaining = 14 * 1024;
+    const linked = items.flatMap((item) => {
+      if (!item.linked) return [];
+      const row = { modelId: item.linked[0]?.modelId, status: item.status, message: item.message, at: item.at, globalIds: item.linked.map((stair) => stair.globalId) };
+      // A non-ASCII code unit takes at most three UTF-8 bytes. Include a comma for each row.
+      const bytes = JSON.stringify(row).replace(/[^ -~]/g, "xxx").length + 1;
+      if (bytes > remaining) return [];
+      remaining -= bytes;
+      return [row];
+    });
+    ctx.report("Our stairs", { pass: summary.pass, fail: summary.fail, unverified: summary.unverified - unchecked });
+    ctx.report("Linked stairs not checked", unchecked > 0 ? linked : "None in the linked models this run read, by the stair rules that are on. linked_note says if any could not be read.");
+    if (linked.length < unchecked) ctx.report("Linked models not listed", `${unchecked - linked.length} more with unchecked stairs. This model has more results than one run can list.`);
+    // Last, because a long list can fill the report and push out what comes after it.
+    ctx.report("Our stairs that fail", items.filter((item) => item.status === "fail").map((item) => `${item.section} ${item.subject}: ${item.message}`));
+  },
+});
+```
+
 ## Linked wall receptacle
 
 Locks a duplex to the nearest linked finish face on the first level and reports its IFC GlobalId and station.
@@ -6186,6 +6239,39 @@ export default defineScript({
 });
 ```
 
+## Condensate stack
+
+Read the Stacks list on Showcase P-001 or name a synthetic condensate stack CD-1 on a new model.
+
+Run it: `npm run example -- condensate-stack`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/condensate-stack.ts`](../../packages/bim-script/examples/condensate-stack.ts).
+
+```ts
+/** Compare Stacks on Showcase P-001 or name a condensate stack in a new model. */
+import { building, defineScript, plumbing, routes, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "route",
+  // Reading all runs and parts includes the load points and catalog entries used to total DFU.
+  reads: { levels: true, kinds: ["run_segment", "run_fitting", "part", "mep_system", "vertical_run", "space", "room"] },
+  parameters: {},
+  run(ctx) {
+    if (ctx.model.revision === 0 && ctx.model.ofKind("run_segment").length === 0) {
+      const level = building.level(ctx, { name: "Level 1", elevation: units.ft(0) });
+      const stack = routes.along(ctx, {
+        level, domain: "pipe", size: routes.pipe(units.in(1.5), "copper"),
+        system: { id: "sys-cd", kind: "condensate", name: "Condensate drain" },
+        height: units.ft(2),
+        points: [2, 16].map((z) => ({ x: units.ft(5), y: units.ft(8), height: units.ft(z) })),
+      });
+      plumbing.manageStack(ctx, { action: "name", pipeId: stack.segment(1), number: "CD-1", name: "AHU condensate" });
+      ctx.note({ publicNote: "Demonstrate the CD tag on a synthetic condensate stack." });
+    }
+    const result = plumbing.manageStack(ctx, { action: "list" });
+    ctx.report("Plumbing stacks", result.stacks ?? []);
+  },
+});
+```
+
 ## Assigned door type
 
 Places a door type tag on a plan and reads the same type from the door schedule.
@@ -7617,8 +7703,8 @@ export default defineScript({
     const detail = drafting.view(ctx, { name: "Pipe plan offset correction", scale: 24, discipline: "plumbing" });
     const a = point(0, 0), b = point(k, 0), c = point(dx, dy);
     drafting.line(ctx, { view: detail, from: a, to: c, lineStyle: "hidden" });
-    drafting.line(ctx, { view: detail, from: a, to: b, lineStyle: "wide" });
-    drafting.line(ctx, { view: detail, from: b, to: c, lineStyle: "wide" });
+    drafting.line(ctx, { view: detail, from: a, to: b, lineStyle: "wide", colour: "#1d4ed8" });
+    drafting.line(ctx, { view: detail, from: b, to: c, lineStyle: "wide", colour: "#1d4ed8" });
     drafting.note(ctx, { view: detail, at: point(0, dy + 700),
       text: "DASHED: REFUSED DIRECT LEG. SOLID: LEVEL PLAN OFFSET WITH A 45 DEGREE ELBOW." });
     if (rise) drafting.note(ctx, { view: detail, at: point(0, dy + 950),
@@ -9336,6 +9422,303 @@ export default defineScript({
 });
 ```
 
+## Check a forklift, a door and a truck in the Showcase
+
+On Showcase sheet G-451, a forklift drives ahead under a rail, a door swings into a column and a truck turns left beside pallets. Reports a confirmed contact and how far each move is proven clear. Earlier obstacles may be unresolved. Changes nothing.
+
+Run it: `npm run example -- check-showcase-moves --showcase`, or paste it to an assistant connected to the tool server on the Showcase model. Source: [`packages/bim-script/examples/check-showcase-moves.ts`](../../packages/bim-script/examples/check-showcase-moves.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * The three moves on Showcase sheet G-451, checked where they stand.
+ *
+ * FORKLIFT-A drives ahead under a rail its carriage can't pass. DOOR-A swings
+ * into a column. TRUCK-A turns left, and its counterweight swings right into a
+ * pallet. Each answer names a confirmed contact. The clear distance or
+ * angle covers the whole path up to that limit. If something could get
+ * in the way sooner, the first contact stays unknown.
+ *
+ * It reads the Showcase and changes nothing. Move RAIL-A, COLUMN-A or
+ * PALLET-A1, then run it again. The Showcase also holds things a check can't
+ * read yet, so a move with no confirmed contact reads "not-proven".
+ *
+ * Run it: `npm run example -- check-showcase-moves`.
+ */
+import { checks, defineScript, units, type VehicleCheckSpec } from "@permitzip/bim-script";
+
+const { mm } = units;
+const angle = (deg: number) => units.of("angle", deg, "deg");
+const span = (from: number, to: number) => [mm(from), mm(to)] as const;
+
+/** Boxes round the truck, measured from the middle of its front axle: x ahead, y left. They start above the floor, because touching counts as contact. */
+const truck: VehicleCheckSpec["vehicle"] = {
+  wheelbase: mm(1650),
+  maxSteerDeg: 75,
+  pieces: [
+    { id: "forks", x: span(450, 1520), y: span(-300, 300), z: span(10, 50) },
+    { id: "mast", x: span(230, 450), y: span(-500, 500), z: span(100, 2100) },
+    { id: "chassis", x: span(-1900, 230), y: span(-560, 560), z: span(10, 960) },
+    { id: "counterweight", x: span(-2100, -1450), y: span(-570, 570), z: span(200, 1050) },
+    { id: "overhead guard", x: span(-1520, 180), y: span(-540, 540), z: span(960, 2150) },
+  ],
+};
+
+export default defineScript({
+  kind: "layout",
+  notes: { publicNote: "Checked the forklift, door and truck on Showcase sheet G-451." },
+  // A check that hasn't read everything can't say what is in the way.
+  reads: { all: true },
+  parameters: {},
+  async run(ctx) {
+    const parts = ctx.model.ofKind("part");
+    const [liftTruck, doorA, lorry] = ["FORKLIFT-A", "DOOR-A", "TRUCK-A"].map((mark) => parts.find((part) => part.mark === mark));
+    if (!liftTruck || !doorA || !lorry) {
+      ctx.report("Open Showcase", "Use the forklift, door and truck on G-451 for this check.");
+      return;
+    }
+    const named = (id: string | undefined) => parts.find((part) => part.id === id)?.mark ?? id ?? "Nothing found in the way.";
+
+    const forklift = await checks.move(ctx, { kind: "slide", partId: liftTruck.id, localAxis: [0, 1, 0], from: mm(0), to: mm(7000), restsOn: ["showcase-moves-floor"] });
+    ctx.report("FORKLIFT-A drives 7,000 mm ahead", {
+      state: forklift.state, meets: named(forklift.contacts[0]?.obstacleId), afterMm: forklift.contacts[0]?.enterMm ?? null,
+      clearToMm: forklift.clearBeforeMm, firstContactMm: forklift.firstContactMm, unresolvedCount: forklift.unresolved.length,
+    });
+
+    // The leaf hangs on its own insertion point, so it needs no pivot.
+    const door = await checks.move(ctx, { kind: "turn", partId: doorA.id, localAxis: [0, 0, 1], from: angle(0), to: angle(90) });
+    ctx.report("DOOR-A swings 90 degrees open", {
+      state: door.state, meets: named(door.contacts[0]?.obstacleId),
+      contactFromDeg: door.contacts[0]?.loDeg ?? null, touchingByDeg: door.contacts[0]?.hiDeg ?? null,
+      clearToDeg: door.prefix.travelDeg, firstContactDeg: door.firstContactDeg, unresolvedCount: door.unresolved.length,
+    });
+
+    const turn = await checks.move(ctx, {
+      kind: "vehicle", vehicle: truck, partId: lorry.id, levelId: lorry.levelId,
+      start: { x: mm(lorry.position.x), y: mm(lorry.position.y), headingDeg: 0 },
+      segments: [{ kind: "straight", length: mm(1500) }, { kind: "arc", radius: mm(1800), side: "left", deg: 90 }, { kind: "straight", length: mm(1000) }],
+    });
+    const hit = turn.contacts[0];
+    ctx.report("TRUCK-A turns left", {
+      state: turn.state, meets: named(hit?.obstacleId), with: hit?.piece ?? null,
+      contactFromMm: hit?.clearBeforeMm ?? null, touchingByMm: hit?.touchesByMm ?? null,
+      clearToMm: turn.clearBeforeMm, firstContact: turn.firstContact, unresolvedCount: turn.unresolved.length,
+    });
+  },
+});
+```
+
+## Race forklifts and dumpers round a yard in the Showcase
+
+On Showcase sheet G-452, a forklift with its forks up drives at a low beam and a dumper at a barrier. Reports what each one meets and how far it had moved, then plays the three-lap race through on foot. Changes nothing.
+
+Run it: `npm run example -- yard-race --showcase`, or paste it to an assistant connected to the tool server on the Showcase model. Source: [`packages/bim-script/examples/yard-race.ts`](../../packages/bim-script/examples/yard-race.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * The Yard on Showcase sheet G-452: two machines checked where they stand, and
+ * its race played through.
+ *
+ * FORKLIFT-1 waits with its forks up, facing the short way round. Driven
+ * straight ahead, its mast meets the low beam. DUMPER-1's skip meets a barrier.
+ * Then somebody walks the race's three laps on foot, by the short way.
+ *
+ * It reads the Showcase and changes nothing. Lower FORKLIFT-1's forks, or move
+ * LOWBEAM-1, then run it again. The Showcase also holds things a check can't
+ * read yet, so a way with nothing found in it reads "not-proven", not "clear".
+ *
+ * afterMm is the first confirmed contact. A null firstContactMm means an unresolved obstacle could come earlier.
+ * Run it: `npm run example -- yard-race`.
+ */
+import { checks, defineScript, games, units } from "@permitzip/bim-script";
+
+const { mm } = units;
+
+export default defineScript({
+  kind: "layout",
+  notes: { publicNote: "Checked two machines and played the race on Showcase sheet G-452." },
+  // A check that hasn't read everything can't say what is in the way.
+  reads: { all: true },
+  parameters: {},
+  async run(ctx) {
+    const parts = ctx.model.ofKind("part");
+    const race = games.list(ctx).find((game) => game.title === "The Yard: three laps");
+    const [forklift, dumper] = ["FORKLIFT-1", "DUMPER-1"].map((mark) => parts.find((part) => part.mark === mark));
+    if (!forklift || !dumper || !race) {
+      ctx.report("Open Showcase", "Use the machines and the race on G-452 for this check.");
+      return;
+    }
+    const named = (id: string | undefined) => parts.find((part) => part.id === id)?.mark ?? id ?? "Nothing found in the way.";
+
+    for (const [part, travel] of [[forklift, 20_000], [dumper, 12_000]] as const) {
+      const { state, contacts, firstContactMm, clearBeforeMm, unresolved } = await checks.move(ctx, { kind: "slide", partId: part.id, localAxis: [0, 1, 0], from: mm(0), to: mm(travel), restsOn: ["showcase-yard-floor"] });
+      ctx.report(`${part.mark} drives ${travel.toLocaleString("en-US")} mm ahead`, {
+        state, meets: named(contacts[0]?.obstacleId), afterMm: contacts[0]?.enterMm ?? null,
+        clearToMm: clearBeforeMm, firstContactMm, unresolvedCount: unresolved.length,
+      });
+    }
+
+    // One person, on foot. `alley` is under the beam. Put `outside` in its place to time the long way.
+    const lap = { kind: "patrol", places: ["alley", "north", "west", "south"] } as const;
+    const run = games.simulate(ctx, race.id, { people: { driver: [lap, lap, lap] } });
+    ctx.report("The race on foot", { phase: run.phase, laps: run.each?.["driver~1"]?.laps ?? 0, seconds: Math.round(run.elapsedSeconds), walkedM: Math.round((run.roles[0]?.walkedMm ?? 0) / 1000) });
+  },
+});
+```
+
+## Lift a crate and check a forklift at a gate with empty and loaded forks
+
+On Showcase sheet G-456, the same forklift backs out through the same gate twice: with its forks empty, and with the long crate on them as one more piece of the vehicle. Reports what each one meets and how far the truck had gone. Changes nothing.
+
+Run it: `npm run example -- carry-a-load --showcase`, or paste it to an assistant connected to the tool server on the Showcase model. Source: [`packages/bim-script/examples/carry-a-load.ts`](../../packages/bim-script/examples/carry-a-load.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * A forklift with and without its load, on Showcase sheet G-456.
+ *
+ * FORKLIFT-3 drives in through LOWBEAM-2's gate, lifts CRATE-1 and backs out.
+ * The truck is the same both times. With the crate on its forks, the crate is
+ * one more piece of it, and that piece meets the gate.
+ *
+ * It reads the Showcase and changes nothing. Move CRATE-1 or LOWBEAM-2 and run
+ * it again. checks.move reads every placed part where it stands, CRATE-1 too,
+ * so each drive starts just clear of the place the crate was lifted from. The
+ * Showcase also holds things a check can't read yet, so a way with nothing
+ * found in it reads "not-proven", not "clear".
+ *
+ * confirmedAtMm is the truck's position at a known contact, measured from
+ * its parked position. stopsMm stays null if an earlier obstacle is possible.
+ * clearBeforeMm measures travel from the start of this reverse drive.
+ *
+ * Run it: `npm run example -- carry-a-load`.
+ */
+import { checks, defineScript, units } from "@permitzip/bim-script";
+
+const { mm } = units;
+
+/** The truck as boxes about the middle of the ground under it, facing its own x axis: how far ahead, how far left, how high. The body starts 20 up: touching the slab it rolls on would count as meeting it. */
+const TRUCK = [
+  { id: "body", x: [mm(-1200), mm(700)], y: [mm(-588), mm(588)], z: [mm(20), mm(1410)] },
+  { id: "guard", x: [mm(-1090), mm(610)], y: [mm(-540), mm(540)], z: [mm(630), mm(2210)] },
+  { id: "mast", x: [mm(735), mm(930)], y: [mm(-480), mm(480)], z: [mm(100), mm(2185)] },
+  { id: "forks", x: [mm(930), mm(2000)], y: [mm(-310), mm(310)], z: [mm(200), mm(245)] },
+] as const;
+/** CRATE-1 against the carriage, 3,800 long, on forks raised 150. */
+const CRATE = { id: "CRATE-1", x: [mm(930), mm(1930)], y: [mm(-1900), mm(1900)], z: [mm(245), mm(835)] } as const;
+
+export default defineScript({
+  kind: "layout",
+  notes: { publicNote: "Checked a forklift with and without its load on Showcase sheet G-456." },
+  // A check that hasn't read everything can't say what is in the way.
+  reads: { all: true },
+  parameters: {},
+  async run(ctx) {
+    const parts = ctx.model.ofKind("part");
+    const [truck, crate] = ["FORKLIFT-3", "CRATE-1"].map((mark) => parts.find((part) => part.mark === mark));
+    if (!truck || !crate) {
+      ctx.report("Open Showcase", "Use the forklift and the crate on G-456 for this check.");
+      return;
+    }
+    // Lifted where the carriage met it, 930 ahead of the truck. Then back by the forks' own length and 30 more.
+    const from = crate.position.y - 500 - 930 - 1100 - truck.position.y;
+    for (const [label, pieces] of [["Empty", TRUCK], ["With CRATE-1 on its forks", [...TRUCK, CRATE]]] as const) {
+      const { state, contacts, firstContact, clearBeforeMm, unresolved } = await checks.move(ctx, {
+        kind: "vehicle", levelId: truck.levelId, vehicle: { wheelbase: mm(1300), maxSteerDeg: 40, pieces },
+        start: { x: mm(truck.position.x), y: mm(truck.position.y + from), headingDeg: 90 },
+        // Backward through the gate, short of FORKLIFT-3 where it stands.
+        segments: [{ kind: "straight", length: mm(3500 - from) }],
+      });
+      const hit = contacts[0];
+      const position = (travelMm: number) => Math.round((from + Math.sign(3500 - from) * travelMm) * 100) / 100;
+      ctx.report(label, {
+        state, hits: hit ? `${hit.piece} meets ${parts.find((part) => part.id === hit.obstacleId)?.mark ?? hit.obstacleId}` : "Nothing found in the way.",
+        confirmedAtMm: hit ? position(hit.touchesByMm) : null,
+        stopsMm: firstContact ? position(firstContact.touchesByMm) : null,
+        clearBeforeMm, unresolvedCount: unresolved.length,
+      });
+    }
+  },
+});
+```
+
+## Check a forklift's tail swing in a tight turn
+
+A forklift that steers with its rear wheels turns left beside a pallet rack. From one line its counterweight swings into the rack; from 400 mm farther away it doesn't. Reports which piece meets what, the distance proven clear and the distance by which they surely touch.
+
+Run it: `npm run example -- forklift-turn`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/forklift-turn.ts`](../../packages/bim-script/examples/forklift-turn.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Will a forklift's tail hit the rack when it turns into the next aisle?
+ *
+ * A forklift steers with its rear wheels, so its tail swings away from the turn.
+ * Measure the truck from the middle of its front axle, which doesn't steer: x is
+ * ahead (the forks), y is left. Turning left, the counterweight swings right.
+ *
+ * The same left turn is checked twice, from two lines through the aisle. The
+ * truck's sizes are made up but close to a 2.5 tonne truck's.
+ *
+ * Run it: `npm run example -- forklift-turn`.
+ */
+import { building, checks, defineScript, equipment, parts, units, type VehicleCheckSpec } from "@permitzip/bim-script";
+
+const mm = units.mm;
+const span = (from: number, to: number) => [mm(from), mm(to)] as const;
+
+const truck: VehicleCheckSpec["vehicle"] = {
+  wheelbase: mm(1650),
+  maxSteerDeg: 75,
+  pieces: [
+    // Pieces start above the floor: touching counts as contact.
+    { id: "forks", x: span(450, 1520), y: span(-300, 300), z: span(10, 50) },
+    { id: "mast", x: span(230, 450), y: span(-500, 500), z: span(100, 2100) },
+    { id: "chassis", x: span(-1900, 230), y: span(-560, 560), z: span(100, 960) },
+    { id: "counterweight", x: span(-2100, -1450), y: span(-570, 570), z: span(200, 1050) },
+    { id: "overhead guard", x: span(-1520, 180), y: span(-540, 540), z: span(960, 2150) },
+  ],
+};
+
+export default defineScript({
+  kind: "layout",
+  notes: { publicNote: "Checked a forklift's left turn beside a pallet rack, from two lines through the aisle." },
+  // A check that hasn't read everything can't say what is in the way.
+  reads: { all: true },
+  parameters: {},
+  async run(ctx) {
+    const rack = parts.part("Rack bay", { type: "2700 x 1000", category: "generic" });
+    rack.box({ length: mm(2700), width: mm(1000), height: mm(4200) });
+    ctx.edit({ type: "save_part_types", types: [{ typeId: "example.rack-bay", definition: rack.build() }] });
+    const level = building.level(ctx, { name: "Warehouse", elevation: mm(0) });
+    // The rack's face is 1,000 mm to the right of the first line.
+    const { id: rackId } = equipment.place(ctx, { level, type: "example.rack-bay", mark: "Rack R-1", at: { x: mm(2000), y: mm(-1500) } });
+
+    for (const [line, y] of [["near the rack", 0], ["400 mm farther from it", 400]] as const) {
+      const answer = await checks.move(ctx, {
+        kind: "vehicle", vehicle: truck, levelId: level,
+        start: { x: mm(1000), y: mm(y), headingDeg: 0 },
+        segments: [
+          { kind: "straight", length: mm(1500) },
+          { kind: "arc", radius: mm(1800), side: "left", deg: 90 },
+          { kind: "straight", length: mm(1000) },
+        ],
+      });
+      const hit = answer.contacts[0];
+      ctx.report(`Left turn, ${line}`, {
+        // Until the host can say which linked models are attached, a drive that hits nothing reads "not-proven".
+        state: answer.state,
+        hits: hit ? `The ${hit.piece} meets ${hit.obstacleId === rackId ? "Rack R-1" : hit.obstacleId}.` : "Nothing found in the way.",
+        provenApartBeforeMm: hit?.clearBeforeMm ?? null, surelyTouchingByMm: hit?.touchesByMm ?? null,
+        notSettled: answer.unresolved, assumes: answer.assumes,
+      });
+    }
+    ctx.label("Check a forklift's turn beside a rack");
+  },
+});
+```
+
 ## Avatars to wear while walking
 
 A site worker in a hi-vis vest and hard hat, a robot with a jet pack and a dragon that flaps its wings, each a part with bodies, joints and an avatar that says how it stands, walks, crouches and flies. Press W in 3D and choose one under Avatar.
@@ -9436,6 +9819,12 @@ function steps(hip: readonly number[], knee: readonly number[], arm: number, elb
   });
 }
 
+/** Hand over hand: one arm up while the other draws down past the chest, each with the leg across from it. */
+function climbing(more: Readonly<Record<string, number>> = {}) {
+  const pose = (name: string, up: "l" | "r", low: "l" | "r") => ({ name, values: { [`shoulder_${up}`]: 142, [`elbow_${up}`]: 26, [`shoulder_${low}`]: 62, [`elbow_${low}`]: 96, [`hip_${low}`]: 74, [`knee_${low}`]: 104, [`hip_${up}`]: 22, [`knee_${up}`]: 28, drop: 0, ...more } });
+  return [pose("Left hand up", "l", "r"), pose("Right hand up", "r", "l")];
+}
+
 function siteWorker(): PartBuilder {
   const b = parts.part("Site worker", { type: "Hi-vis vest and hard hat", category: "generic" });
   const { skin, ball, slab, block, rod, other, hang, angles, slide, done } = sculpt(b);
@@ -9505,6 +9894,7 @@ function siteWorker(): PartBuilder {
       { when: "walk", stride: mm(1450), poses: steps([25, 2, -21, 18], [4, 8, 18, 60], 26, 32, 50).map((p) => ({ ...p, values: { ...p.values, lean: 5 } })) },
       { when: "crouch", stride: mm(1200), poses: [{ name: "Low left", values: { hip_l: 88, hip_r: 62, knee_l: 128, knee_r: 122, lean: 24, shoulder_l: 30, shoulder_r: 50, elbow_l: 60, elbow_r: 60, drop: 440 } }, { name: "Low right", values: { hip_l: 62, hip_r: 88, knee_l: 122, knee_r: 128, lean: 24, shoulder_l: 50, shoulder_r: 30, elbow_l: 60, elbow_r: 60, drop: 440 } }] },
       { when: "air", seconds: 2.4, poses: [{ name: "Fly", values: { tilt: 52, lean: 0, shoulder_l: -10, shoulder_r: 168, elbow_l: 24, elbow_r: 4, hip_l: -8, hip_r: 14, knee_l: 18, knee_r: 40, drop: 0 } }, { name: "Drift", values: { tilt: 58, lean: 0, shoulder_l: -18, shoulder_r: 160, elbow_l: 30, elbow_r: 8, hip_l: -14, hip_r: 20, knee_l: 24, knee_r: 48, drop: -30 } }] },
+      { when: "climb", stride: mm(900), poses: climbing({ lean: 4 }) },
       { when: "use", poses: [{ name: "Reach", values: { shoulder_r: 86, elbow_r: 6 } }] },
     ],
   });
@@ -9563,6 +9953,7 @@ function robot(): PartBuilder {
       { when: "walk", stride: mm(1300), poses: walk.map((p, i) => ({ ...p, values: { ...p.values, turn: i % 2 ? 0 : (i ? 7 : -7) } })) },
       { when: "crouch", poses: [{ name: "Crouch", values: { hip_l: 74, hip_r: 74, knee_l: 122, knee_r: 122, drop: 380, elbow_l: 80, elbow_r: 80 } }] },
       { when: "air", seconds: 0.5, poses: [{ name: "Thrust", values: { thrust: 250, tilt: 24, hip_l: 6, hip_r: -6, knee_l: 24, knee_r: 34, shoulder_l: -28, shoulder_r: -28, elbow_l: 20, elbow_r: 20, turn: 0, drop: 0 } }, { name: "Flicker", values: { thrust: 200, tilt: 24, hip_l: 4, hip_r: -8, knee_l: 26, knee_r: 32, shoulder_l: -30, shoulder_r: -30, elbow_l: 20, elbow_r: 20, turn: 0, drop: -14 } }] },
+      { when: "climb", stride: mm(900), poses: climbing({ turn: 0, thrust: 0, grip: 4 }) },
       { when: "use", poses: [{ name: "Reach", values: { shoulder_r: 84, elbow_r: 4, grip: 24 } }] },
     ],
   });
@@ -9646,6 +10037,8 @@ function dragon(): PartBuilder {
           { name: "Upstroke", values: { ...tucked, flap: 12, bend: 58, tail: 0, tail_lift: 0, jaw: 6, neck: 0, drop: -10 } },
         ],
       },
+      // Too heavy to hang on: it flutters up beside what its wearer climbs.
+      { when: "climb", stride: mm(700), poses: [{ name: "Flutter up", values: { ...tucked, flap: 46, bend: 30 } }, { name: "Flutter down", values: { ...tucked, flap: 2, bend: 10 } }] },
     ],
   });
 }
@@ -9668,6 +10061,952 @@ export default defineScript({
     // Wearing one needs no placed part. These stand here to be looked at, facing the camera.
     for (const { typeId, mark, x } of avatars) equipment.place(ctx, { level, type: typeId, mark, at: at(x, 0), rotationDeg: -90 });
     ctx.label("Make three avatars: press W in 3D, then choose one under Avatar");
+  },
+});
+```
+
+## Hoses that bend and a fox to wear
+
+A lifting arm whose two hydraulic hoses bend at its pivot when you use it, and a fox to wear while walking. Both are drawn with surfaces that follow several bodies of a part at once.
+
+Run it: `npm run example -- skins`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/skins.ts`](../../packages/bim-script/examples/skins.ts).
+
+```ts
+/**
+ * Two things that bend: a machine arm with a hydraulic hose along it, and a
+ * fox to wear while walking with others. Each has a `skin`: one smooth surface
+ * through rings of points that follows several bodies at once, so it bends
+ * where solids would come apart.
+ *
+ * A skin knows nothing of hoses or foxes. Draw rings along a wing, a sleeve, a
+ * tarpaulin or a strap, and it follows whatever bodies the part has.
+ *
+ * Run it: `npm run example -- skins`. Then press W in 3D, use the arm, or
+ * choose the fox under Avatar.
+ */
+import { building, defineScript, equipment, parts, units, type PartBuilder, type PartSkinPatch, type PartSkinRing } from "@permitzip/bim-script";
+
+const mm = units.mm;
+type Point = readonly [x: number, y: number, z: number];
+
+/** Bodies hung from joints, one line each. */
+function skeleton(b: PartBuilder) {
+  const bodies: { id: string; name: string; features: string[] }[] = [];
+  const joints: { kind: "revolute" | "prismatic"; id: string; name: string; parent: string; child: string; axis: { at: { x: number; y: number; z: number }; along: "x" | "y" | "z" }; value: { formula: string } }[] = [];
+  return {
+    hang(id: string, parent: string, along: "x" | "y" | "z", [x, y, z]: Point, formula: string, features: string[] = [], kind: "revolute" | "prismatic" = "revolute") {
+      bodies.push({ id, name: id, features });
+      joints.push({ kind, id: `${id}_joint`, name: `${id} joint`, parent, child: id, axis: { at: { x, y, z }, along }, value: { formula } });
+    },
+    done: () => b.mechanism({ bodies, joints, closures: [] }),
+  };
+}
+
+const STEEL = "#e0a11b";
+const DARK = "#26292c";
+
+/** A lifting arm on a post. The hose is tied to the post at one end and the arm at the other; between them it bends. */
+function liftingArm() {
+  const b = parts.part("Lifting arm", { type: "1.6 m", category: "generic", description: "Swings up on its post, with a hydraulic hose that bends at the pivot." });
+  b.instanceParam("lift", { label: "Lift", kind: "angle", default: 0, min: 0, max: 65 });
+  b.box({ length: mm(420), width: mm(420), height: mm(40) }, { id: "foot", material: DARK });
+  b.box({ length: mm(180), width: mm(160), height: mm(1120) }, { base: mm(40), id: "post", material: STEEL });
+  b.cylinder({ diameter: mm(90), length: mm(260), axis: "y" }, { z: mm(1100), id: "pin", material: DARK });
+  b.extrude(parts.polygon([[mm(-90), mm(1030)], [mm(1500), mm(1060)], [mm(1560), mm(1100)], [mm(1500), mm(1140)], [mm(-90), mm(1180)]], { fillet: mm(15) }), { on: "side", from: mm(-45), to: mm(45), id: "beam", material: STEEL });
+  b.cylinder({ diameter: mm(60), length: mm(150), axis: "y" }, { x: mm(1500), z: mm(1100), id: "eye", material: DARK });
+  const { hang, done } = skeleton(b);
+  hang("arm", "ground", "y", [0, 0, 1100], "-lift", ["beam", "eye"]);
+  done();
+  const hose = (y: number): PartSkinPatch => {
+    // `arm`: how much of a ring goes with the arm, a little more at each, so the hose bends evenly and not at one ring.
+    const ring = (x: number, z: number, arm: number): PartSkinRing => ({ at: [mm(x), mm(y), mm(z)], radius: mm(13), follow: { ground: Math.round((1 - arm) * 100) / 100, arm } });
+    const collar = (x: number, z: number, follow: string, facing: Point): PartSkinRing[] => [-28, -26, 26, 28].map((d, i) => ({ at: [mm(x + facing[0] * d), mm(y), mm(z + facing[2] * d)], radius: mm(i % 3 ? 18 : 14), facing, follow, sharp: true }));
+    return {
+      around: 10, material: "#17191b",
+      rings: [...collar(-118, 380, "ground", [0, 0, 1]), ring(-118, 460, 0), ring(-128, 700, 0), ring(-155, 900, 0.06), ring(-165, 1080, 0.27), ring(-90, 1235, 0.54), ring(70, 1260, 0.78), ring(260, 1215, 0.97), ring(420, 1190, 1), ...collar(640, 1185, "arm", [1, 0, 0])],
+      materials: [{ material: "#b8bcc0", rings: [0, 3] }, { material: "#b8bcc0", rings: [12, 16] }],
+    };
+  };
+  b.skin({ id: "hoses", patches: [hose(26), hose(-26)] });
+  b.interaction({ id: "arm", name: "Lifting arm", trigger: "use", seconds: 2.5, states: [{ name: "Down", action: "Lower", values: { lift: 0 } }, { name: "Up", action: "Lift", values: { lift: 65 } }] });
+  return b.build();
+}
+
+const FUR = "#c8622b";
+const CREAM = "#efe6d8";
+const SOCK = "#2b211d";
+/** The other side of the fox, on the bodies there. */
+const RIGHT = { across: "y", bodies: Object.fromEntries(["fore", "hind"].flatMap((leg) => ["thigh", "shin", "paw"].map((part) => [`${leg}_${part}_l`, `${leg}_${part}_r`]))) } as const;
+
+/** One patch from tail to nose; legs, ears and eyes grow from it. */
+function fox() {
+  const b = parts.part("Fox avatar", { type: "Fox", category: "generic", description: "A fox to wear while walking with others." });
+  for (const [name, min, max] of [["fore_l", -45, 45], ["fore_r", -45, 45], ["hind_l", -45, 45], ["hind_r", -45, 45], ["wrist_l", -5, 80], ["wrist_r", -5, 80], ["hock_l", -60, 30], ["hock_r", -60, 30], ["tail", -40, 60], ["wag", -30, 30], ["gaze", -35, 40]] as const) {
+    b.instanceParam(name, { label: name.replace("_", " "), kind: "angle", default: 0, min, max });
+  }
+  b.instanceParam("drop", { label: "Drop", kind: "length", default: 0, min: -20, max: 160 });
+  const { hang, done } = skeleton(b);
+  hang("trunk", "ground", "z", [-200, 0, 560], "-drop", [], "prismatic");
+  hang("chest", "trunk", "y", [60, 0, 580], "gaze * 0.1");
+  hang("neck", "chest", "y", [300, 0, 620], "-gaze * 0.4");
+  hang("head", "neck", "y", [430, 0, 790], "-gaze * 0.6");
+  hang("tail_a", "trunk", "y", [-330, 0, 590], "tail");
+  hang("tail_b", "tail_a", "z", [-480, 0, 560], "wag");
+  hang("tail_c", "tail_b", "z", [-660, 0, 520], "wag");
+  for (const [k, s] of [["l", 1], ["r", -1]] as const) {
+    hang(`fore_thigh_${k}`, "chest", "y", [240, s * 80, 500], `-fore_${k}`);
+    hang(`fore_shin_${k}`, `fore_thigh_${k}`, "y", [225, s * 85, 310], `wrist_${k}`);
+    hang(`fore_paw_${k}`, `fore_shin_${k}`, "y", [235, s * 85, 60], `fore_${k} - wrist_${k} * 0.6`);
+    hang(`hind_thigh_${k}`, "trunk", "y", [-240, s * 75, 520], `-hind_${k}`);
+    hang(`hind_shin_${k}`, `hind_thigh_${k}`, "y", [-200, s * 85, 320], `-hock_${k}`);
+    hang(`hind_paw_${k}`, `hind_shin_${k}`, "y", [-275, s * 85, 60], `hind_${k} + hock_${k} * 0.6`);
+  }
+  done();
+  // The first point of each ring is below, so cream runs along under the fox.
+  const ring = (x: number, z: number, across: number, up: number, facing: Point, follow?: string): PartSkinRing => ({ at: [mm(x), 0, mm(z)], radius: mm(up), across: mm(across), facing, toward: [0, 0, -1], ...(follow ? { follow } : {}) });
+  const along: PartSkinRing[] = [
+    ring(-908, 470, 0, 0, [1, 0, 0]), ring(-900, 471, 14, 14, [1, 0, 0]), ring(-870, 474, 34, 36, [1, 0, 0]), ring(-790, 485, 62, 64, [1, 0, 0]), ring(-690, 505, 74, 76, [1, 0, 0.1]), ring(-570, 535, 66, 68, [1, 0, 0.2]), ring(-460, 565, 44, 46, [1, 0, 0.2]), ring(-375, 588, 34, 36, [1, 0, 0]),
+    ring(-325, 575, 72, 78, [1, 0, 0]), ring(-240, 560, 98, 112, [1, 0, 0]), ring(-120, 565, 96, 104, [1, 0, 0]), ring(20, 560, 100, 116, [1, 0, 0]), ring(160, 560, 106, 134, [1, 0, 0]), ring(265, 580, 96, 132, [1, 0, 0.35]), ring(335, 645, 78, 104, [1, 0, 0.8]), ring(385, 725, 72, 86, [1, 0, 1.1]),
+    ring(425, 785, 84, 84, [1, 0, 0.45], "head"), ring(480, 800, 92, 76, [1, 0, 0], "head"), ring(530, 790, 78, 62, [1, 0, -0.2], "head"), ring(575, 772, 44, 42, [1, 0, -0.25], "head"), ring(640, 756, 27, 27, [1, 0, -0.2], "head"), ring(690, 748, 20, 20, [1, 0, -0.1], "head"), ring(708, 750, 13, 13, [1, 0, 0], "head"), ring(718, 752, 8, 8, [1, 0, 0], "head"), ring(721, 752, 0, 0, [1, 0, 0], "head"),
+  ];
+  const leg = (rows: readonly (readonly [x: number, y: number, z: number, r: number, across?: number, facing?: Point])[]): PartSkinPatch => ({
+    around: 10,
+    rings: rows.map(([x, y, z, r, across = r, facing = [0, 0, -1]]) => ({ at: [mm(x), mm(y), mm(z)], radius: mm(r), across: mm(across), facing, toward: [1, 0, 0] })),
+    materials: [{ material: SOCK, rings: [5, 20] }],
+  });
+  const foreleg = leg([[215, 50, 590, 50, 24], [222, 72, 520, 66, 34], [230, 82, 430, 48, 32], [226, 85, 350, 34, 26], [224, 85, 290, 28, 24], [228, 85, 220, 24, 21], [234, 85, 130, 21, 19], [240, 85, 70, 24, 22], [262, 85, 36, 40, 27], [268, 85, 12, 42, 28], [266, 85, 0, 36, 24]]);
+  const hindleg = leg([[-250, 45, 610, 60, 24], [-240, 70, 540, 88, 36], [-215, 82, 440, 72, 36], [-195, 86, 350, 46, 30], [-215, 86, 280, 32, 24], [-255, 86, 205, 25, 20], [-272, 86, 130, 22, 18], [-268, 85, 70, 24, 21], [-248, 85, 36, 40, 27], [-242, 85, 12, 42, 28], [-244, 85, 0, 36, 24]]);
+  const ear: PartSkinPatch = {
+    around: 8, material: SOCK,
+    rings: ([[455, 50, 850, 14, 36], [450, 58, 885, 13, 32], [444, 66, 925, 9, 21], [440, 72, 960, 0, 0]] as const).map(([x, y, z, radius, across]) => ({ at: [mm(x), mm(y), mm(z)], radius: mm(radius), across: mm(across), facing: [-0.1, 0.22, 1], toward: [1, 0.25, 0], follow: "head" })),
+    materials: [{ material: CREAM, rings: [0, 2], points: [6, 8] }, { material: CREAM, rings: [0, 2], points: [0, 2] }],
+  };
+  const eye: PartSkinPatch = {
+    around: 8, material: "#120c08",
+    rings: ([[-11, 0], [-7, 9], [0, 12], [6, 8.5], [9, 0]] as const).map(([out, radius]) => ({ at: [mm(530 + out * 0.5), mm(70 + out * 0.8), mm(821 + out * 0.3)], radius: mm(radius), facing: [0.5, 0.8, 0.3], follow: "head" })),
+  };
+  b.skin({
+    id: "coat", material: FUR,
+    patches: [
+      { around: 16, rings: along, materials: [{ material: CREAM, points: [0, 3], rings: [10, 22] }, { material: CREAM, points: [13, 16], rings: [10, 22] }, { material: CREAM, rings: [0, 3] }, { material: SOCK, rings: [22, 25] }] },
+      ...[foreleg, hindleg, ear, eye].flatMap((patch) => [patch, parts.mirrorSkin(patch, RIGHT)]),
+    ],
+  });
+  const trot = (i: number) => {
+    const swing = [26, 4, -26, -4];
+    const lift = [4, 0, 14, 62];
+    const [a, c] = [i % 4, (i + 2) % 4];
+    return { fore_l: swing[a]!, fore_r: swing[c]!, hind_l: swing[c]!, hind_r: swing[a]!, wrist_l: lift[a]!, wrist_r: lift[c]!, hock_l: -lift[c]! * 0.7, hock_r: -lift[a]! * 0.7, drop: i % 2 ? 0 : 14, tail: i % 2 ? 6 : 0 };
+  };
+  b.avatar({
+    eyeHeight: mm(1000), look: "gaze", hands: { hand: SOCK, sleeve: FUR },
+    motions: [
+      { when: "still", seconds: 3, poses: [{ values: { wag: 12, tail: -8 } }, { values: { wag: -12, tail: -2 } }] },
+      { when: "walk", stride: mm(900), poses: [0, 1, 2, 3].map((i) => ({ values: trot(i) })) },
+      { when: "crouch", poses: [{ values: { drop: 130, fore_l: 38, fore_r: 38, wrist_l: 78, wrist_r: 78, hind_l: 34, hind_r: 34, hock_l: 28, hock_r: 28 } }] },
+      { when: "air", poses: [{ values: { fore_l: 45, fore_r: 45, hind_l: -45, hind_r: -45, tail: -30 } }] },
+    ],
+  });
+  return b.build();
+}
+
+export default defineScript({
+  kind: "layout",
+  notes: { publicNote: "Made a lifting arm with hydraulic hoses that bend at its pivot, and a fox to wear in Walk, and stood one of each on a small floor." },
+  reads: { levels: true },
+  parameters: {},
+  run(ctx) {
+    ctx.edit({ type: "save_part_types", types: [{ typeId: "example.lifting-arm", definition: liftingArm() }, { typeId: "example.avatar-fox", definition: fox() }] });
+    const level = building.level(ctx, { name: "Yard", elevation: mm(0) });
+    const at = (x: number, y: number) => ({ x: mm(x), y: mm(y) });
+    building.floor(ctx, { level, points: [at(-1500, -3000), at(3000, -3000), at(3000, 3000), at(-1500, 3000)], thickness: mm(150) });
+    equipment.place(ctx, { level, type: "example.lifting-arm", mark: "ARM-1", at: at(0, 1000) });
+    // Wearing it needs no placed part. This one stands here to be looked at.
+    equipment.place(ctx, { level, type: "example.avatar-fox", mark: "AVATAR-1", at: at(900, -900), rotationDeg: -60 });
+    ctx.label("Make a hose that bends and a fox: press W in 3D, then use the arm or choose the fox under Avatar");
+  },
+});
+```
+
+## A person in work clothes
+
+A made-up site worker to wear while walking or to stand in a model: a simple, friendly face whose eyes blink, gloved hands that grip what they hold, cloth with folds, a hi-vis vest and a hard hat. Change a table to make someone else.
+
+Run it: `npm run example -- person`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/person.ts`](../../packages/bim-script/examples/person.ts).
+
+```ts
+/**
+ * A person in work clothes to wear while walking with others, or to stand in
+ * a model: a simple, friendly face with lids that close, gloved hands that
+ * grip, and clothes with folds. Everybody here is made up.
+ *
+ * Nothing in the kit knows what a person is. Every surface is a `skin`:
+ * rings of points worked out below, which follow the bodies nearest them.
+ * Change `FACE`, `LOOK` or a table of rings to make someone else.
+ *
+ * Run it: `npm run example -- person`. Then press W in 3D and choose the
+ * person under Avatar.
+ */
+import { building, defineScript, equipment, parts, units, type PartBuilder, type PartSkinPatch, type PartSkinRing } from "@permitzip/bim-script";
+
+const mm = units.mm;
+type Point = readonly [x: number, y: number, z: number];
+
+/** What everything is made of. A shirt of another colour is one word here. */
+const LOOK = {
+  skin: "#c98f6f", mouth: "#8c4f40", hair: "#3a281e", lash: "#2a1d17",
+  white: "#e9e3dc", glint: "#ffffff", iris: "#5d4426", irisEdge: "#2a1c10", pupil: "#070606",
+  shirt: "#3f5a7a", seam: "#c7b48c", trousers: "#8a7350", trouserSeam: "#5f4c33", belt: "#3a2a1d", brass: "#a98a4c",
+  vest: "#e8641b", trim: "#b34a12", band: "#d9dcd6", tape: "#d7e23a", boot: "#6b472b", sole: "#1d1c1b", lace: "#c9b184",
+  glove: "#34393d", palm: "#8d9296", knuckle: "#c9591d", hat: "#f0efe9", steel: "#9a9da0", grip: "#1f2c3d",
+} as const;
+
+/** The shirt's cloth is painted, not one plain colour: `cloth` says how. */
+const SHIRT = "part.shirt";
+
+// ------------------------------------------------------------------ sums
+
+const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const smooth = (a: number, b: number, v: number) => {
+  const t = clamp((v - a) / (b - a));
+  return t * t * (3 - 2 * t);
+};
+const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+/** 1 at c, falling away over s either side. */
+const bump = (v: number, c: number, s: number) => Math.exp(-(((v - c) / s) ** 2) / 2);
+const tenth = (v: number) => Math.round(v * 10) / 10 + 0;
+const add = (a: Point, b: Point, k = 1): Point => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
+const unit = (a: Point): Point => {
+  const l = Math.hypot(...a) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+};
+const cross = (a: Point, b: Point): Point => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const count = <T>(n: number, make: (i: number) => T): T[] => Array.from({ length: n }, (_, i) => make(i));
+/** Rows of numbers read between: `at` runs along the first column. */
+function table<const N extends number>(rows: readonly (readonly number[])[], columns: N) {
+  return (at: number): number[] => {
+    const i = clamp(rows.findIndex((r) => r[0]! >= at) - 1, 0, rows.length - 2);
+    const [p0, a, b, p1] = [rows[Math.max(0, i - 1)]!, rows[i]!, rows[i + 1]!, rows[Math.min(rows.length - 1, i + 2)]!];
+    const t = clamp((at - a[0]!) / (b[0]! - a[0]!));
+    return count(columns, (k) => {
+      const c = k + 1;
+      const slope = (l: readonly number[], h: readonly number[]) => ((h[c]! - l[c]!) / (h[0]! - l[0]! || 1)) * (b[0]! - a[0]!);
+      const [m0, m1] = [slope(p0, b), slope(a, p1)];
+      return (2 * t ** 3 - 3 * t ** 2 + 1) * a[c]! + (t ** 3 - 2 * t ** 2 + t) * m0 + (3 * t ** 2 - 2 * t ** 3) * b[c]! + (t ** 3 - t ** 2) * m1;
+    });
+  };
+}
+const ring = (points: readonly Point[], more: Pick<PartSkinRing, "follow" | "sharp"> = {}): PartSkinRing => ({ points: points.map((p) => p.map(tenth) as unknown as Point), ...more });
+
+// ------------------------------------------------------------------ face
+
+/** Where the head turns on the neck. */
+const HEAD_AT: Point = [-8, 0, 1590];
+const EYE = { x: 65.5, y: 32, z: 1669, r: 14 } as const;
+/** What makes a face this one's. A simple, friendly face on purpose: few shapes, all of them smooth. Millimetres. */
+const FACE = { noseTop: 1674, noseTip: 1627, noseOut: 17, noseWide: 9.5, cheek: 3, socket: 5.5, brow: 2.5, chin: 3, mouth: 21, smile: 4.5 } as const;
+
+/** How far round each column of points is, 0 at the front to 1 at the back: close together at the nose. */
+const ACROSS = [0, 0.014, 0.028, 0.044, 0.064, 0.09, 0.12, 0.155, 0.195, 0.24, 0.29, 0.35, 0.42, 0.5, 0.58, 0.66, 0.74, 0.82, 0.9, 0.955, 1] as const;
+/** Up the neck and head: height at the side, height and distance out at the front, the same at the back, half the width, where the side is, and how square the front is. */
+const HEAD: readonly (readonly number[])[] = [
+  [1470, 1452, 20, 1490, -82, 66, -30, 2],
+  [1500, 1480, 36, 1520, -84, 60, -26, 2],
+  [1528, 1512, 40, 1545, -78, 53, -22, 2],
+  [1548, 1536, 43, 1565, -75, 51, -20, 2],
+  [1562, 1549, 50, 1580, -75, 50, -16, 2],
+  [1571, 1553, 64, 1592, -78, 51, -10, 2],
+  [1579, 1557, 74, 1602, -82, 53, -4, 2],
+  [1588, 1564, 81, 1611, -87, 56.5, 0, 2.05],
+  [1597, 1573, 84, 1621, -92, 59.5, 2, 2.1],
+  [1606, 1582, 85, 1630, -96, 62, 4, 2.15],
+  [1614, 1591, 86, 1638, -99, 64, 5, 2.2],
+  [1621, 1599, 86.5, 1645, -101, 65.5, 5, 2.2],
+  [1628, 1606, 86.5, 1651, -103, 67, 5, 2.2],
+  [1634, 1612, 86, 1656, -104.5, 68, 5, 2.2],
+  [1639, 1617, 86, 1660, -105, 69, 5, 2.2],
+  [1644, 1622, 85.5, 1664, -106, 70, 5, 2.2],
+  [1650, 1628, 85.5, 1669, -106.5, 71, 4, 2.2],
+  [1656, 1635, 85.5, 1674, -107, 72, 3, 2.2],
+  [1663, 1643, 85.5, 1680, -107, 72.8, 2, 2.2],
+  [1670, 1652, 86, 1686, -107, 73.5, 1, 2.2],
+  [1678, 1662, 86.5, 1693, -107, 74.2, 0, 2.2],
+  [1687, 1673, 87.5, 1701, -106, 75, -1, 2.2],
+  [1696, 1684, 89, 1708, -105, 75.8, -3, 2.2],
+  [1706, 1696, 90.5, 1716, -103.5, 76.5, -5, 2.2],
+  [1718, 1710, 91, 1726, -100, 76.5, -6, 2.2],
+  [1730, 1725, 88.5, 1736, -95, 75.5, -7, 2.15],
+  [1745, 1741, 81, 1748, -86, 71, -9, 2.1],
+  [1758, 1757, 66, 1760, -72, 61, -10, 2],
+  [1770, 1770, 43, 1770, -52, 43, -11, 2],
+  [1777, 1777, 17, 1777, -30, 20, -11, 2],
+  [1779, 1779, -11, 1779, -11, 0, -11, 2],
+];
+const headAt = table(HEAD, 7);
+
+/** The left side of the head, at a height by its side and a share of the way round. */
+function headPoint(height: number, across: number): Point {
+  const [zf, xf, zb, xb, half, xs, square] = headAt(height) as [number, number, number, number, number, number, number];
+  const [c, s] = [Math.cos(across * Math.PI), Math.max(0, Math.sin(across * Math.PI))];
+  const front = c >= 0;
+  const power = 2 / (front ? square : 2);
+  const y = half * s ** power;
+  const z = height + ((front ? zf : zb) - height) * Math.abs(c) ** 1.6;
+  let x = xs + (front ? xf - xs : xs - xb) * Math.sign(c) * Math.abs(c) ** power;
+  if (front) {
+    // The nose stands out more and more down to its tip, and rounds in under it.
+    const down = clamp((FACE.noseTop - z) / (FACE.noseTop - FACE.noseTip));
+    const under = smooth(FACE.noseTip - 15, FACE.noseTip - 2, z);
+    x += FACE.noseOut * down ** 1.5 * under * Math.exp(-((y / mix(6.5, FACE.noseWide, down)) ** 2));
+    x += 3.5 * bump(y, 10, 4) * bump(z, FACE.noseTip - 4, 5);
+    x += FACE.cheek * bump(y, 38, 14) * bump(z, 1627, 14) + FACE.brow * bump(y, 24, 20) * bump(z, 1691, 8) + FACE.chin * bump(y, 0, 15) * bump(z, 1567, 9);
+    x -= FACE.socket * bump(y, EYE.y - 2, 13) * bump(z, EYE.z + 4, 8.5);
+    // Lips are a soft swell on either side of the mouth, and a dip below them.
+    x += 2.5 * bump(y, 0, 17) * bump(z, 1599, 8) + 2 * bump(y, 0, 10) * bump(z, 1591.5, 3.5) - 1.5 * bump(y, 0, 14) * bump(z, 1582, 4.5);
+  }
+  return [x, y, z];
+}
+
+/** The same half way along a line until `value` is what is wanted. */
+function sought(low: number, high: number, wanted: number, value: (v: number) => number): number {
+  let [a, b] = [low, high];
+  for (let i = 0; i < 18; i++) {
+    const m = (a + b) / 2;
+    if (value(m) < wanted) a = m;
+    else b = m;
+  }
+  return (a + b) / 2;
+}
+/** On the face, so far to the left and so high, standing out by `off`. */
+function onFace(y: number, z: number, off: number): Point {
+  const round = (h: number) => sought(0, 0.5, Math.abs(y), (t) => headPoint(h, t)[1]);
+  const h = sought(1548, 1740, z, (v) => headPoint(v, round(v))[2]);
+  return [headPoint(h, round(h))[0] + off, y, z];
+}
+
+/** A whole loop from its left half: front, round the left to the back, and home by the right. */
+const loop = (half: readonly Point[]): Point[] => [...half, ...half.slice(1, -1).reverse().map(([x, y, z]): Point => [x, -y, z])];
+
+function head(): PartSkinPatch {
+  // Below the jaw the neck bends between the chest and the head.
+  const neck: readonly Record<string, number>[] = [{ chest: 1 }, { chest: 0.8, neck: 0.2 }, { chest: 0.4, neck: 0.6 }, { chest: 0.15, neck: 0.6, head: 0.25 }, { chest: 0.05, neck: 0.35, head: 0.6 }];
+  return {
+    material: LOOK.skin, ends: "open",
+    rings: HEAD.map(([height = 0], r) => ring(loop(ACROSS.map((a) => headPoint(height, a))), { follow: neck[r] ?? "head" })),
+  };
+}
+
+const LEFT_TO_RIGHT = { across: "y" } as const;
+
+/** An eye: its white, a coloured ring with a dark edge, a pupil, and a glint. */
+function eyeball(): PartSkinPatch[] {
+  const rows = [180, 140, 105, 75, 50, 36, 29, 26, 18, 12, 10.5, 5, 0];
+  const on = (deg: number, up: number, out: number): Point => {
+    const [a, b] = [(deg * Math.PI) / 180, (up * Math.PI) / 180];
+    return [EYE.x + Math.cos(a) * Math.cos(b) * (EYE.r + out), EYE.y + Math.sin(a) * (EYE.r + out), EYE.z + Math.cos(a) * Math.sin(b) * (EYE.r + out)];
+  };
+  return [{
+    around: 20, material: LOOK.white,
+    rings: rows.map((deg) => {
+      const a = (deg * Math.PI) / 180;
+      return { at: [mm(tenth(EYE.x + Math.cos(a) * EYE.r)), mm(EYE.y), mm(EYE.z)], radius: mm(deg % 180 === 0 ? 0 : tenth(Math.sin(a) * EYE.r)), facing: [1, 0, 0], follow: "eye_l" } as const;
+    }),
+    materials: [{ material: LOOK.irisEdge, rings: [6, 7] }, { material: LOOK.iris, rings: [7, 10] }, { material: LOOK.pupil, rings: [10, 12] }],
+  }, {
+    around: 8, material: LOOK.glint,
+    rings: ([[-0.6, 1.5], [0.35, 1.3], [0.5, 0]] as const).map(([out, radius]) => ({ at: on(-5, 10, out).map((v) => mm(tenth(v))) as unknown as Point, radius: mm(radius), facing: [1, 0, 0], follow: "eye_l" } as const)),
+  }];
+}
+
+/** Lids are two shells on the eye, hinged at its corners. The upper one comes down over the top of the iris, so nobody stares, and closes. */
+function lids(): PartSkinPatch[] {
+  const n = 15;
+  const shell = (edge: number, way: 1 | -1, follow: string, material: string): PartSkinPatch => ({
+    sheet: true, material: LOOK.skin,
+    rings: ([[0, 0.3], [0, 1.5], [5, 2.2], [16, 2], [34, 1.4], [58, 0.8], [90, 0.2]] as const).map(([on, out]) => ring(count(n, (i): Point => {
+      const side = mix(-86, 86, i / (n - 1)) * (Math.PI / 180);
+      const up = ((edge + on * way) * Math.PI) / 180;
+      const far = EYE.r + out;
+      return [EYE.x + Math.cos(side) * Math.cos(up) * far, EYE.y + Math.sin(side) * far, EYE.z + Math.cos(side) * Math.sin(up) * far];
+    }), { follow })),
+    materials: [{ material, rings: [0, 2] }],
+  });
+  return [shell(17, 1, "lids", LOOK.lash), shell(-23, -1, "head", LOOK.skin)];
+}
+
+/** A soft bar that lies on the face: along `line` from 0 to 1, so tall and so thick. */
+function onSkin(material: string, line: (t: number) => readonly [y: number, z: number], tall: (t: number) => number, thick: number): PartSkinPatch {
+  const n = 13;
+  return {
+    material, around: 8,
+    rings: count(n, (i) => {
+      const t = i / (n - 1);
+      const [y, z] = line(t);
+      const size = i === 0 || i === n - 1 ? 0 : tall(t);
+      return { at: onFace(y, z, 0.2).map((v) => mm(tenth(v))) as unknown as Point, radius: mm(tenth(size ? thick : 0)), across: mm(tenth(size)), facing: [0, 1, 0], follow: "head" } as const;
+    }),
+  };
+}
+
+function brow(): PartSkinPatch {
+  return onSkin(LOOK.hair, (t) => [mix(15, 49, t), 1689 + 5.5 * Math.sin(t * 2.4 + 0.2)], (t) => 2.8 * Math.sin(Math.PI * t ** 0.7) ** 0.5, 1.5);
+}
+
+/** A closed mouth with its corners up: one line that lies in the face. */
+function mouth(): PartSkinPatch {
+  return onSkin(LOOK.mouth, (t) => [(2 * t - 1) * FACE.mouth, 1597.5 + FACE.smile * (2 * t - 1) ** 2], (t) => 1.2 * Math.sin(Math.PI * t) ** 0.5, 0.7);
+}
+
+/** A plain round ear: a rim that turns over into a shallow dish. */
+function ear(): PartSkinPatch {
+  const out = unit([0.42, 0.9, 0]);
+  const up = unit([-0.16, 0, 1]);
+  const fore = cross(out, up);
+  const at: Point = [-6, 70, 1658];
+  // From the head out to the rim, over it, and in: how big, and how far out.
+  const rows = [[0.62, -7], [0.8, 1], [0.96, 7], [1, 10.5], [0.94, 12.6], [0.82, 12], [0.68, 8.6], [0.45, 5.6], [0, 4.6]] as const;
+  return {
+    material: LOOK.skin, ends: "open",
+    rings: rows.map(([size, off]) => ring(count(16, (i) => {
+      const a = (i / 16) * 2 * Math.PI;
+      const [c, s] = [Math.cos(a), Math.sin(a)];
+      // A little narrower at the bottom, and flat to the head in front.
+      const wide = 16 * (1 + 0.14 * s);
+      return add(add(add(at, fore, c * wide * size), up, s * 26 * size), out, off * (1 - 0.6 * smooth(0, 1, c)));
+    }), { follow: "head" })),
+  };
+}
+
+/** Short hair below a hat: the scalp again, standing off, in broad locks. */
+function hair(): PartSkinPatch {
+  const n = 44;
+  const from = 0.36;
+  /** How low it comes, by the way round: a short sideburn, up over the ear, and down to the nape. */
+  const edge = table([[0.36, 1697], [0.4, 1688], [0.43, 1672], [0.465, 1665], [0.485, 1672], [0.51, 1686], [0.55, 1693], [0.6, 1688], [0.64, 1670], [0.7, 1646], [0.78, 1630], [0.88, 1622], [1, 1620]], 1);
+  const side = (k: number) => count(n + 1, (i): Point => {
+    const t = mix(from, 1, i / n);
+    const p = headPoint(mix(1724, edge(t)[0]!, k), t);
+    const lock = 0.8 * Math.sin(i * 1.9);
+    return add([p[0], i === n ? 0 : p[1], p[2]], unit([p[0] + 10, p[1], 0]), mix(6.5, 1.2, k ** 2) * smooth(from - 0.01, from + 0.04, t) + 0.4 + lock * (1 - k * 0.6));
+  });
+  return {
+    sheet: true, material: LOOK.hair,
+    rings: [0, 0.2, 0.45, 0.7, 0.9, 1].map((k) => {
+      const left = side(k);
+      return ring([...left, ...left.slice(0, -1).reverse().map(([x, y, z]): Point => [x, -y, z])], { follow: "head" });
+    }),
+  };
+}
+
+// ------------------------------------------------------------------ hat
+
+function hat(): PartSkinPatch[] {
+  const n = 48;
+  const outline = (size: number, z: number, more: (a: number) => { out?: number; up?: number } = () => ({})) => ring(count(n, (i) => {
+    const a = (i / n) * 2 * Math.PI;
+    const { out = 0, up = 0 } = more(a);
+    const [c, s] = [Math.cos(a), Math.sin(a)];
+    return [-8 + c * (114 * size + out), s * (91 * size + out), z + up];
+  }), { follow: "head" });
+  const peak = (a: number) => Math.max(0, Math.cos(a)) ** 1.6;
+  /** Three ribs over the top, front to back. */
+  const ribs = (size: number) => (a: number) => {
+    const y = Math.sin(a) * 91 * size;
+    return { up: (4.4 * bump(y, 0, 6) + 3 * bump(Math.abs(y), 25, 4.5)) * smooth(0.98, 0.75, size) };
+  };
+  const brim = (drop: number, wide: number) => (a: number) => ({ out: wide + 36 * peak(a), up: -drop - 9 * peak(a) });
+  return [
+    {
+      material: LOOK.hat, ends: "open",
+      rings: [
+        outline(0.93, 1716), outline(0.95, 1713), outline(1, 1709, brim(1, 5)), outline(1, 1709.5, brim(1.6, 9.5)), outline(1, 1712, brim(1.2, 10.8)), outline(1, 1714, brim(0, 9.4)), outline(1.005, 1717, brim(0, 4)), outline(1.005, 1721), outline(1, 1728),
+        ...[0.985, 0.95, 0.885, 0.79, 0.66, 0.5, 0.33, 0.16].map((size) => outline(size, 1726 + 78 * Math.sqrt(1 - size * size), ribs(size))), outline(0, 1804, () => ({ up: 4.4 })),
+      ],
+    },
+    { material: LOOK.grip, ends: "open", rings: [outline(0.9, 1705), outline(0.94, 1704), outline(0.94, 1722), outline(0.9, 1722)] },
+  ];
+}
+
+// ------------------------------------------------------------------ hands
+
+/**
+ * A gloved hand hanging by a leg: thumb forward, palm in. The palm's lower rim is
+ * shared by the four fingers, and the thumb grows from a hole in its side.
+ */
+function hand(): PartSkinPatch[] {
+  const y0 = 262;
+  const top = 868;
+  /** Across the knuckles from the first finger to the last: the edges between fingers, and the middles. */
+  const across = [40, 30, 19, 9, -2, -12, -22, -31, -39] as const;
+  const back = (x: number) => 12.5 - ((x - 2) / 40) ** 2 * 5;
+  const palmRing = (z: number, wide: number, thick: number, shift = 0, hollow = 0, knuckle = 0): PartSkinRing => {
+    const x = across.map((v) => v * wide + shift);
+    const outer = x.map((v, i): Point => [v, y0 + back(v) * thick + knuckle * (i % 2 ? 2.6 : -1.6), z + (knuckle ? -[3, 0, -3, 1.5, -1, 0, 4, 4, 9][i]! * -1 * knuckle : 0)]);
+    const inner = x.map((v, i): Point => [v, y0 - 12.5 * thick + hollow * bump(i, 3.6, 2.2), z + (knuckle ? [3, 0, -3, 1.5, -1, 0, 4, 4, 9][i]! * knuckle : 0)]);
+    const mid = (i: number, by: number): Point => [x[i]! + by, y0, outer[i]![2]];
+    return ring([mid(0, 5.5), ...outer, mid(8, -5.5), ...[...inner].reverse()]);
+  };
+  // Points: 0 first side, 1-9 the back, 10 last side, 11-19 the palm from the last finger home.
+  const palm: PartSkinPatch = {
+    material: LOOK.glove, ends: "open", materials: [{ material: LOOK.palm, rings: [3, 8], points: [12, 18] }, { material: LOOK.knuckle, rings: [6, 7], points: [1, 9] }],
+    rings: [palmRing(top + 42, 0.62, 1.55, 0), palmRing(top + 14, 0.62, 1.45, 0), palmRing(top - 4, 0.7, 1.35, 0), palmRing(top - 22, 0.88, 1.3, 0.5, 1), palmRing(top - 40, 0.99, 1.25, 1.5, 3.5), palmRing(top - 58, 1.02, 1.15, 1.5, 5), palmRing(top - 74, 1.02, 1.05, 1, 4), palmRing(top - 88, 1, 0.95, 0, 2, 0.6), palmRing(top - 97, 1, 0.84, 0, 0.5, 1)],
+    holes: [{ rings: [3, 5], points: [0, 1] }, { rings: [3, 5], points: [18, 20] }],
+  };
+  const read = (r: number, j: number): Point => (palm.rings[r] as { points: readonly Point[] }).points[j]!;
+  const last = palm.rings.length - 1;
+  const finger = (f: number, length: number, size: number, bodies: readonly [string, string, string], lean: number): PartSkinPatch => {
+    const d = [1 + 2 * f, 2 + 2 * f, 3 + 2 * f] as const;
+    const p = [19 - 2 * f, 18 - 2 * f, 17 - 2 * f] as const;
+    const web = (i: number): Point => (i === 0 ? read(last, 0) : i === 4 ? read(last, 10) : (() => {
+      const [a, b] = [read(last, 1 + 2 * i), read(last, 19 - 2 * i)];
+      return [(a[0] + b[0]) / 2, y0 - 1, Math.max(a[2], b[2]) - 1] as const;
+    })());
+    const root = [web(f), read(last, d[0]), read(last, d[1]), read(last, d[2]), web(f + 1), read(last, p[2]), read(last, p[1]), read(last, p[0])];
+    const centre = root.reduce((sum, q) => add(sum, q, 1 / 8), [0, 0, 0] as Point);
+    // Down the finger: how far, how wide, how thick, and how full the back is. Joints are wide, and the pads between them full.
+    const rows = [[0.1, 1, 1, 0], [0.24, 0.95, 0.94, 0], [0.36, 0.95, 0.93, 0.2], [0.42, 0.98, 0.96, 0.6], [0.48, 0.95, 0.92, 0.2], [0.6, 0.89, 0.87, 0], [0.68, 0.9, 0.84, 0.2], [0.73, 0.9, 0.84, 0.3], [0.8, 0.88, 0.8, 0], [0.88, 0.86, 0.8, 0], [0.95, 0.74, 0.68, 0], [0.99, 0.44, 0.42, 0], [1.005, 0, 0, 0]] as const;
+    const at = (t: number): Point => [centre[0] + lean * t * length * 0.1, y0 - 1 - 6 * t * t, centre[2] - t * length];
+    return {
+      material: LOOK.glove, ends: "open",
+      rings: [ring(root, { follow: "hand_l" }), ...rows.map(([t, w, h, k], i) => {
+        const c = at(t);
+        const [a, b] = [size * w, size * h];
+        // Each joint bends over a good length, so a closed hand has round knuckles.
+        const [knuckle, second, third] = [smooth(0, 0.22, t), smooth(0.29, 0.54, t), smooth(0.58, 0.83, t)].map(tenth) as [number, number, number];
+        const shares = { hand_l: 1 - knuckle, [bodies[0]]: knuckle - Math.min(knuckle, second), [bodies[1]]: second - Math.min(second, third), [bodies[2]]: third };
+        const follow = Object.fromEntries(Object.entries(shares).filter(([, v]) => v > 0.001).map(([id, v]) => [id, tenth(v)]));
+        const flat = i >= 8 && i <= 10 ? 0.86 : 1;
+        return ring([[c[0] + a, c[1], c[2]], [c[0] + a * 0.74, c[1] + b * 0.74 * flat, c[2]], [c[0], c[1] + b * flat + k, c[2]], [c[0] - a * 0.74, c[1] + b * 0.74 * flat, c[2]], [c[0] - a, c[1], c[2]], [c[0] - a * 0.72, c[1] - b * 0.78, c[2]], [c[0], c[1] - b * 1.06, c[2]], [c[0] + a * 0.72, c[1] - b * 0.78, c[2]]], { follow });
+      })],
+      materials: [{ material: LOOK.palm, rings: [2, 13], points: [5, 7] }],
+    };
+  };
+  const thumb = (): PartSkinPatch => {
+    // The hole's rim, once round.
+    const rim = [read(3, 1), read(4, 1), read(5, 1), read(5, 0), read(5, 19), read(5, 18), read(4, 18), read(3, 18), read(3, 19), read(3, 0)];
+    const line = [[52, 254, 828], [66, 249, 811], [77, 245, 795], [84, 242, 779], [87, 240, 768], [89.5, 238, 757], [92, 236, 744], [93, 235, 736], [93.5, 234.5, 731], [93.6, 234.4, 729.5]] as const;
+    const size = [[17, 15], [13.6, 12.6], [12, 11.4], [12.4, 11.6], [12, 11], [12, 10.4], [11, 9.2], [8.4, 7], [5, 4.2], [0, 0]] as const;
+    return {
+      material: LOOK.glove, ends: "open",
+      rings: [ring(rim), ...line.map((c, i) => {
+        const along = unit(add(line[Math.min(i + 1, line.length - 1)]!, line[Math.max(i - 1, 0)]!, -1));
+        const flat = unit(cross(along, [0.55, 0.8, 0]));
+        const over = cross(flat, along);
+        const [a, b] = size[i]!;
+        // Its first point meets the rim's first: the back of the hand, at the top.
+        return ring(count(10, (j) => {
+          const turn = mix(0.62, 0.62 - 2 * Math.PI, j / 10);
+          return add(add(c, over, Math.cos(turn) * b), flat, Math.sin(turn) * a);
+        }), { follow: i < 1 ? { hand_l: 0.6, thumb_a_l: 0.4 } : i < 3 ? "thumb_a_l" : i < 4 ? { thumb_a_l: 0.5, thumb_b_l: 0.5 } : "thumb_b_l" });
+      })],
+    };
+  };
+  return [
+    { ...palm, rings: palm.rings.map((r, i) => ({ ...r, follow: i === 0 ? "fore_arm_l" : i === 1 ? { fore_arm_l: 0.6, hand_l: 0.4 } : "hand_l" })) },
+    finger(0, 80, 10.6, ["index_a_l", "index_b_l", "index_c_l"], 0.35), finger(1, 87, 10.8, ["grip_a_l", "grip_b_l", "grip_c_l"], 0.1), finger(2, 81, 10.4, ["grip_a_l", "grip_b_l", "grip_c_l"], -0.15), finger(3, 66, 9.4, ["grip_a_l", "grip_b_l", "grip_c_l"], -0.45),
+    thumb(),
+  ];
+}
+
+// ------------------------------------------------------------------ clothes
+
+/** Where cloth gathers: creases at a slant that come and go, `many` of them within `reach` of `at`, none deeper than `deep`. */
+interface Folds { readonly at: number; readonly reach: number; readonly deep: number; readonly many: number; readonly slant?: number }
+const chance = (i: number) => {
+  const v = Math.sin(i * 127.1 + 311.7) * 43758.5453;
+  return v - Math.floor(v);
+};
+/** How far in or out the cloth is at a height and an angle round a limb `round` millimetres in radius. */
+function folded(z: number, a: number, folds: readonly Folds[], round = 60): number {
+  return folds.reduce((sum, { at, reach, deep, many, slant = 0.35 }, f) => sum + count(many, (i) => {
+    const pick = (k: number) => chance(f * 91 + i * 13 + k);
+    const middle = at + (pick(1) + pick(2) - 1) * reach;
+    const turn = ((a - pick(3) * 2 * Math.PI) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI;
+    const along = turn * round;
+    const lean = slant * (pick(4) * 2 - 1) * 2;
+    const long = round * mix(0.7, 1.7, pick(5));
+    const across = z - middle - along * lean;
+    const wide = mix(8, 15, pick(6));
+    // A valley with a soft ridge on either side.
+    const d = (across / wide) ** 2;
+    return -deep * mix(0.5, 1, pick(7)) * (1 - 0.9 * d) * Math.exp(-d) * Math.exp(-((along / long) ** 2));
+  }).reduce((x, y) => x + y, 0), 0);
+}
+
+/** A sleeve from inside the vest to the wrist, cuff and all. */
+function sleeve(): PartSkinPatch {
+  const n = 24;
+  const limb = table([
+    // z, x, y, half fore and aft, half across
+    [866, 0, 262, 33, 30], [874, 0, 262, 35, 32], [905, 0, 261, 36, 33], [935, 0, 260, 38, 35], [1000, -1, 255, 44, 42], [1070, -3, 248, 48, 46], [1130, -5, 240, 49, 48], [1190, -5, 230, 53, 50], [1270, -4, 214, 56, 49], [1340, -4, 196, 62, 51], [1400, -5, 172, 64, 50], [1440, -9, 140, 54, 38], [1456, -12, 106, 38, 22],
+  ], 4);
+  const zs = [866, 868, 874, 900, 925, 930, 936, ...count(33, (i) => 948 + i * 14.2), 1420, 1440, 1456];
+  const folds: Folds[] = [{ at: 1125, reach: 95, deep: 7, many: 17 }, { at: 985, reach: 50, deep: 5, many: 9, slant: 0.2 }, { at: 1340, reach: 80, deep: 5, many: 9, slant: 0.7 }];
+  return {
+    material: SHIRT, ends: "open",
+    rings: zs.map((z, r) => {
+      const [x, y, a, b] = limb(z) as [number, number, number, number];
+      const cuff = z <= 930;
+      return ring(count(n, (i) => {
+        const t = (i / n) * 2 * Math.PI;
+        const out = cuff ? (r === 0 ? -3 : r === 4 || r === 1 ? 0.5 : 1.4) : folded(z, t, folds, 48) + 3 * smooth(930, 965, z);
+        return [x + Math.cos(t) * (a + out), y + Math.sin(t) * (b + out), z];
+      }), { ...(r === 1 || r === 4 ? { sharp: true } : {}) });
+    }),
+  };
+}
+
+const HIP = 900;
+/** The bodies the other side has. */
+const LIMBS = ["eye", "thigh", "shin", "foot", "toes", "upper_arm", "fore_arm", "hand", "index_a", "index_b", "index_c", "grip_a", "grip_b", "grip_c", "thumb_a", "thumb_b"] as const;
+const OTHER = { ...LEFT_TO_RIGHT, bodies: Object.fromEntries(LIMBS.map((id) => [`${id}_l`, `${id}_r`])) };
+
+function trousers(): PartSkinPatch[] {
+  const half = 14;
+  const waist = table([
+    // z, x, half fore and aft, half across, square
+    [828, -4, 118, 176], [860, -6, 122, 178], [900, -8, 124, 178], [940, -6, 120, 174], [985, -2, 108, 162], [1020, 0, 101, 154], [1052, 0, 98, 150],
+  ], 3);
+  const body = (z: number): Point[] => {
+    const [x, a, b] = waist(z) as [number, number, number];
+    return loop(count(half + 1, (i): Point => {
+      const t = (i / half) * Math.PI;
+      const [c, s] = [Math.cos(t), Math.sin(t)];
+      const seat = c < 0 ? 13 * bump(s, 0.5, 0.3) * bump(z, 905, 45) : 0;
+      const crease = c > 0 ? -5 * bump(s, 0.62, 0.16) * bump(z, 895, 28) : 0;
+      const cleft = -7 * bump(s, 0, 0.16) * bump(z, 880, 55) * (c < 0 ? 1 : 0.35);
+      const out = seat + crease + cleft + folded(z, t, [{ at: 900, reach: 60, deep: 5, many: 9, slant: 0.8 }], 130);
+      return [x + Math.sign(c) * Math.abs(c) ** 0.86 * (a + out), Math.abs(s) ** 0.86 * (b + out * 0.4), z - (Math.abs(c) ** 3) * (z < 850 ? 14 : 0)];
+    }));
+  };
+  const zs = [828, 850, 872, 894, 918, 944, 970, 996, 1020, 1040, 1052];
+  const seat: PartSkinPatch = { material: LOOK.trousers, ends: "open", rings: zs.map((z) => ring(body(z))) };
+  const fork = body(828);
+  // Under the fork, from the back to the front.
+  const under = count(5, (i): Point => {
+    const t = (i + 1) / 6;
+    const [b, f] = [fork[half]!, fork[0]!];
+    return [mix(b[0], f[0], t), 0, mix(b[2], f[2], t) - 16 * Math.sin(t * Math.PI)];
+  });
+  const top = [...fork.slice(0, half + 1), ...under];
+  const n = top.length;
+  const leg = table([
+    // z, x, y, half fore and aft, half across
+    [96, -14, 98, 66, 62], [104, -14, 98, 70, 64], [150, -12, 98, 66, 60], [230, -10, 98, 66, 60], [330, -6, 98, 68, 62], [430, 0, 97, 67, 62], [510, 4, 96, 69, 64], [600, 2, 95, 77, 72], [700, 0, 92, 91, 82], [780, -3, 90, 107, 88], [810, -4, 89, 113, 89],
+  ], 4);
+  const folds: Folds[] = [{ at: 500, reach: 105, deep: 8, many: 16 }, { at: 170, reach: 75, deep: 10, many: 14, slant: 0.25 }, { at: 740, reach: 70, deep: 6, many: 8, slant: 0.8 }, { at: 330, reach: 90, deep: 4, many: 6, slant: 0.6 }];
+  const start = top.map((p) => Math.atan2((p[1] - 89) / 89, (p[0] + 3) / 106));
+  const rows = [...count(42, (i) => 806 - i * 16.2), 128, 116, 108, 104, 96];
+  const patch: PartSkinPatch = {
+    material: LOOK.trousers, ends: "open",
+    rings: [ring(top), ...rows.map((z, r) => {
+      const [x, y, a, b] = leg(z) as [number, number, number, number];
+      const even = smooth(0, 9, r);
+      return ring(count(n, (i) => {
+        // From the points of the fork to even ones down the leg.
+        const from = start[i]! < start[0]! - 0.01 || i > half ? start[i]! + (start[i]! < start[0]! - 0.01 ? 2 * Math.PI : 0) : start[i]!;
+        const t = mix(from, start[0]! + (i / n) * 2 * Math.PI, even);
+        const knee = 5 * bump(z, 505, 34) * Math.max(0, Math.cos(t));
+        const out = (z > 112 && r > 1 ? folded(z, t, folds, 72) : 0) + knee;
+        const sag = z < 230 ? -8 * bump(z, 120, 40) * Math.cos(t) : 0;
+        return [x + Math.cos(t) * (a + out), y + Math.sin(t) * (b + out), z + sag];
+      }), r === rows.length - 2 ? { sharp: true } : {});
+    })],
+    materials: [{ material: LOOK.trouserSeam, rings: [rows.length - 4, rows.length - 3] }],
+  };
+  return [seat, patch, parts.mirrorSkin(patch, OTHER)];
+}
+
+/** Round the trunk at a height: middle, half fore, half aft, half across. */
+const TRUNK = table([
+  [1030, 0, 104, 100, 157], [1100, 2, 104, 100, 158], [1180, 2, 108, 104, 164], [1260, 0, 116, 110, 174], [1330, -4, 121, 116, 180], [1390, -10, 114, 114, 174], [1430, -16, 101, 106, 158], [1462, -22, 80, 92, 128], [1484, -24, 64, 76, 96], [1500, -24, 58, 66, 84],
+], 4);
+function trunkPoint(z: number, t: number, off: number): Point {
+  const [x, f, b, w] = TRUNK(z) as [number, number, number, number];
+  const [c, s] = [Math.cos(t), Math.sin(t)];
+  const power = 0.8;
+  const blades = c < 0 ? 5 * bump(Math.abs(s), 0.55, 0.2) * bump(z, 1370, 50) - 5 * bump(s, 0, 0.18) * bump(z, 1330, 90) : 5 * bump(Math.abs(s), 0.5, 0.25) * bump(z, 1345, 40);
+  return [x + Math.sign(c) * Math.abs(c) ** power * ((c > 0 ? f : b) + off + blades), Math.sign(s) * Math.abs(s) ** power * (w + off), z];
+}
+
+function shirt(): PartSkinPatch[] {
+  const n = 40;
+  const zs = [1030, 1045, 1062, 1085, 1110, 1140, 1180, 1230, 1290, 1340, 1385, 1420, 1448, 1470, 1486, 1497];
+  const body: PartSkinPatch = {
+    material: SHIRT, ends: "open",
+    rings: zs.map((z) => ring(count(n, (i) => {
+      const t = (i / n) * 2 * Math.PI;
+      return trunkPoint(z, t, folded(z, t, [{ at: 1075, reach: 45, deep: 5, many: 10 }], 120) + (z < 1050 ? -2 : 2));
+    }))),
+  };
+  // The collar stands round the neck, open at the front, and folds over.
+  const m = 21;
+  const stand = [[1486, 65, 66, 0], [1502, 62, 63, 0], [1520, 60.5, 61.5, 0], [1527, 62.5, 63.5, 0], [1524, 67, 68, 1], [1510, 71, 73, 1], [1496, 76, 78, 1], [1488, 80, 82, 1], [1487, 78, 80, 1], [1494, 73, 75, 1]] as const;
+  const collar: PartSkinPatch = {
+    sheet: true, material: SHIRT,
+    rings: stand.map(([z, a, b, over], r) => ring(count(m, (i) => {
+      const t = mix(0.24, 2 * Math.PI - 0.24, i / (m - 1));
+      const front = Math.max(0, Math.cos(t));
+      const point = over * smooth(0.6, 1, front);
+      return [-26 + Math.cos(t) * a + point * 7, Math.sin(t) * b, z + (1 - front) * 12 - front * 20 - point * 13 * smooth(5, 7, r)];
+    }), r === 7 ? { sharp: true } : {})),
+  };
+  return [body, collar];
+}
+
+/** How far the vest hangs off the trunk: loose, more so toward its hem and its edges. */
+function vestOff(z: number, t: number): number {
+  const away = Math.min(Math.abs(t), Math.abs(Math.PI - Math.abs(t)));
+  return 11 - 7 * smooth(1400, 1470, z) + 13 * smooth(1240, 1030, z) + 7 * smooth(0.8, 1.35, away) * smooth(1420, 1300, z) + 4.5 * smooth(1260, 1030, z) * Math.sin(t * 5 + 0.6);
+}
+/** Half how far round each panel goes, from the middle of the front or the back: open down the sides, cut in for the arms, and joined over the shoulders. */
+const PANEL = table([[1000, 1.3], [1270, 1.26], [1330, 1.1], [1385, 1], [1425, 1.12], [1455, 1.4], [1468, Math.PI / 2], [1490, Math.PI / 2]], 1);
+
+/** A loose vest: a front and a back joined over the shoulders, two bands round, and two up each and over. */
+function vest(): PartSkinPatch[] {
+  const n = 23;
+  const zs = [1012, 1030, 1060, 1090, 1110, 1112, 1128, 1144, 1160, 1162, 1200, 1240, 1262, 1264, 1280, 1296, 1312, 1314, 1340, 1370, 1400, 1428, 1450, 1468, 1479];
+  const side = (middle: number): PartSkinPatch => ({
+    sheet: true, material: LOOK.vest,
+    rings: zs.map((z) => ring(count(n, (i) => {
+      const t = middle + mix(-1, 1, i / (n - 1)) * PANEL(z)[0]!;
+      const [x, y] = trunkPoint(Math.max(z, 1045), t, vestOff(z, t));
+      return [x, y, z];
+    }))),
+    materials: [
+      { material: LOOK.tape, rings: [4, 9] }, { material: LOOK.band, rings: [5, 8] }, { material: LOOK.tape, rings: [12, 17] }, { material: LOOK.band, rings: [13, 16] },
+      ...[[4, 7], [15, 18]].flatMap(([a, b]) => [{ material: LOOK.tape, rings: [17, 24] as const, points: [a!, b!] as const }, { material: LOOK.band, rings: [17, 24] as const, points: [a! + 1, b! - 1] as const }]),
+      { material: LOOK.trim, points: [0, 1] }, { material: LOOK.trim, points: [n - 2, n - 1] },
+    ],
+  });
+  return [
+    side(0), side(Math.PI),
+    // A zip, two pockets with flaps, and a card.
+    panel(1016, 1440, -0.004, 0.004, 1.2, LOOK.steel), panel(1335, 1387, 0.45, 0.75, 1.6, LOOK.hat),
+    ...[-1, 1].flatMap((s) => [panel(1036, 1094, 0.32 * s, 0.8 * s, 3, LOOK.vest), panel(1090, 1102, 0.3 * s, 0.82 * s, 5, LOOK.trim)]),
+  ];
+}
+
+/** A flat piece on the front of the vest, from one height to another and one angle to another, standing out by `thick`. */
+function panel(z0: number, z1: number, t0: number, t1: number, thick: number, material: string): PartSkinPatch {
+  const [a0, a1] = [Math.min(t0, t1), Math.max(t0, t1)];
+  const tall = Math.max(2, Math.round((z1 - z0) / 26) + 1);
+  const at = (z: number, t: number, out: number): Point => {
+    const [x, y] = trunkPoint(Math.max(z, 1045), t, vestOff(z, t) + out);
+    return [x, y, z];
+  };
+  return {
+    material, ends: "closed",
+    rings: count(tall, (r) => {
+      const z = mix(z0, z1, r / (tall - 1));
+      const line = (out: number) => count(5, (i) => at(z, mix(a0, a1, i / 4), out));
+      return ring([...line(thick), ...line(-4).reverse()]);
+    }),
+  };
+}
+
+function belt(): PartSkinPatch[] {
+  const n = 36;
+  const round = (z: number, off: number, sharp = false) => ring(count(n, (i) => {
+    const t = (i / n) * 2 * Math.PI;
+    const [c, s] = [Math.cos(t), Math.sin(t)];
+    return [Math.sign(c) * Math.abs(c) ** 0.86 * (101 + off), Math.sign(s) * Math.abs(s) ** 0.86 * (154 + off), z];
+  }), { ...(sharp ? { sharp } : {}), follow: "hips" });
+  return [{ material: LOOK.belt, ends: "open", rings: [round(1016, 0), round(1016, 4.4, true), round(1018, 5.6), round(1048, 5.6), round(1050, 4.4, true), round(1050, 0)] }];
+}
+
+/** A boot: rings that lie flat up the shaft and swing round the instep to stand up at the toe. */
+function boot(): PartSkinPatch[] {
+  const y = 98;
+  const n = 16;
+  // Middle, half across, half the other way, and the way it faces, from the shaft down and out to the toe.
+  const rows = [
+    [-22, 176, 44, 50, 0], [-22, 168, 46, 53, 0], [-22, 150, 44, 51, 0], [-20, 128, 42, 49, 5], [-17, 108, 41, 50, 14], [-10, 90, 41, 54, 30], [6, 76, 42, 58, 50], [32, 64, 44, 50, 68], [62, 55, 47, 42, 78], [92, 48, 50, 35, 84], [122, 45, 51, 31, 88], [148, 43, 48, 29, 90], [168, 41, 40, 26, 90], [180, 39, 27, 20, 90], [186, 37, 0, 0, 90],
+  ] as const;
+  const upper: PartSkinPatch = {
+    material: LOOK.boot, ends: "open",
+    rings: rows.map(([x, z, across, other, lean], r) => {
+      const a = (lean * Math.PI) / 180;
+      const [dx, dz] = [Math.cos(a), Math.sin(a)];
+      return ring(count(n, (i) => {
+        const t = (i / n) * 2 * Math.PI;
+        const [c, s] = [Math.cos(t), Math.sin(t)];
+        const heel = c < 0 ? 1 + 1.05 * smooth(10, 45, lean) * (1 - smooth(60, 80, lean)) : 1;
+        const p: Point = [x + c * other * dx * heel, y + s * across * (c < 0 ? 1.03 : 0.95) * (c < 0 ? 1 + 0.1 * smooth(5, 30, lean) * (1 - smooth(60, 80, lean)) : 1), z + c * other * dz];
+        return [p[0] + (r >= 3 && r <= 6 && c > 0.5 ? folded(z, t, [{ at: 108, reach: 30, deep: 3.5, many: 6, slant: 0.1 }], 45) : 0), p[1], Math.max(p[2], 14)];
+      }), { ...(r === 1 ? { sharp: true } : {}), follow: r < 4 ? { shin_l: [1, 1, 0.85, 0.5][r]!, foot_l: [0, 0, 0.15, 0.5][r]! } : r < 9 ? "foot_l" : r === 9 ? { foot_l: 0.5, toes_l: 0.5 } : "toes_l" });
+    }),
+  };
+  const print = (z: number, off: number, sharp = false) => {
+    const half = [[190, 0], [184, 24], [164, 42], [128, 53], [84, 52], [40, 44], [0, 40], [-34, 38], [-54, 32], [-64, 18], [-68, 0]] as const;
+    const left = half.map(([x, w]): Point => [x + off * (x > 90 ? 1 : x < -50 ? -1 : 0), w + (w ? off : 0), z]);
+    const points = [...left, ...left.slice(1, -1).reverse().map(([x, w, q]): Point => [x, -w, q])].map(([x, w, q]): Point => [x, w + y - 1, q + (x > 120 ? (x - 120) * 0.1 : 0)]);
+    const toe = points.map(([x]) => tenth(smooth(70, 110, x)));
+    return ring(points, { ...(sharp ? { sharp } : {}), follow: { foot_l: toe.map((v) => tenth(1 - v)), toes_l: toe } });
+  };
+  const sole: PartSkinPatch = { material: LOOK.sole, rings: [print(0, -2, true), print(3, 1), print(16, 1), print(26, 0, true), print(27, -5)], ends: "closed" };
+  const welt: PartSkinPatch = { material: LOOK.seam, rings: [print(26, -1), print(28.4, -1), print(28.4, -3.4), print(26, -3.4)], ends: "joined" };
+  const laces = count(5, (i): PartSkinPatch => {
+    const t = i / 4;
+    const [x, z] = [mix(50, 28, t), mix(103, 164, t)];
+    return { material: LOOK.lace, around: 5, rings: count(7, (j) => {
+      const s = j / 6 - 0.5;
+      const arch = 1 - (2 * s) ** 2;
+      return { at: [mm(tenth(x - 11 + 13 * arch)), mm(tenth(y + s * 46)), mm(tenth(z - 3 + 5 * arch + s * (i % 2 ? 10 : -10)))], radius: mm(j % 6 ? 2.3 : 0), follow: { foot_l: tenth(1 - t), shin_l: tenth(t) } } as const;
+    }) };
+  });
+  return [upper, sole, welt, ...laces];
+}
+
+// ------------------------------------------------------------------ bones
+
+const ARM = { shoulder: [-6, 172, 1436], elbow: [-6, 239, 1134], wrist: [0, 262, 872] } as const;
+
+function bones(b: PartBuilder): void {
+  const angles: Record<string, readonly [min: number, max: number]> = {
+    twist: [-15, 15], aside: [-65, 65], lean: [-10, 45], gaze: [-40, 40], nod: [-12, 12], blink: [0, 40], glance: [-20, 20],
+    ...Object.fromEntries(["l", "r"].flatMap((k) => ([["hip", -45, 100], ["knee", 0, 130], ["ankle", -40, 40], ["toe", 0, 45], ["shoulder", -60, 160], ["out", -10, 90], ["elbow", 0, 140], ["wrist", -60, 60], ["swing", -60, 80], ["roll", -90, 90], ["curl", 0, 95], ["point", 0, 95], ["thumb", 0, 60]] as const).map(([n, min, max]) => [`${n}_${k}`, [min, max] as const]))),
+  };
+  for (const [name, [min, max]] of Object.entries(angles)) b.instanceParam(name, { label: name.replace("_l", " left").replace("_r", " right"), kind: "angle", default: 0, min, max });
+  b.instanceParam("drop", { label: "Drop", kind: "length", default: 0, min: -30, max: 520 });
+  b.instanceParam("breath", { label: "Breath", kind: "length", default: 0, min: 0, max: 10 });
+  const bodies: { id: string; name: string; features: string[] }[] = [];
+  const joints: { kind: "revolute" | "prismatic"; id: string; name: string; parent: string; child: string; axis: { at: { x: number; y: number; z: number }; along: "x" | "y" | "z" }; value: { formula: string } }[] = [];
+  const hang = (id: string, parent: string, along: "x" | "y" | "z", [x, y, z]: Point, formula: string, features: string[] = [], kind: "revolute" | "prismatic" = "revolute") => {
+    bodies.push({ id, name: id.replaceAll("_", " "), features });
+    joints.push({ kind, id: `${id}_joint`, name: `${id} joint`, parent, child: id, axis: { at: { x, y, z }, along }, value: { formula } });
+  };
+  hang("hips", "ground", "z", [0, 0, HIP], "-drop", [], "prismatic");
+  hang("waist", "hips", "y", [0, 0, 1040], "lean");
+  hang("chest", "waist", "z", [0, 0, 1220], "twist");
+  hang("ribs", "chest", "x", [60, 0, 1330], "breath", [], "prismatic");
+  hang("neck", "chest", "y", [-28, 0, 1490], "-(gaze * 0.4) - lean * 0.4 + nod");
+  hang("skull", "neck", "z", HEAD_AT, "aside");
+  hang("head", "skull", "y", HEAD_AT, "-(gaze * 0.6) - lean * 0.4");
+  hang("lids", "head", "y", [EYE.x, 0, EYE.z], "blink");
+  for (const [k, s] of [["l", 1], ["r", -1]] as const) {
+    const side = ([x, y, z]: Point): Point => [x, y * s, z];
+    hang(`eye_${k}`, "head", "z", side([EYE.x, EYE.y, EYE.z]), "glance");
+    hang(`thigh_${k}`, "hips", "y", side([0, 90, HIP]), `-hip_${k}`);
+    hang(`shin_${k}`, `thigh_${k}`, "y", side([0, 95, 500]), `knee_${k}`);
+    hang(`foot_${k}`, `shin_${k}`, "y", side([-14, 98, 92]), `-ankle_${k}`);
+    hang(`toes_${k}`, `foot_${k}`, "y", side([96, 98, 18]), `-toe_${k}`);
+    hang(`spread_${k}`, "chest", "x", side(ARM.shoulder), `out_${k} * ${s}`);
+    hang(`upper_arm_${k}`, `spread_${k}`, "y", side(ARM.shoulder), `-shoulder_${k}`);
+    hang(`swing_${k}`, `upper_arm_${k}`, "z", side(ARM.elbow), `swing_${k} * ${-s}`);
+    hang(`fore_arm_${k}`, `swing_${k}`, "y", side(ARM.elbow), `-elbow_${k}`);
+    hang(`roll_${k}`, `fore_arm_${k}`, "z", side(ARM.wrist), `roll_${k} * ${s}`);
+    hang(`hand_${k}`, `roll_${k}`, "x", side(ARM.wrist), `wrist_${k} * ${-s}`);
+    for (const [f, z, turn] of [["index", 772, "point"], ["grip", 770, "curl"]] as const) {
+      hang(`${f}_a_${k}`, `hand_${k}`, "x", side([10, 262, z]), `${turn}_${k} * ${-0.95 * s}`);
+      hang(`${f}_b_${k}`, `${f}_a_${k}`, "x", side([10, 260, z - 36]), `${turn}_${k} * ${-1.1 * s}`);
+      hang(`${f}_c_${k}`, `${f}_b_${k}`, "x", side([10, 258, z - 59]), `${turn}_${k} * ${-0.6 * s}`);
+    }
+    hang(`thumb_a_${k}`, `hand_${k}`, "z", side([48, 254, 826]), `thumb_${k} * ${-s}`);
+    hang(`thumb_b_${k}`, `thumb_a_${k}`, "x", side([84, 242, 780]), `thumb_${k} * ${-0.8 * s}`);
+  }
+  b.mechanism({ bodies, joints, closures: [] });
+}
+
+/** The same pose with left and right changed over. */
+const swapped = (values: Readonly<Record<string, number>>) => Object.fromEntries(Object.entries(values).map(([k, v]) => [k.replace(/_[lr]$/, (e) => (e === "_l" ? "_r" : "_l")), k === "twist" ? -v : v]));
+
+/** How it stands, walks and crouches, and what it does without being asked: breathes, blinks and looks about. */
+function wear(b: PartBuilder): void {
+  const ease = { curl_l: 22, curl_r: 22, point_l: 14, point_r: 14, thumb_l: 14, thumb_r: 14, elbow_l: 12, elbow_r: 12 };
+  // Half a stride: left heel down, foot flat, passing, and pushing off. The other half is the same with the legs changed over.
+  const half = [
+    { name: "Heel down", values: { hip_l: 27, knee_l: 5, ankle_l: 4, toe_l: 0, hip_r: -17, knee_r: 26, ankle_r: -16, toe_r: 26, shoulder_l: -20, shoulder_r: 20, elbow_l: 12, elbow_r: 26, twist: 5, drop: 32 } },
+    { name: "Foot flat", values: { hip_l: 20, knee_l: 15, ankle_l: -4, toe_l: 0, hip_r: -4, knee_r: 58, ankle_r: -14, toe_r: 4, shoulder_l: -13, shoulder_r: 13, elbow_l: 13, elbow_r: 22, twist: 3, drop: 30 } },
+    { name: "Passing", values: { hip_l: 3, knee_l: 6, ankle_l: 3, toe_l: 0, hip_r: 17, knee_r: 58, ankle_r: 0, toe_r: 0, shoulder_l: 0, shoulder_r: 2, elbow_l: 15, elbow_r: 17, twist: 0, drop: 17 } },
+    { name: "Reaching", values: { hip_l: -10, knee_l: 7, ankle_l: 12, toe_l: 4, hip_r: 28, knee_r: 26, ankle_r: 6, toe_r: 0, shoulder_l: 13, shoulder_r: -13, elbow_l: 20, elbow_r: 13, twist: -3, drop: 23 } },
+  ];
+  const easy = (values: Readonly<Record<string, number>>) => ({ ...ease, ...values });
+  const climbing = { lean: 5, drop: 40, shoulder_l: 142, elbow_l: 26, hip_l: 22, knee_l: 28, ankle_l: 4, shoulder_r: 92, elbow_r: 70, hip_r: 74, knee_r: 104, ankle_r: 24 };
+  const legs = (k: "l" | "r") => [`hip_${k}`, `knee_${k}`, `ankle_${k}`];
+  const y = (k: "l" | "r") => mm(k === "l" ? 98 : -98);
+  b.avatar({
+    eyeHeight: mm(1670), look: "gaze", turn: "aside", hands: { hand: LOOK.glove, sleeve: LOOK.shirt },
+    motions: [
+      { when: "still", poses: [{ name: "At ease", values: easy({ lean: 1, hip_l: 2, knee_l: 3, ankle_l: 1, hip_r: -1, knee_r: 1, ankle_r: 2, drop: 1 }) }] },
+      {
+        when: "walk", stride: mm(1420),
+        poses: [...half, ...half.map(({ name, values }) => ({ name: `${name}, right`, values: swapped(values) }))].map(({ name, values }) => ({ name, values: easy({ lean: 3, ...values }) })),
+        // The heel lands, the ball follows it, the heel lifts, and the ball leaves last.
+        plants: ([["l", 0], ["r", 0.5]] as const).flatMap(([k, at]) => [
+          { body: `foot_${k}`, at: [mm(-60), y(k), mm(0)] as const, from: at, to: at + 0.32, with: legs(k) },
+          { body: `foot_${k}`, at: [mm(90), y(k), mm(0)] as const, from: at + 0.08, to: at + 0.52, with: legs(k) },
+        ]),
+      },
+      { when: "crouch", poses: [{ name: "Down", values: easy({ hip_l: 88, knee_l: 105, ankle_l: 17, hip_r: 62, knee_r: 96, ankle_r: 34, lean: 24, shoulder_l: 32, shoulder_r: 26, elbow_l: 62, elbow_r: 70, drop: 300 }) }] },
+      { when: "air", poses: [{ name: "Up", values: easy({ hip_l: 24, knee_l: 38, ankle_l: -22, hip_r: 6, knee_r: 30, ankle_r: -26, out_l: 18, out_r: 18, shoulder_l: 18, shoulder_r: 18, elbow_l: 34, elbow_r: 34 }) }] },
+      // Hand over hand: one arm up while the other draws down, each with the leg across from it.
+      { when: "climb", stride: mm(900), poses: [climbing, swapped(climbing)].map((values, i) => ({ name: i ? "Right hand up" : "Left hand up", values: easy(values) })) },
+      { when: "sit", poses: [{ name: "At the wheel", values: easy({ hip_l: 84, knee_l: 55, ankle_l: 6, hip_r: 84, knee_r: 50, ankle_r: 4, out_l: 8, out_r: 8, shoulder_l: 34, shoulder_r: 34, elbow_l: 62, elbow_r: 62, lean: 18 }) }] },
+      { when: "use", poses: [{ name: "Reach", values: { shoulder_r: 72, elbow_r: 22, wrist_r: 0, curl_r: 30, point_r: 6 } }] },
+    ],
+    // Palms to the wheel, backs of the hands to the face.
+    holds: ([["left", "l", 1], ["right", "r", -1]] as const).map(([side, k, s]) => ({
+      side, body: `hand_${k}`, at: [mm(4), mm(238 * s), mm(776)] as const, back: [mm(4), mm(292 * s), mm(792)] as const,
+      with: [`shoulder_${k}`, `out_${k}`, `swing_${k}`, `elbow_${k}`, `roll_${k}`, `wrist_${k}`], values: { [`curl_${k}`]: 74, [`point_${k}`]: 70, [`thumb_${k}`]: 34 },
+    })),
+    layers: [
+      { name: "Breath", seconds: 4.2, poses: [{ values: { breath: 0, out_l: 0, out_r: 0 } }, { values: { breath: 5, out_l: 0.8, out_r: 0.8 } }, { values: { breath: 3, out_l: 0.5, out_r: 0.5 } }] },
+      { name: "Blink", seconds: 0.22, rest: [1.8, 6], poses: [{ values: { blink: 39 } }, { values: { blink: 22 } }] },
+      { name: "Glance", seconds: 1.6, rest: [3, 9], poses: [{ values: { glance: 9 } }, { values: { glance: 9 } }, { values: { glance: -6 } }] },
+      { name: "Look about", seconds: 5, rest: [6, 16], poses: [{ values: { nod: 3, twist: 1 } }, { values: { nod: -2, twist: -1.5 } }] },
+    ],
+  });
+}
+
+/** A woven check. Its lines only lighten and darken the shirt's own colour, so it goes with any. */
+function cloth(b: PartBuilder): void {
+  const line = (at: number, wide: number, fill: string, opacity: number) => [
+    { kind: "rect", x: at, y: 0, width: wide, height: 256, fill, opacity },
+    { kind: "rect", x: 0, y: at, width: 256, height: wide, fill, opacity },
+  ] as const;
+  b.material({
+    id: "shirt", name: "Checked cotton", color: LOOK.shirt, roughness: 0.92, tile: mm(64),
+    paint: {
+      color: { width: 256, height: 256, marks: [...line(20, 92, "#ffffff", 0.14), ...line(60, 12, "#0a0f18", 0.4), ...line(180, 8, "#f4e3bd", 0.5)] },
+      relief: { width: 256, height: 256, marks: [{ kind: "repeat", dx: 16, dy: 16, columns: 16, rows: 16, marks: [{ kind: "rect", x: 1, y: 1, width: 7, height: 6, radius: 3, fill: "#989898" }, { kind: "rect", x: 9, y: 9, width: 7, height: 6, radius: 3, fill: "#989898" }] }] },
+    },
+  });
+}
+
+function person() {
+  const b = parts.part("Site worker avatar", { type: "Shirt, vest and hard hat", category: "generic", description: "A made-up person in work clothes, to wear while walking with others." });
+  bones(b);
+  cloth(b);
+  const both = (patches: readonly PartSkinPatch[]) => patches.flatMap((p) => [p, parts.mirrorSkin(p, OTHER)]);
+  const chest = [{ body: "ribs", at: [mm(80), mm(0), mm(1330)], radius: [mm(120), mm(170), mm(150)], strength: 0.9 }] as const;
+  b.skin({ id: "face", patches: [head()], smooth: 1 });
+  b.skin({ id: "features", patches: [...both([...eyeball(), ...lids(), ear(), brow()]), mouth()], bothSides: true, smooth: 1 });
+  b.skin({ id: "hair", patches: [hair()], smooth: 1 });
+  b.skin({ id: "hat", patches: hat(), smooth: 1 });
+  b.skin({ id: "hands", patches: both(hand()), smooth: 2 });
+  b.skin({ id: "sleeves", patches: both([sleeve()]), follow: ["chest", "upper_arm_l", "fore_arm_l", "upper_arm_r", "fore_arm_r"], smooth: 1 });
+  b.skin({ id: "trousers", patches: trousers(), follow: ["hips", "thigh_l", "shin_l", "thigh_r", "shin_r"], smooth: 1 });
+  b.skin({ id: "shirt", patches: shirt(), follow: ["hips", "waist", "chest"], regions: chest, smooth: 1 });
+  b.skin({ id: "vest", patches: vest(), bothSides: true, follow: ["hips", "waist", "chest"], regions: chest, smooth: 1 });
+  b.skin({ id: "belt", patches: belt(), smooth: 1 });
+  b.skin({ id: "boots", patches: both(boot()), smooth: 1 });
+  wear(b);
+  return b.build();
+}
+
+export default defineScript({
+  kind: "layout",
+  notes: { publicNote: "Made a person in work clothes to wear in Walk, and stood one on a small floor." },
+  reads: { levels: true },
+  parameters: {},
+  run(ctx) {
+    ctx.edit({ type: "save_part_types", types: [{ typeId: "example.avatar-person", definition: person() }] });
+    const level = building.level(ctx, { name: "Yard", elevation: mm(0) });
+    const at = (x: number, y: number) => ({ x: mm(x), y: mm(y) });
+    building.floor(ctx, { level, points: [at(-1500, -1500), at(1500, -1500), at(1500, 1500), at(-1500, 1500)], thickness: mm(150) });
+    equipment.place(ctx, { level, type: "example.avatar-person", mark: "AVATAR-1", at: at(0, 0), rotationDeg: -90 });
+    ctx.label("Make a person in work clothes: press W in 3D, then choose them under Avatar");
   },
 });
 ```
@@ -9943,6 +11282,810 @@ export default defineScript({
     const tries = (first: readonly GameActivity[]) => games.simulate(ctx, dinner, { maxSeconds: 60, people: { server: [...first, { kind: "use", part: "wine", interaction: "door", state: "Open" }] } });
     ctx.report("Bottles found without and with the key", [tries([]), tries([{ kind: "pick", part: "key" }])].map((played) => played.counters[0]?.value ?? 0));
     ctx.label("Dinner service to play in 3D: open the view, press W and pick a role");
+  },
+});
+```
+
+## Haunted gym: chasers, hiding places and a floor that gives way
+
+An old trampoline hall and a spooky game in it: find a key, get the power back on and get out before the mascots tag you. The chasers see you, chase you and lose you; two trampolines creak and let go; wardrobes hide you; a music box makes them stop. Never gory, with a gentle setting. Name another gym's parts and places to play it there, and other avatars to change who chases you. Plays itself through to prove it can be won.
+
+Run it: `npm run example -- haunted-gym`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/haunted-gym.ts`](../../packages/bim-script/examples/haunted-gym.ts).
+
+```ts
+/**
+ * A haunted trampoline hall to play in: spooky, never gory.
+ *
+ * The hall closed years ago and nobody told the mascots. Cross the old
+ * trampolines, find the key, get the power back on and get out. Two of the
+ * beds give way. The mascots chase whoever they see; hide in a wardrobe, get
+ * onto the court, or wind the music box. Being caught sends you back to the
+ * start with a funny line. A gentle play leaves the surprise out. Up to four
+ * play it together and share the list of things to do.
+ *
+ * Nothing here is special to this game. Every rule is one `games.save` takes
+ * from any script, so change the story, the parts or the cast and it is a
+ * different game: `hide-and-seek` uses the same words with nothing scary.
+ *
+ * - Swap a character: give the id of any part type with an avatar as
+ *   `mascot`, `ghost` or `player`.
+ * - Swap a finish: each name in FINISH takes a color or a material's id.
+ * - Play it in a gym that is already modeled: give `gymLevel`, `gymParts`
+ *   and `gymPlaces`, with an element's id or a spot in metres for each name
+ *   (the report "Names to fill in" lists them). Nothing is built then.
+ *   `games.reuse` does the same for the saved game in another project.
+ *
+ * Run it: `npm run example -- haunted-gym`.
+ */
+import { building, defineScript, equipment, games, parts, units, type GameActivity, type GamePlace, type GameSpec, type PartBuilder, type ScriptContext, type ViewAtmosphere } from "@permitzip/bim-script";
+
+const mm = units.mm;
+const m = units.m;
+const at = (x: number, y: number) => ({ x: m(x), y: m(y) });
+const area = (x: number, y: number, long: number, wide: number) => ({ ...at(x, y), size: at(long, wide) });
+
+/** What everything is made of: a color, or the id of a material with a picture. */
+const FINISH = {
+  frame: "#5d6670", chrome: "#a9b1b8", rust: "#8a5a3c", dark: "#1b1d22",
+  pad: "#2f5d8c", padEdge: "#24486d", padWorn: "#9db0bf", foam: "#d9c77a", stitch: "#e8e4d4",
+  bed: "#22252b", bedOld: "#45443f", mark: "#c9443a", tape: "#b7bcc2", caution: "#e0b32e",
+  skirt: "#6b2f3a", skirtSeam: "#4d2029",
+  wood: "#7d5637", woodDark: "#55371f", brass: "#b8913f", paper: "#d8cfb4",
+  locker: "#4f6b66", lockerDark: "#33474a", dent: "#465f5b",
+  fur: "#c98a3d", furDark: "#8f5c22", belly: "#e8d3a6", suit: "#7a3150", eye: "#f7f3df", glow: "#fff2a8",
+  shadow: "#15161c", shadowEdge: "#2a2c38",
+};
+type Finish = (typeof FINISH)[keyof typeof FINISH];
+type XYZ = readonly [x: number, y: number, z: number];
+
+type Ring = readonly [z: number, halfX: number, halfY: number, x?: number, y?: number];
+
+/**
+ * The same outlines with more between them, at every multiple of `every`, so that the side bends as a ball's does and never
+ * bulges past the ones given. Shapes that share `every` share the heights, and a part holds 100 of those.
+ */
+function curved(rings: readonly Ring[], every: number): readonly Ring[] {
+  if (every === 0) return rings;
+  // A ball's half size squared bends evenly with height; the middle just shifts.
+  const rows = rings.map(([z, halfX, halfY, x = 0, y = 0]) => [z, halfX ** 2, halfY ** 2, x, y]);
+  const rise = (i: number, k: number) => ((rows[i + 1]?.[k] ?? 0) - (rows[i]?.[k] ?? 0)) / ((rows[i + 1]?.[0] ?? 0) - (rows[i]?.[0] ?? 0));
+  const slope = (i: number, k: number) => {
+    if (i === 0) return rise(0, k);
+    if (i === rows.length - 1) return rise(i - 1, k);
+    const [below, above] = [rise(i - 1, k), rise(i, k)];
+    return below * above <= 0 ? 0 : (2 * below * above) / (below + above);
+  };
+  return rings.flatMap((ring, i) => {
+    const [z] = ring;
+    const top = rings[i + 1]?.[0] ?? z;
+    const heights = Array.from({ length: Math.ceil((top - z) / every) }, (_, n) => (Math.floor(z / every) + 1 + n) * every).filter((height) => height > z + every / 4 && height < top - every / 4);
+    return [ring, ...heights.map((height): Ring => {
+      const gap = top - z;
+      const t = (height - z) / gap;
+      const value = (k: number) => {
+        const [from = 0, to = 0] = [rows[i]?.[k], rows[i + 1]?.[k]];
+        return from + (to - from) * t * t * (3 - 2 * t) + gap * (t * (1 - t) ** 2 * slope(i, k) - t * t * (1 - t) * slope(i + 1, k));
+      };
+      return [height, Math.sqrt(value(1)), Math.sqrt(value(2)), value(3), value(4)];
+    })];
+  });
+}
+
+/** A few words for modeling in millimetres. Each returns the ids it made. */
+function shaping(b: PartBuilder) {
+  let n = 0;
+  const id = () => `s${++n}`;
+  const kit = {
+    /** A block by the middle of its base. */
+    block(material: Finish, [x, y, z]: XYZ, [length, width, height]: XYZ): string {
+      const made = id();
+      b.box({ length: mm(length), width: mm(width), height: mm(height) }, { x: mm(x), y: mm(y), base: mm(z), id: made, material });
+      return made;
+    },
+    /** A round bar by its middle. */
+    rod(material: Finish, axis: "x" | "y" | "z", [x, y, z]: XYZ, diameter: number, length: number): string {
+      const made = id();
+      b.cylinder({ diameter: mm(diameter), length: mm(length), axis }, { x: mm(x), y: mm(y), z: mm(z), id: made, material });
+      return made;
+    },
+    /**
+     * A skin over outlines stacked up: height, half sizes and middle of each. `square` 2 is round, 8 nearly a box.
+     * `every` adds outlines that often, on a curve, for a shape people see up close.
+     */
+    skin(material: Finish, rings: readonly Ring[], square = 2, corners = 18, every = 0): string {
+      const made = id();
+      const out = (v: number, half: number) => Math.round(Math.sign(v) * Math.abs(v) ** (2 / square) * half * 10) / 10;
+      b.loft(curved(rings, every).map(([z, halfX, halfY, x = 0, y = 0]) => ({
+        on: "plan" as const, at: mm(z),
+        profile: parts.polygon(Array.from({ length: corners }, (_, i) => {
+          const a = ((i + 0.5) / corners) * 2 * Math.PI;
+          return [mm(out(Math.cos(a), halfX)), mm(out(Math.sin(a), halfY))] as const;
+        })).at(mm(x), mm(y)),
+      })), { id: made, material });
+      return made;
+    },
+    /** A flat shape in a view, from one depth to another. */
+    slab(on: "plan" | "front" | "side", material: Finish, outline: readonly (readonly [number, number])[], from: number, to: number): string {
+      const made = id();
+      b.extrude(parts.polygon(outline.map(([u, v]) => [mm(u), mm(v)] as const)), { on, from: mm(from), to: mm(to), id: made, material });
+      return made;
+    },
+    /** The same again, along a line. */
+    row(of: string, along: "x" | "y" | "z", count: number, spacing: number): string[] {
+      if (count < 2) return [of];
+      const made = id();
+      b.pattern([of], { along, count, spacing: mm(spacing) }, { id: made });
+      return [of, made];
+    },
+    /** The same on the other side. */
+    other(ids: readonly string[], across: "x" | "y" = "y"): string[] {
+      const made = id();
+      b.mirror(ids, { across }, { id: made });
+      return [made];
+    },
+  };
+  return kit;
+}
+
+const DECK = 1000;
+const BED = 2300;
+const BEDS = [-2900, 0, 2900].flatMap((x) => [-1400, 1400].map((y) => ({ x, y })));
+
+/** The raised court: padded walkways round six openings, springs' rails, legs, a skirt, steps and the foam below. */
+function court() {
+  const b = parts.part("Trampoline court", { type: "Six beds, raised", category: "generic" });
+  const { block, rod, skin, slab, row } = shaping(b);
+  const pad = (x: number, y: number, length: number, width: number, worn = false) => {
+    // Soft edges: the cover curves over the foam.
+    skin(FINISH.pad, [[925, length / 2 - 4, width / 2 - 4, x, y], [950, length / 2, width / 2, x, y], [985, length / 2, width / 2, x, y], [DECK, length / 2 - 22, width / 2 - 22, x, y]], 14, 28);
+    const long = length >= width;
+    const [run, across] = long ? [length, width] : [width, length];
+    const count = Math.floor((run - 160) / 110);
+    for (const side of [-1, 1]) {
+      const off = side * (across / 2 - 45);
+      const first = -((count - 1) * 110) / 2;
+      const stitch = long ? block(FINISH.stitch, [x + first, y + off, DECK - 1], [60, 5, 3]) : block(FINISH.stitch, [x + off, y + first, DECK - 1], [5, 60, 3]);
+      row(stitch, long ? "x" : "y", count, 110);
+    }
+    if (!worn) return;
+    // Worn through to the cloth, and the foam showing at the corner.
+    slab("plan", FINISH.padWorn, [[x - 210, y - 60], [x - 90, y - 120], [x + 130, y - 95], [x + 220, y + 20], [x + 60, y + 115], [x - 150, y + 90]], DECK - 2, DECK + 1);
+    slab("plan", FINISH.foam, [[x + 60, y - 40], [x + 140, y - 55], [x + 165, y + 10], [x + 95, y + 45]], DECK - 1, DECK + 2);
+  };
+  for (const s of [-1, 1]) {
+    pad(s * 4375, 0, 650, 5800, s < 0);
+    pad(s * 1450, 0, 600, 5800, s > 0);
+    for (const x of [-2900, 0, 2900]) pad(x, s * 2725, BED, 350);
+  }
+  for (const x of [-2900, 0, 2900]) pad(x, 0, BED, 500, x === 0);
+
+  // The rail each bed's springs hook onto.
+  for (const { x, y } of BEDS) for (const s of [-1, 1]) {
+    rod(FINISH.frame, "x", [x, y + (s * BED) / 2, 915], 48, BED + 48);
+    rod(FINISH.frame, "y", [x + (s * BED) / 2, y, 915], 48, BED + 48);
+  }
+  // Legs with feet, a low rail between them, and rust where they meet.
+  for (const s of [-1, 1]) {
+    row(rod(FINISH.frame, "z", [-4620, s * 2820, 460], 60, 920), "x", 7, 1540);
+    row(rod(FINISH.dark, "z", [-4620, s * 2820, 8], 150, 16), "x", 7, 1540);
+    row(rod(FINISH.rust, "z", [-4620, s * 2820, 150], 68, 60), "x", 7, 1540);
+    rod(FINISH.frame, "x", [0, s * 2820, 150], 42, 9240);
+    // The skirt, sewn from panels, faded and patched.
+    block(FINISH.skirt, [0, s * 2880, 30], [9380, 12, 890]);
+    row(block(FINISH.skirtSeam, [-4500, s * 2888, 30], [16, 8, 890]), "x", 10, 1000);
+    block(FINISH.skirt, [s * 4685, 0, 30], [12, 5760, 890]);
+    row(block(FINISH.skirtSeam, [s * 4693, -2400, 30], [8, 16, 890]), "y", 5, 1200);
+  }
+  slab("side", FINISH.padWorn, [[1200, 260], [1520, 240], [1560, 520], [1240, 560]], 2882, 2892);
+
+  // Steps up, with grip strips and a rail each side.
+  [250, 500, 750].forEach((height, i) => {
+    const x = -4700 - 300 * (3 - i) + 150;
+    block(FINISH.wood, [x, 0, height - 40], [310, 1600, 40]);
+    block(FINISH.woodDark, [x + 140, 0, 0], [20, 1560, height - 40]);
+    block(FINISH.dark, [x - 100, 0, height], [40, 1500, 3]);
+  });
+  for (const y of [-830, 830]) {
+    block(FINISH.woodDark, [-5150, y, 0], [900, 40, 240]);
+    for (const x of [-5560, -4760]) rod(FINISH.chrome, "z", [x, y, 850], 42, 1700);
+    rod(FINISH.chrome, "x", [-5160, y, 1700], 42, 842);
+  }
+
+  // Foam blocks below, thrown in any way round.
+  const foams: readonly Finish[] = [FINISH.foam, FINISH.pad, FINISH.mark];
+  BEDS.forEach(({ x, y }, bed) => {
+    for (let i = 0; i < 9; i++) {
+      const [cx, cy] = [x + ((i % 3) - 1) * 640 + ((bed + i) % 2) * 90, y + (Math.floor(i / 3) - 1) * 640];
+      const turn = ((bed * 37 + i * 53) % 90) * (Math.PI / 180);
+      const corner = (k: number) => [cx + 210 * Math.cos(turn + (k * Math.PI) / 2), cy + 210 * Math.sin(turn + (k * Math.PI) / 2)] as const;
+      slab("plan", foams[(bed + i) % 3] ?? FINISH.foam, [corner(0), corner(1), corner(2), corner(3)], 0, 230 + ((bed + i * 5) % 4) * 30);
+    }
+  });
+  return b.build();
+}
+
+/** One bed: a woven mat on springs. A tired one trembles underfoot, and drops when a rule says so. */
+function bed(tired: boolean) {
+  const b = parts.part(tired ? "Tired trampoline bed" : "Trampoline bed", { type: "1900 mat", category: "generic" });
+  const { block, rod, row, slab } = shaping(b);
+  const half = 950, top = 950;
+  b.instanceParam("sag", { label: "Mat sag", kind: "length", min: 0, max: 160, default: 0 });
+  const cloth = tired ? FINISH.bedOld : FINISH.bed;
+  const mat = [block(cloth, [0, 0, top - 12], [1900, 1900, 12])];
+  for (const s of [-1, 1]) {
+    mat.push(block(FINISH.dark, [0, s * (half - 30), top - 16], [1900, 60, 20]), block(FINISH.dark, [s * (half - 30), 0, top - 16], [60, 1900, 20]));
+    // The rings the springs pull on.
+    mat.push(...row(rod(FINISH.chrome, "z", [-825, s * (half - 14), top], 26, 14), "x", 12, 150), ...row(rod(FINISH.chrome, "z", [s * (half - 14), -825, top], 26, 14), "y", 12, 150));
+  }
+  // The weave, and the cross that says where to land.
+  mat.push(...row(block(FINISH.dark, [-840, 0, top], [3, 1760, 1]), "x", 15, 120), ...row(block(FINISH.dark, [0, -840, top], [1760, 3, 1]), "y", 15, 120));
+  mat.push(block(FINISH.mark, [0, 0, top], [620, 60, 2]), block(FINISH.mark, [0, 0, top], [60, 620, 2]));
+  if (tired) {
+    // Look closely and you can tell: tape, a tear, and springs that are gone.
+    mat.push(block(FINISH.tape, [-430, 380, top], [420, 90, 3]), block(FINISH.tape, [-430, 380, top + 1], [90, 420, 3]), block(FINISH.tape, [520, -300, top], [300, 80, 3]));
+    mat.push(slab("plan", FINISH.foam, [[300, 420], [420, 455], [640, 400], [560, 480], [430, 520], [350, 490]], top - 1, top + 2));
+    for (let i = 0; i < 6; i++) mat.push(block(i % 2 ? FINISH.dark : FINISH.caution, [-790 + i * 90, -790, top + 1], [90, 70, 3]));
+  }
+  const rail = BED / 2;
+  const springs = (along: "x" | "y", s: number, from: number, count: number) => {
+    const middle = s * (half + 95);
+    const place = (z: number): XYZ => (along === "x" ? [from, middle, z] : [middle, from, z]);
+    const axis = along === "x" ? "y" : "x";
+    row(rod(tired ? FINISH.rust : FINISH.chrome, axis, place(top - 14), 24, 130), along, count, 150);
+    row(rod(FINISH.chrome, axis, place(top - 14), 7, 2 * (rail - half) - 200), along, count, 150);
+  };
+  for (const s of [-1, 1]) {
+    if (tired) {
+      springs("x", s, -825, 5);
+      springs("x", s, 375, 4);
+      springs("y", s, -525, 8);
+    } else for (const along of ["x", "y"] as const) springs(along, s, -825, 12);
+  }
+  if (tired) {
+    b.instanceParam("drop", { label: "Mat drop", kind: "length", min: 0, max: 580, default: 0 });
+    b.instanceParam("link", { label: "Works with", kind: "text", default: "" });
+  }
+  b.mechanism({
+    bodies: [{ id: "mat", name: "Mat", features: mat }],
+    joints: [{ kind: "prismatic", id: "springs", name: "Springs", parent: "ground", child: "mat", axis: { at: { x: 0, y: 0, z: 0 }, along: "z" }, value: { formula: tired ? "-sag - drop" : "-sag" } }],
+    closures: [],
+  });
+  const press = { trigger: "stand", body: "mat", seconds: 0.12, returnAfterSeconds: 0, states: [{ name: "Flat", values: { sag: 0 } }, { name: "Pressed", values: { sag: tired ? 60 : 140 } }] } as const;
+  if (tired) {
+    b.interaction({ ...press, states: [...press.states], id: "tremble", name: "Tired bed" });
+    // Only a rule sends it down. It waits to come back until nobody is near.
+    b.interaction({ id: "give", name: "Springs", trigger: "signal", signal: "link", body: "mat", seconds: 0.35, returnAfterSeconds: 5, clear: mm(1200), states: [{ name: "Holding", values: { drop: 0 } }, { name: "Gone", values: { drop: 580 } }] });
+  } else b.interaction({ ...press, states: [...press.states], id: "bounce", name: "Trampoline", bounce: mm(1500) });
+  return b.build();
+}
+
+type Turn = { readonly at: { x: number; y: number; z: number }; readonly along: "x" | "y" | "z" };
+/** A part of one body that turns by its own angle. */
+function swings(b: PartBuilder, name: string, param: string, features: readonly string[], axis: Turn, most: number, sense: 1 | -1 = 1) {
+  b.instanceParam(param, { label: `${name} angle`, kind: "angle", min: 0, max: most, default: 0 });
+  return { body: { id: param, name, features: [...features] }, joint: { kind: "revolute" as const, id: `${param}_hinge`, name: `${name} hinge`, parent: "ground", child: param, axis, value: { formula: sense < 0 ? `-${param}` : param } } };
+}
+
+/** A costume wardrobe big enough to stand in. Its door faces -y. */
+function wardrobe() {
+  const b = parts.part("Costume wardrobe", { type: "1000 x 1000, walk in", category: "generic" });
+  const { block, rod, row, slab } = shaping(b);
+  for (const x of [-485, 485]) block(FINISH.locker, [x, 0, 40], [30, 1000, 2160]);
+  block(FINISH.locker, [0, 485, 40], [940, 30, 2160]);
+  block(FINISH.lockerDark, [0, 0, 0], [1000, 1000, 40]);
+  block(FINISH.locker, [0, 0, 2170], [1000, 1000, 30]);
+  block(FINISH.lockerDark, [0, -20, 2200], [1040, 1040, 25]);
+  // A shelf, a rail with empty hangers, and dents in the sides.
+  block(FINISH.lockerDark, [0, 300, 1880], [940, 340, 18]);
+  rod(FINISH.chrome, "x", [0, 250, 1800], 25, 940);
+  row(rod(FINISH.brass, "z", [-300, 250, 1740], 6, 110), "x", 4, 130);
+  row(block(FINISH.wood, [-300, 250, 1670], [16, 380, 22]), "x", 4, 130);
+  slab("front", FINISH.dent, [[-200, 620], [-60, 560], [90, 640], [60, 860], [-120, 900]], 499, 502);
+  const leaf = [block(FINISH.locker, [0, -515, 55], [950, 28, 2100])];
+  leaf.push(...row(block(FINISH.lockerDark, [0, -532, 1620], [520, 10, 16]), "z", 9, 42), ...row(block(FINISH.lockerDark, [0, -532, 260], [520, 10, 16]), "z", 6, 42));
+  // A frame pressed into the leaf, the number plate, a sticker half torn off, and the handle.
+  for (const x of [-420, 420]) leaf.push(block(FINISH.dent, [x, -531, 120], [18, 6, 1960]));
+  for (const z of [120, 2062]) leaf.push(block(FINISH.dent, [0, -531, z], [858, 6, 18]));
+  leaf.push(block(FINISH.brass, [0, -532, 1440], [130, 6, 70]), block(FINISH.dark, [-22, -536, 1455], [10, 4, 40]), block(FINISH.dark, [22, -536, 1455], [10, 4, 40]));
+  leaf.push(slab("side", FINISH.paper, [[-300, 1080], [-120, 1100], [-150, 1240], [-210, 1220], [-280, 1290]], -534, -530));
+  leaf.push(rod(FINISH.chrome, "z", [390, -575, 1080], 22, 260), rod(FINISH.chrome, "y", [390, -552, 1190], 16, 50), rod(FINISH.chrome, "y", [390, -552, 970], 16, 50), rod(FINISH.chrome, "z", [390, -478, 1080], 22, 200));
+  for (const z of [350, 1100, 1850]) rod(FINISH.chrome, "z", [-478, -515, z], 34, 110);
+  const { body, joint } = swings(b, "Door", "door", leaf, { at: { x: -478, y: -515, z: 0 }, along: "z" }, 105, -1);
+  b.mechanism({ bodies: [body], joints: [joint], closures: [] });
+  // It stands open, so nobody has to find out how it opens while they run.
+  b.interaction({ id: "door", name: "Wardrobe door", trigger: "use", body: "door", seconds: 0.45, states: [{ name: "Open", action: "Open", values: { door: 105 } }, { name: "Shut", action: "Hide", values: { door: 0 } }] });
+  return b.build();
+}
+
+/** The old fuse box, with one big switch. Its front faces -y. */
+function fuseBox() {
+  const b = parts.part("Old fuse box", { type: "Main switch", category: "generic" });
+  const { block, rod, row, slab } = shaping(b);
+  block(FINISH.frame, [0, 60, 900], [620, 120, 900]);
+  block(FINISH.chrome, [0, -4, 925], [570, 10, 850]);
+  for (const x of [-180, 0, 180]) rod(FINISH.chrome, "z", [x, 60, 2300], 42, 1000);
+  row(block(FINISH.dark, [-190, -14, 1010], [58, 16, 84]), "x", 5, 95);
+  row(block(FINISH.paper, [-190, -12, 1110], [58, 8, 18]), "x", 5, 95);
+  row(rod(FINISH.brass, "y", [-190, -20, 1180], 44, 24), "x", 5, 95);
+  block(FINISH.dark, [0, -14, 1260], [240, 24, 330]);
+  block(FINISH.mark, [0, -28, 1545], [90, 6, 26]);
+  block(FINISH.paper, [0, -28, 1275], [90, 6, 26]);
+  slab("side", FINISH.caution, [[-240, 1650], [-150, 1650], [-195, 1730]], -14, -10);
+  slab("side", FINISH.dark, [[-199, 1668], [-191, 1668], [-187, 1706], [-203, 1706]], -17, -13);
+  slab("side", FINISH.rust, [[200, 930], [282, 930], [282, 1090], [250, 1040], [220, 1010]], -11, -9);
+  const lever = [rod(FINISH.chrome, "y", [0, -70, 1425], 26, 110), rod(FINISH.mark, "x", [0, -130, 1425], 40, 200), block(FINISH.dark, [0, -34, 1400], [70, 24, 50])];
+  b.instanceParam("main", { label: "Main switch travel", kind: "length", min: -95, max: 95, default: -95 });
+  b.mechanism({ bodies: [{ id: "lever", name: "Main switch", features: lever }], joints: [{ kind: "prismatic", id: "slot", name: "Switch slot", parent: "ground", child: "lever", axis: { at: { x: 0, y: 0, z: 0 }, along: "z" }, value: { param: "main" } }], closures: [] });
+  b.interaction({ id: "main", name: "Main switch", trigger: "use", seconds: 0.3, states: [{ name: "Off", action: "Switch off", values: { main: -95 } }, { name: "On", action: "Switch on", values: { main: 95 } }] });
+  return b.build();
+}
+
+/** A music box on a stand. Wind it and a small dancer turns for ten seconds. */
+function musicBox() {
+  const b = parts.part("Music box", { type: "On a stand", category: "generic" });
+  const { block, rod, row, skin } = shaping(b);
+  skin(FINISH.woodDark, [[0, 230, 230], [40, 230, 230], [70, 150, 150], [300, 70, 70], [620, 60, 60], [780, 110, 110], [820, 210, 210]], 2, 24);
+  block(FINISH.wood, [0, 0, 820], [460, 340, 170]);
+  for (const z of [820, 975]) block(FINISH.brass, [0, 0, z], [472, 352, 15]);
+  for (const x of [-215, 215]) for (const y of [-155, 155]) block(FINISH.brass, [x, y, 835], [36, 36, 140]);
+  // The lid stands open, with a glass in it.
+  block(FINISH.wood, [0, 178, 990], [460, 20, 320]);
+  block(FINISH.chrome, [0, 165, 1030], [380, 6, 240]);
+  // The comb, the drum and its pins.
+  rod(FINISH.brass, "x", [0, -95, 1000], 60, 300);
+  row(rod(FINISH.chrome, "z", [-130, -95, 1032], 6, 10), "x", 14, 20);
+  row(block(FINISH.chrome, [-130, -140, 1010], [14, 60, 4]), "x", 14, 20);
+  const dancer = [rod(FINISH.brass, "z", [0, 40, 1000], 130, 14), rod(FINISH.chrome, "z", [0, 40, 1040], 10, 80),
+    skin(FINISH.suit, [[1075, 60, 60, 0, 40], [1090, 62, 62, 0, 40], [1125, 16, 16, 0, 40], [1165, 22, 18, 0, 40], [1180, 8, 8, 0, 40]], 2, 16), skin(FINISH.belly, [[1178, 8, 8, 0, 40], [1192, 19, 19, 0, 40], [1212, 19, 19, 0, 40], [1226, 7, 7, 0, 40]], 2, 14),
+    rod(FINISH.belly, "x", [0, 40, 1172], 9, 130)];
+  const crank = [rod(FINISH.brass, "x", [265, 0, 905], 18, 80), block(FINISH.brass, [300, 0, 835], [12, 18, 80]), rod(FINISH.woodDark, "x", [330, 0, 845], 28, 60)];
+  b.instanceParam("turn", { label: "Turns", kind: "angle", min: 0, max: 1440, default: 0 });
+  b.mechanism({
+    bodies: [{ id: "dancer", name: "Dancer", features: dancer }, { id: "crank", name: "Crank", features: crank }],
+    joints: [
+      { kind: "revolute", id: "spindle", name: "Spindle", parent: "ground", child: "dancer", axis: { at: { x: 0, y: 40, z: 0 }, along: "z" }, value: { param: "turn" } },
+      { kind: "revolute", id: "winder", name: "Winder", parent: "ground", child: "crank", axis: { at: { x: 265, y: 0, z: 905 }, along: "x" }, value: { param: "turn" } },
+    ],
+    closures: [],
+  });
+  b.interaction({ id: "wind", name: "Music box", trigger: "use", seconds: 10, returnAfterSeconds: 0, states: [{ name: "Still", action: "Stop", values: { turn: 0 } }, { name: "Playing", action: "Wind", values: { turn: 1440 } }] });
+  return b.build();
+}
+
+/** A key on a foam tag, and the post it hangs on. */
+function key() {
+  const b = parts.part("Service room key", { type: "On a foam tag", category: "generic" });
+  const { block, rod, skin, row } = shaping(b);
+  skin(FINISH.mark, [[0, 38, 14], [12, 46, 18], [120, 46, 18], [132, 38, 14]], 6, 20);
+  block(FINISH.paper, [0, -18, 45], [60, 3, 40]);
+  rod(FINISH.chrome, "y", [0, 0, 150], 44, 5);
+  rod(FINISH.brass, "z", [70, 0, 95], 12, 130);
+  rod(FINISH.brass, "y", [70, 0, 175], 56, 9);
+  row(block(FINISH.brass, [86, 0, 36], [22, 8, 12]), "z", 3, 18);
+  return b.build();
+}
+function keyPost() {
+  const b = parts.part("Coach's post", { type: "With a hook", category: "generic" });
+  const { block, rod, skin } = shaping(b);
+  skin(FINISH.dark, [[0, 160, 160], [18, 160, 160], [36, 60, 60]], 2, 20);
+  rod(FINISH.wood, "z", [0, 0, 620], 60, 1200);
+  skin(FINISH.brass, [[1220, 38, 38], [1250, 44, 44], [1290, 30, 30], [1305, 8, 8]], 2, 16);
+  rod(FINISH.chrome, "x", [-105, 0, 1150], 12, 170);
+  block(FINISH.wood, [0, -38, 760], [330, 16, 190]);
+  block(FINISH.paper, [0, -48, 780], [290, 4, 150]);
+  for (const z of [820, 855, 890]) block(FINISH.dark, [0, -51, z], [220, 2, 8]);
+  return b.build();
+}
+
+/** The scoreboard that came down across the middle of the court. */
+function scoreboard() {
+  const b = parts.part("Fallen scoreboard", { type: "2000 wide", category: "generic" });
+  const { block, rod, row, slab } = shaping(b);
+  block(FINISH.dark, [0, 0, 0], [2000, 220, 860]);
+  for (const z of [0, 830]) block(FINISH.chrome, [0, 0, z], [2030, 240, 30]);
+  for (const x of [-1000, 1000]) block(FINISH.chrome, [x, 0, 0], [30, 240, 860]);
+  // Two scores in seven bars each, some of them out.
+  const digit = (x: number, lit: readonly (0 | 1)[]) => {
+    const bars: readonly (readonly [number, number, number, number])[] = [[0, 620, 170, 28], [92, 490, 28, 130], [92, 330, 28, 130], [0, 300, 170, 28], [-92, 330, 28, 130], [-92, 490, 28, 130], [0, 460, 170, 28]];
+    bars.forEach(([dx, z, w, h], i) => block(lit[i] ? FINISH.mark : FINISH.lockerDark, [x + dx, -114, z], [w, 12, h]));
+  };
+  digit(-560, [1, 1, 1, 0, 0, 1, 1]);
+  digit(560, [0, 1, 1, 0, 0, 1, 0]);
+  for (const s of [-1, 1]) block(FINISH.paper, [s * 560, -112, 700], [420, 6, 70]);
+  row(rod(FINISH.glow, "y", [-900, -116, 120], 34, 16), "x", 13, 150);
+  slab("side", FINISH.chrome, [[-90, 180], [40, 240], [130, 560], [20, 420]], -113, -109);
+  rod(FINISH.dark, "z", [820, 60, 900], 26, 120);
+  return b.build();
+}
+
+/** Three rows to sit on, and pennants for the walls. */
+function bleacher() {
+  const b = parts.part("Bleacher", { type: "Three rows, 5 m", category: "generic" });
+  const { block, row } = shaping(b);
+  [0, 1, 2].forEach((i) => {
+    const [y, z] = [550 - i * 520, 400 + i * 330];
+    row(block(i === 1 ? FINISH.woodDark : FINISH.wood, [0, y - 105, z], [5000, 90, 40]), "y", 3, 105);
+    row(block(FINISH.frame, [-2300, y, 0], [60, 60, z]), "x", 5, 1150);
+    row(block(FINISH.frame, [-2300, y, z - 60], [60, 330, 60]), "x", 5, 1150);
+  });
+  return b.build();
+}
+function pennants() {
+  const b = parts.part("Pennants", { type: "6 m string", category: "generic" });
+  const { rod, slab } = shaping(b);
+  rod(FINISH.stitch, "x", [0, 0, 420], 8, 6000);
+  const colors: readonly Finish[] = [FINISH.mark, FINISH.pad, FINISH.caution, FINISH.suit];
+  for (let i = 0; i < 15; i++) {
+    const x = -2800 + i * 400;
+    // One has lost its tip.
+    slab("side", colors[i % 4] ?? FINISH.mark, i % 6 === 4 ? [[x - 150, 418], [x + 150, 418], [x + 70, 200], [x + 20, 240], [x - 40, 170]] : [[x - 150, 418], [x + 150, 418], [x, 20]], -3, 3);
+  }
+  return b.build();
+}
+
+/** A forgotten mascot with a head too big for it, or the shadow of one. Faces +x, as an avatar does. */
+function mascot(ghost: boolean) {
+  const b = parts.part(ghost ? "Tall shadow" : "Springtail the mascot", { type: ghost ? "Long arms" : "Worn costume", category: "generic" });
+  const { skin, rod, block, other } = shaping(b);
+  const [fur, dark, belly, suit] = ghost ? [FINISH.shadow, FINISH.shadowEdge, FINISH.shadow, FINISH.shadowEdge] as const : [FINISH.fur, FINISH.furDark, FINISH.belly, FINISH.suit] as const;
+  const bodies: { id: string; name: string; features: string[] }[] = [];
+  const joints: { kind: "revolute" | "prismatic"; id: string; name: string; parent: string; child: string; axis: Turn; value: { formula: string } }[] = [];
+  const hang = (id: string, parent: string, features: string[], [x, y, z]: XYZ, formula: string, kind: "revolute" | "prismatic" = "revolute", along: "x" | "y" | "z" = "y") => {
+    bodies.push({ id, name: id, features });
+    joints.push({ kind, id: `${id}_joint`, name: `${id} joint`, parent, child: id, axis: { at: { x, y, z }, along }, value: { formula } });
+  };
+  for (const name of ["look", "lean", "nod", "hip_l", "hip_r", "knee_l", "knee_r", "shoulder_l", "shoulder_r", "elbow_l", "elbow_r"]) b.instanceParam(name, { label: name.replaceAll("_", " "), kind: "angle", min: -90, max: 180, default: 0 });
+  b.instanceParam("drop", { label: "drop", kind: "length", min: -100, max: 500, default: 0 });
+
+  hang("core", "ground", [skin(dark, [[760, 120, 150], [800, 170, 205], [900, 185, 220], [940, 160, 200]])], [0, 0, 0], "-drop", "prismatic", "z");
+  const chest = [
+    skin(fur, [[880, 150, 190], [960, 215, 250], [1100, 235, 265], [1260, 200, 235], [1370, 130, 170], [1410, 80, 100]], 2, 28, 45),
+    skin(belly, [[930, 60, 110, 165], [1000, 75, 150, 170], [1120, 78, 155, 172], [1240, 60, 115, 160], [1290, 30, 60, 145]], 2, 24, 45),
+  ];
+  if (!ghost) {
+    // A vest that has lost a button, the zip up its back, and a patch sewn on.
+    chest.push(skin(suit, [[1180, 224, 256, -12], [1290, 196, 228, -12], [1385, 128, 168, -12]], 2, 28, 45), rod(FINISH.brass, "x", [205, 0, 1215], 34, 20), block(FINISH.chrome, [-240, 0, 960], [12, 14, 330]));
+    chest.push(block(FINISH.belly, [212, 130, 1010], [30, 80, 80]), block(FINISH.stitch, [228, 130, 1004], [4, 92, 6]), block(FINISH.stitch, [228, 130, 1090], [4, 92, 6]));
+  }
+  hang("chest", "core", chest, [0, 0, 900], "lean");
+
+  const eyes = [skin(ghost ? FINISH.glow : FINISH.eye, [[1610, 8, 22, 268, 95], [1650, 26, 48, 262, 98], [1700, 24, 46, 256, 98], [1740, 8, 20, 246, 95]], 2, 18)];
+  if (!ghost) eyes.push(skin(FINISH.dark, [[1640, 8, 14, 288, 88], [1668, 10, 22, 287, 88], [1698, 6, 12, 279, 88]]), skin(fur, [[1715, 24, 58, 262, 98], [1745, 40, 64, 246, 98], [1765, 18, 40, 236, 98]]));
+  // Two springs for ears, which is how it got its name.
+  const ear = Array.from({ length: 7 }, (_, i) => rod(ghost ? FINISH.shadowEdge : FINISH.chrome, "z", [-20 - i * 6, 150 + i * 9, 1930 + i * 34], i % 2 ? 62 : 74, 12));
+  ear.push(rod(dark, "z", [-38, 176, 2030], 16, 240), skin(ghost ? FINISH.shadowEdge : FINISH.mark, [[2150, 14, 14, -62, 214], [2180, 46, 46, -62, 214], [2220, 46, 46, -62, 214], [2250, 14, 14, -62, 214]], 2, 14));
+  const head = [
+    skin(fur, [[1395, 90, 110], [1430, 190, 220], [1540, 262, 300], [1680, 276, 312], [1810, 230, 262], [1900, 130, 150], [1920, 88, 102], [1932, 24, 30]], 2.3, 36, 45),
+    skin(belly, [[1455, 40, 90, 200], [1500, 90, 150, 215], [1570, 96, 150, 225], [1610, 40, 80, 215]], 2, 24, 45),
+    ...eyes, ...other(eyes), ...ear, ...other(ear),
+  ];
+  if (!ghost) head.push(skin(FINISH.dark, [[1580, 14, 24, 305], [1606, 30, 40, 300], [1630, 12, 26, 288]]), ...[-70, 0, 70].map((y) => block(FINISH.dark, [300, y, 1500], [16, 5, 34])), block(FINISH.dark, [306, 0, 1514], [10, 190, 6]), block(FINISH.belly, [120, -262, 1720], [90, 30, 70]));
+  else head.push(block(FINISH.glow, [304, 0, 1508], [10, 210, 10]));
+  hang("head", "chest", head, [0, 0, 1400], "nod - look * 0.5");
+
+  const upper = [skin(fur, [[1020, 48, 46, 0, 285], [1120, 62, 58, 0, 275], [1260, 76, 70, 0, 250], [1330, 60, 54, 0, 228], [1350, 26, 26, 0, 220]])];
+  const long = ghost ? 240 : 0;
+  const lower = [skin(fur, [[760 - long, 44, 42, 0, 290], [860 - long / 2, 58, 54, 0, 290], [1000, 60, 56, 0, 287], [1050, 30, 30, 0, 285]]), skin(dark, [[755 - long, 60, 54, 0, 290], [795 - long, 64, 58, 0, 290]])];
+  // A glove with three fat fingers and a thumb.
+  lower.push(skin(belly, [[640 - long, 40, 26, 10, 290], [690 - long, 74, 40, 8, 290], [770 - long, 56, 44, 0, 290]], 2.4));
+  for (const x of [-34, 8, 50]) lower.push(skin(belly, [[540 - long * 1.2, 12, 14, x * 1.2, 288], [570 - long * 1.2, 21, 22, x * 1.15, 288], [670 - long, 24, 26, x, 290]]));
+  lower.push(skin(belly, [[620 - long, 12, 12, 92, 276], [650 - long, 22, 20, 82, 278], [710 - long, 24, 22, 50, 284]]));
+  const thigh = [skin(fur, [[430, 62, 60, 0, 112], [560, 88, 82, 0, 110], [720, 112, 100, 0, 104], [810, 96, 88, 0, 98], [840, 40, 40, 0, 96]])];
+  const shin = [skin(fur, [[110, 62, 60, 0, 114], [260, 78, 72, -6, 114], [400, 76, 72, 0, 112], [470, 40, 40, 0, 112]]), skin(dark, [[120, 74, 72, 0, 114], [165, 80, 76, 0, 114]])];
+  const foot = [skin(suit, [[14, 210, 98, 62, 118], [70, 205, 96, 60, 118], [120, 130, 82, 24, 116], [160, 72, 68, 0, 114]], 2.6, 22), skin(belly, [[0, 216, 102, 62, 118], [22, 214, 100, 62, 118]], 2.6, 22)];
+  if (!ghost) foot.push(...[96, 136, 176].map((x) => block(FINISH.stitch, [x, 118, 104 - (x - 96) * 0.18], [12, 100, 8])));
+  for (const [s, k] of [[1, "l"], [-1, "r"]] as const) {
+    const of = (ids: string[]) => (s > 0 ? ids : other(ids));
+    hang(`upper_arm_${k}`, "chest", of(upper), [0, s * 232, 1310], `-shoulder_${k}`);
+    hang(`fore_arm_${k}`, `upper_arm_${k}`, of(lower), [0, s * 286, 1035], `-elbow_${k}`);
+    hang(`thigh_${k}`, "core", of(thigh), [0, s * 100, 800], `-hip_${k}`);
+    hang(`shin_${k}`, `thigh_${k}`, of(shin), [0, s * 112, 450], `knee_${k}`);
+    hang(`foot_${k}`, `shin_${k}`, of(foot), [0, s * 114, 90], `(hip_${k} - knee_${k}) * 0.85`);
+  }
+  b.mechanism({ bodies, joints, closures: [] });
+  // Arms out in front, and a step that lands late on one side.
+  const stride = (hipL: number, hipR: number, kneeL: number, kneeR: number, lean: number, nod: number, drop: number) => ({ values: { hip_l: hipL, hip_r: hipR, knee_l: kneeL, knee_r: kneeR, lean, nod, shoulder_l: 62 + nod, shoulder_r: 74 - nod, elbow_l: 24, elbow_r: 14, drop } });
+  return b.avatar({
+    eyeHeight: mm(1660), look: "look", hands: { hand: belly, sleeve: fur },
+    motions: [
+      { when: "still", seconds: 3, poses: [{ values: { lean: 2, nod: -6, shoulder_l: 6, shoulder_r: 2, elbow_l: 10, elbow_r: 16 } }, { values: { lean: 6, nod: 10, shoulder_l: 0, shoulder_r: 8, elbow_l: 18, elbow_r: 8 } }] },
+      { when: "walk", stride: mm(1500), poses: [stride(34, -24, 6, 12, 12, -8, 30), stride(4, 10, 6, 62, 8, 0, 0), stride(-26, 36, 16, 8, 14, 9, 40), stride(14, 4, 58, 8, 8, 2, 0)] },
+      { when: "use", poses: [{ values: { shoulder_r: 88, elbow_r: 4 } }] },
+    ],
+  }).build();
+}
+
+/** What the game needs to know of a gym: the level, and an element or a place for each of its names. */
+interface Gym {
+  readonly level: string;
+  readonly parts: Readonly<Record<string, string>>;
+  readonly places: Readonly<Record<string, GamePlace>>;
+  readonly aisles?: GameSpec["aisles"];
+}
+const PARTS = ["key", "service", "exit", "main", "music", "tiredA", "tiredB", "wardrobeA", "wardrobeB", "wardrobeC"];
+const PLACES = ["start", "lobby", "outside", "court", "onCourt", "below", "steps", "keySpot", "byService", "bySwitch", "round1", "round2", "round3", "round4", "dressing", "byMusic"];
+
+/** The hall, its rooms and everything in them. */
+function build(ctx: ScriptContext): Gym {
+  const types = { court: court(), bed: bed(false), tired: bed(true), wardrobe: wardrobe(), fuses: fuseBox(), music: musicBox(), key: key(), post: keyPost(), score: scoreboard(), bleacher: bleacher(), pennants: pennants(), mascot: mascot(false), ghost: mascot(true) };
+  ctx.edit({ type: "save_part_types", types: Object.entries(types).map(([id, definition]) => ({ typeId: `example.haunt-${id}`, definition })) });
+
+  const level = building.level(ctx, { name: "Old trampoline hall", elevation: mm(0) });
+  building.floor(ctx, { level, points: [at(-8, 3), at(-5.1, 3), at(-0.1, 3), at(-0.1, -0.1), at(23.1, -0.1), at(23.1, 12.1), at(-0.1, 12.1), at(-0.1, 9.1), at(-8, 9.1)], thickness: mm(150) });
+  const wall = (from: readonly [number, number], to: readonly [number, number], height = 5200) => building.wall(ctx, { level, from: at(...from), to: at(...to), thickness: mm(200), height: mm(height) });
+  wall([0, 0], [18, 0]);
+  wall([18, 12], [0, 12]);
+  const west = wall([0, 12], [0, 0]);
+  const east = wall([18, 0], [18, 12]);
+  wall([18, 0], [23, 0], 3200);
+  wall([23, 0], [23, 12], 3200);
+  wall([23, 12], [18, 12], 3200);
+  wall([18, 5], [23, 5], 3200);
+  wall([0, 9], [-5, 9], 3200);
+  const front = wall([-5, 9], [-5, 3], 3200);
+  wall([-5, 3], [0, 3], 3200);
+  building.opening(ctx, { wall: west, along: m(6), width: m(2), height: m(2.4) });
+  building.opening(ctx, { wall: east, along: m(9), width: m(1.8), height: m(2.4) });
+  const service = building.door(ctx, { wall: east, along: m(2.5), width: mm(1000), height: mm(2134), mark: "SERVICE" });
+  const exit = building.door(ctx, { wall: front, along: m(3), width: mm(1000), height: mm(2134), mark: "EXIT" });
+  building.ceiling(ctx, { level, height: mm(5200), outline: [at(0, 0), at(18, 0), at(18, 12), at(0, 12)] });
+  building.ceiling(ctx, { level, height: mm(3200), outline: [at(18, 0), at(23, 0), at(23, 12), at(18, 12)] });
+  building.ceiling(ctx, { level, height: mm(3200), outline: [at(-5, 3), at(0, 3), at(0, 9), at(-5, 9)] });
+
+  const place = (type: string, mark: string, x: number, y: number, height = 0, rotationDeg = 0) => equipment.place(ctx, { level, type: `example.haunt-${type}`, mark, at: at(x, y), height: mm(height), rotationDeg }).id;
+  place("court", "Court", 8.5, 6);
+  // Two of the six are tired. The marks don't say which: the tape does.
+  const tired = new Map([[1, "A"], [4, "B"]]);
+  const beds = BEDS.map(({ x, y }, i) => place(tired.has(i) ? "tired" : "bed", `Bed ${i + 1}`, 8.5 + x / 1000, 6 + y / 1000));
+  place("score", "Scoreboard", 8.5, 6, DECK, 6);
+  // Beside the way across, turned to whoever comes along it, with the key clear of its post.
+  place("post", "Post", 13.05, 6.45, DECK, -90);
+  const keyId = place("key", "Key", 13.05, 6.62, DECK + 1000, -90);
+  const wardrobes = [place("wardrobe", "Wardrobe 1", 5, 11.35), place("wardrobe", "Wardrobe 2", 13, 11.35), place("wardrobe", "Wardrobe 3", 21.5, 11.35)];
+  const main = place("fuses", "Main switch", 22.78, 2.5, 0, -90);
+  const music = place("music", "Music box", 16.7, 6.2, 0, -90);
+  place("bleacher", "Bleacher", 8.5, 1);
+  for (const [x, y, turn] of [[4.5, 11.85, 0], [12.5, 11.85, 0], [4.5, 0.15, 180], [12.5, 0.15, 180]] as const) place("pennants", "Pennants", x, y, 3500, turn);
+  for (const [x, y, z] of [[4, 4, 4900], [8.5, 4, 4900], [13, 4, 4900], [4, 8, 4900], [8.5, 8, 4900], [13, 8, 4900], [20.5, 2.5, 3000], [20.5, 8.5, 3000], [-2.5, 6, 3000]] as const) equipment.place(ctx, { level, type: "builtin:troffer-2x4-led@1", at: at(x, y), height: mm(z), mark: "Light" });
+
+  return {
+    level,
+    parts: { key: keyId, service, exit, main, music, tiredA: beds[1] ?? "", tiredB: beds[4] ?? "", wardrobeA: wardrobes[0] ?? "", wardrobeB: wardrobes[1] ?? "", wardrobeC: wardrobes[2] ?? "" },
+    places: {
+      start: { ...at(-3.6, 6), turnDeg: 0 }, lobby: area(-2.5, 6, 4.8, 5.8), outside: { ...at(-6.4, 6), radius: m(1) },
+      court: area(7.9, 6, 10.9, 6), onCourt: { ...area(8.5, 6, 9.4, 5.8), z: mm(DECK) }, below: area(8.5, 6, 9.2, 5.6), steps: { ...at(2, 6), turnDeg: 0 },
+      keySpot: { ...at(12.6, 6), z: mm(DECK) }, byService: at(17.2, 2.5), bySwitch: at(21.9, 2.5),
+      round1: at(1.8, 2.4), round2: at(15, 2.4), round3: at(15, 10), round4: at(1.8, 10), dressing: at(21, 8.5), byMusic: at(16, 6.2),
+    },
+    // Round the court, up its steps and across it, and into each room.
+    aisles: [
+      [at(1.8, 2.4), at(15, 2.4), at(15, 10), at(1.8, 10), at(1.8, 2.4)],
+      [at(-6.4, 6), at(-3.6, 6), at(1.8, 6), at(2.6, 6), { ...at(3.9, 6), z: mm(DECK) }, { ...at(12.6, 6), z: mm(DECK) }],
+      [at(15, 2.4), at(17.2, 2.5), at(21.9, 2.5)],
+      [at(15, 9), at(21, 9), at(21, 8.5)],
+    ],
+  };
+}
+
+/** "key=P-12, exit=D-3" by name. */
+const pairs = (text: string) => new Map(text.split(/[;\n]/).map((pair) => pair.split("=").map((word) => word.trim())).flatMap(([name, value]) => (name && value ? [[name, value] as const] : [])));
+
+/** A gym that is already there. A spot is `x,y` or `x,y,z` in metres, then `:4x3` for a rectangle: `court=8.5,6:9.4x5.8`. */
+function standing(level: string, partsGiven: string, placesGiven: string): Gym {
+  const [ids, spots] = [pairs(partsGiven), pairs(placesGiven)];
+  const lacks = [...PARTS.filter((name) => !ids.has(name)), ...PLACES.filter((name) => !spots.has(name))];
+  if (lacks.length > 0) throw new Error(`The gym on ${level} needs something for: ${lacks.join(", ")}.`);
+  const spot = (name: string): GamePlace => {
+    const [where = "", size] = (spots.get(name) ?? "").split(":");
+    const [x = NaN, y = NaN, z = 0] = where.split(",").map(Number);
+    const [long = NaN, wide = NaN] = size === undefined ? [1, 1] : size.split("x").map(Number);
+    if (![x, y, z, long, wide].every(Number.isFinite)) throw new Error(`Give ${name} as x,y in metres, or x,y,z:4x3.`);
+    return { ...at(x, y), z: m(z), ...(size === undefined ? {} : { size: at(long, wide) }) };
+  };
+  return { level, parts: Object.fromEntries(PARTS.map((name) => [name, ids.get(name) ?? ""])), places: Object.fromEntries(PLACES.map((name) => [name, spot(name)])) };
+}
+
+/** How the hall is lit before and after the power comes back. A flashlight that starts on, so nobody hunts for a key in the dark. */
+const DARK: ViewAtmosphere = { lightingPreset: "night", emitterDimmer: 0.35, emitterColorTempK: 3000, darkness: 0.85, flicker: 0.5, fog: { visibilityMm: 16_000, color: "#1c2530" }, flashlight: { on: true, reachMm: 14_000 } };
+const LIT: ViewAtmosphere = { lightingPreset: "evening", emitterDimmer: 1, emitterColorTempK: 4000, darkness: 0.2, flicker: 0, fog: null };
+
+const CAUGHT = ["Tag! It only wanted a high five.", "Caught. It has been practicing that hug since 1994.", "Got you. It says you would look great in the squirrel suit.", "Again? It is starting to think you like it."];
+
+export default defineScript({
+  kind: "layout",
+  notes: { publicNote: "Built an old trampoline hall and saved a haunted game to play in it: find the key, get the power on and get out before the mascots tag you." },
+  reads: { all: true },
+  parameters: {
+    name: { type: "text", label: "What the game's 3D view is called", maxLength: 80, default: "Haunted gym" },
+    mascot: { type: "text", label: "Mascot avatar (a part type's id)", maxLength: 200, default: "example.haunt-mascot" },
+    ghost: { type: "text", label: "Shadow avatar (a part type's id)", maxLength: 200, default: "example.haunt-ghost" },
+    player: { type: "text", label: "Player avatar (a part type's id, or empty for your own)", maxLength: 200, default: "" },
+    pace: { type: "quantity", kind: "length", unit: "m", label: "How far a mascot runs in a second", default: m(3.4), min: m(1), max: m(7) },
+    gymLevel: { type: "text", label: "Level of a gym that is already here (empty: build one)", maxLength: 100, default: "" },
+    gymParts: { type: "text", label: "Its parts: key=id; exit=id; …", maxLength: 400, default: "" },
+    gymPlaces: { type: "text", label: "Its places in metres: start=0,6; court=8,6:10x6; …", maxLength: 400, default: "" },
+  },
+  run(ctx, values) {
+    const builds = values.gymLevel.trim() === "";
+    const gym = builds ? build(ctx) : standing(values.gymLevel.trim(), values.gymParts, values.gymPlaces);
+    const mascots = ["springtail", "tumble"];
+    const lookOut = {
+      sees: m(11), near: mm(500), speedPerSecond: values.pace, lookSeconds: 3,
+      // The court is too bouncy for them, and the lobby is home.
+      avoids: ["court", "lobby"],
+      // They stop to listen while the music box plays, and leave whoever they just caught alone for a while.
+      if: [{ kind: "state", part: "music", interaction: "wind", state: "Still" }, { kind: "counter", counter: "rest", atMost: 0 }],
+    } as const;
+    const shut = (part: string) => [{ kind: "state", part, interaction: "door", state: "Shut" }] as const;
+    const id = games.save(ctx, {
+      name: values.name,
+      title: "The Last Bounce",
+      intro: "This hall closed years ago and nobody told the mascots. Find the key, get the power on, get out. If one sees you: run, climb onto the court, or shut yourself in a wardrobe.",
+      level: gym.level, parts: gym.parts, places: gym.places, ...(gym.aisles ? { aisles: gym.aisles } : {}),
+      timeLimitSeconds: 480, pointsPerSecondLeft: 1,
+      // One without a label is not shown. `rest`: 1 or 2 while nobody may tag you. `row`: catches since you last got something done.
+      counters: [{ id: "tags", label: "Tagged" }, { id: "falls", label: "Falls" }, { id: "rest", each: true }, { id: "row", each: true }],
+      roles: [
+        { id: "visitor", name: "Visitor", start: "start", many: 4, speedPerSecond: m(3.2), ...(values.player.trim() ? { avatar: values.player.trim() } : {}) },
+        { id: "springtail", name: "Springtail", start: "round3", npc: true, avatar: values.mascot, speedPerSecond: m(1.1), chases: lookOut, does: [{ kind: "patrol", places: ["round4", "round1", "round2", "round3"] }] },
+        { id: "tumble", name: "Tumble", start: "dressing", npc: true, avatar: values.mascot, speedPerSecond: m(0.9), chases: lookOut, does: [{ kind: "patrol", places: ["byMusic", "dressing"] }, { kind: "wait", seconds: 4 }] },
+        // Not in the game until a rule brings it in.
+        { id: "shadow", name: "Shadow", start: "bySwitch", npc: true, away: true, avatar: values.ghost },
+      ],
+      items: [{ part: "key", name: "Service room key", at: "keySpot" }],
+      objectives: [
+        { id: "key", label: "Get the key from the post across the court", role: "visitor", kind: "event", when: { kind: "pick", part: "key" }, at: "keySpot", points: 50 },
+        { id: "service", label: "Unlock the service room", role: "visitor", kind: "use", part: "service", interaction: "door", state: "Open", at: "byService", points: 20, after: ["key"] },
+        { id: "power", label: "Throw the main switch", role: "visitor", kind: "use", part: "main", interaction: "main", state: "On", at: "bySwitch", points: 50, after: ["service"] },
+        { id: "out", label: "Get out by the front door", role: "visitor", kind: "reach", at: "outside", points: 80, after: ["power"] },
+      ],
+      locks: [
+        { part: "service", if: [{ kind: "holds", part: "key" }], say: "Locked. The coach kept the key across the court." },
+        { part: "exit", if: [{ kind: "done", objective: "power" }], say: "The lock is electric, and the power is off." },
+      ],
+      // Shut the door behind you and nobody can see in.
+      hides: ["wardrobeA", "wardrobeB", "wardrobeC"].map((part) => ({ place: { part, x: m(0), y: m(0), size: at(0.95, 0.95) }, if: shut(part) })),
+      rules: [
+        { id: "dark", when: { kind: "begin" }, do: [{ kind: "look", atmosphere: DARK }, { kind: "sound", sound: "music_box" }] },
+
+        // Caught: only when the mascot can see you, and never on the court. They go home too, so nobody waits at the lobby door.
+        // Once the power is on the lobby is the way out, so being caught then takes you back to the switch.
+        ...[{ id: "tagged", to: "start", not: true }, { id: "tagged-late", to: "bySwitch", not: false }].map(({ id: rule, to, not }) => ({
+          id: rule, when: mascots.map((other) => ({ kind: "near" as const, other, within: mm(1100), sees: true })),
+          if: [{ kind: "inside" as const, place: "onCourt", not: true }, { kind: "inside" as const, place: "lobby", not: true }, { kind: "done" as const, objective: "power", not }, { kind: "counter" as const, counter: "rest", atMost: 0 }],
+          do: [{ kind: "count" as const, counter: "tags", by: 1 }, { kind: "count" as const, counter: "row", by: 1 }, { kind: "count" as const, counter: "rest", to: 1 }, { kind: "sound" as const, sound: "whoosh" }, { kind: "move" as const, place: to }, { kind: "move" as const, role: "springtail", place: "round3" }, { kind: "move" as const, role: "tumble", place: "dressing" }],
+        })),
+        // Then nobody tags you for 4 seconds. After three catches with nothing done in between it is 12, and they say what to try.
+        { id: "rested", when: { kind: "counter", counter: "rest", atLeast: 1, atMost: 1 }, afterSeconds: 4, if: [{ kind: "counter", counter: "rest", atMost: 1 }], do: { kind: "count", counter: "rest", to: 0 } },
+        { id: "stuck", when: { kind: "counter", counter: "rest", atLeast: 1, atMost: 1 }, if: [{ kind: "counter", counter: "row", atLeast: 3 }], do: { kind: "count", counter: "rest", to: 2 } },
+        { id: "rested-long", when: { kind: "counter", counter: "rest", atLeast: 2 }, afterSeconds: 12, do: { kind: "count", counter: "rest", to: 0 } },
+        { id: "hint", when: { kind: "counter", counter: "rest", atLeast: 2 }, afterSeconds: 2, if: [{ kind: "done", objective: "power", not: true }], do: { kind: "say", text: "They'll give you a head start. Climb the steps onto the court: they can't follow you up there." } },
+        { id: "hint-late", when: { kind: "counter", counter: "rest", atLeast: 2 }, afterSeconds: 2, if: [{ kind: "done", objective: "power" }], do: { kind: "say", text: "They'll give you a head start. Go now, straight for the front door." } },
+        { id: "got-on", when: ["key", "service", "power"].map((objective) => ({ kind: "done" as const, objective })), do: { kind: "count", counter: "row", to: 0 } },
+        ...CAUGHT.map((text, i) => ({ id: `line-${i + 1}`, when: { kind: "counter" as const, counter: "tags", atLeast: i + 1, atMost: i + 1 }, do: { kind: "say" as const, text } })),
+        ...mascots.map((other) => ({ id: `heart-${other}`, when: { kind: "near" as const, other, within: m(5) }, if: [{ kind: "gentle" as const, not: true }], do: { kind: "sound" as const, sound: "heartbeat" } })),
+
+        // A tired bed trembles, creaks, and a second later lets go.
+        ...["tiredA", "tiredB"].flatMap((part) => {
+          const trembles = { kind: "state", part, interaction: "tremble", state: "Pressed" } as const;
+          return [
+            { id: `${part}-creaks`, when: trembles, do: [{ kind: "sound", sound: "creak" }, { kind: "say", text: "Creeeak. That one doesn't sound right." }] as const },
+            { id: `${part}-goes`, when: trembles, afterSeconds: 1, do: { kind: "set", part, interaction: "give", state: "Gone" } as const },
+          ];
+        }),
+        { id: "fell", when: { kind: "enter", place: "below", role: "visitor" }, do: [{ kind: "count", counter: "falls", by: 1 }, { kind: "sound", sound: "thud" }, { kind: "say", text: "Swallowed by the foam pit. It burps you out by the steps." }, { kind: "move", place: "steps" }] },
+
+        { id: "music", when: { kind: "state", part: "music", interaction: "wind", state: "Playing" }, do: [{ kind: "sound", sound: "music_box", place: "byMusic" }, { kind: "say", text: "They stop to listen. Go!" }] },
+        { id: "music-again", when: { kind: "state", part: "music", interaction: "wind", state: "Playing" }, afterSeconds: 4, do: { kind: "sound", sound: "music_box", place: "byMusic" } },
+
+        // The lights come back, and so does somebody else, for one second.
+        { id: "lights", when: { kind: "done", objective: "power" }, do: [{ kind: "sound", sound: "buzzer" }, { kind: "look", atmosphere: LIT }, { kind: "say", text: "The lights hum back on. The front door clicks open." }] },
+        { id: "surprise", when: { kind: "done", objective: "power" }, afterSeconds: 2.5, if: [{ kind: "gentle", not: true }], do: [{ kind: "move", role: "shadow", before: "visitor", ahead: m(1.7) }, { kind: "sound", sound: "whoosh" }] },
+        { id: "gone", when: { kind: "done", objective: "power" }, afterSeconds: 3.6, do: { kind: "away", role: "shadow" } },
+        { id: "bye", when: { kind: "done", objective: "out" }, do: [{ kind: "sound", sound: "cheer" }, { kind: "say", text: "Out! Springtail waves. You may wave back." }] },
+      ],
+    });
+    ctx.report("Names to fill in for another gym", { parts: PARTS, places: PLACES });
+
+    // Can it be won? Play it through as a careful person would, and as a careless one.
+    const winning: readonly GameActivity[] = [
+      { kind: "patrol", places: ["steps", "keySpot"] }, { kind: "pick", part: "key" },
+      { kind: "patrol", places: ["steps", "round1"] },
+      { kind: "use", part: "service", interaction: "door", state: "Open" }, { kind: "use", part: "main", interaction: "main", state: "On" },
+      { kind: "use", part: "exit", interaction: "door", state: "Open" }, { kind: "patrol", places: ["outside"] },
+    ];
+    const won = games.simulate(ctx, id, { people: { visitor: winning } });
+    ctx.report("Played well", { ended: won.phase, seconds: Math.round(won.elapsedSeconds), score: won.score, tagged: won.counters[0]?.value });
+    // In a gym of your own these are for you to read. The one built here has to pass.
+    if (builds && won.phase !== "complete") throw new Error(`Nobody can win this: ${JSON.stringify(won.objectives)}`);
+    const careless = games.simulate(ctx, id, { maxSeconds: 60, people: { visitor: [{ kind: "patrol", places: ["round4", "round3"] }, { kind: "wait", seconds: 60 }] } });
+    ctx.report("Walking straight up to one", { ended: careless.phase, tagged: careless.counters[0]?.value });
+    if (builds && !careless.counters[0]?.value) throw new Error("A mascot should tag someone who walks up to it.");
+    const said = (gentle: boolean) => games.simulate(ctx, id, { gentle, people: { visitor: winning } }).log.some((e) => e.type === "move" && e.role === "shadow");
+    ctx.report("The shadow appears: ordinary play, gentle play", [said(false), said(true)]);
+    ctx.label("Haunted gym to play in 3D: open the view, press W and pick a role");
+  },
+});
+```
+
+## Hide and seek
+
+A small garden of hedges and a seeker that counts to ten, walks round and runs after whoever it sees. Get back to the tree unseen to win. Made of the same words as the haunted gym, with nothing scary in it.
+
+Run it: `npm run example -- hide-and-seek`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/hide-and-seek.ts`](../../packages/bim-script/examples/hide-and-seek.ts).
+
+```ts
+/**
+ * Hide and seek in a small garden, with nothing scary in it.
+ *
+ * The seeker counts to ten by the tree, then walks round. Stay out of its
+ * sight for a minute, or run and touch the tree before it reaches you. Seen
+ * and reached, you are found, and it is a point for the seeker.
+ *
+ * It is made of the same words as `haunted-gym`: `chases` sends someone after
+ * whoever they see, `near` says who came up to whom, and walls and `hides`
+ * keep people out of sight. A guard's round, tag or a tour guide who greets
+ * people takes the same few lines.
+ *
+ * Run it: `npm run example -- hide-and-seek`.
+ */
+import { building, defineScript, games, units, type GameActivity } from "@permitzip/bim-script";
+
+const m = units.m;
+const at = (x: number, y: number) => ({ x: m(x), y: m(y) });
+
+export default defineScript({
+  kind: "layout",
+  notes: { publicNote: "Built a small walled garden and saved a game of hide and seek to play in it." },
+  reads: { all: true },
+  parameters: {
+    seeker: { type: "text", label: "Seeker avatar (a part type's id)", maxLength: 200, default: "builtin:avatar-robot@1" },
+    points: { type: "number", label: "Times found before the game is lost", default: 3, min: 1, max: 20 },
+  },
+  run(ctx, values) {
+    const level = building.level(ctx, { name: "Garden", elevation: m(0) });
+    building.floor(ctx, { level, points: [at(0, 0), at(16, 0), at(16, 12), at(0, 12)], thickness: units.mm(150) });
+    // Hedges to hide behind.
+    for (const [from, to] of [[at(3, 3), at(7, 3)], [at(7, 3), at(7, 6)], [at(10, 9), at(14, 9)], [at(10, 9), at(10, 6)], [at(12, 2), at(12, 5)], [at(2, 9), at(5, 9)]] as const) {
+      building.wall(ctx, { level, from, to, thickness: units.mm(400), height: m(1.9) });
+    }
+
+    const game = games.save(ctx, {
+      name: "Hide and seek", intro: "The seeker counts to ten. Hide, then get back to the tree in the middle without being found.",
+      level, timeLimitSeconds: 90,
+      places: { tree: { ...at(8.5, 7.5), radius: m(1) }, corner: at(1, 1), a: at(1.5, 6), b: at(8.5, 1.5), c: at(14.5, 7), d: at(7.5, 10.5) },
+      counters: [{ id: "counting", start: 1 }, { id: "found", label: "Found" }],
+      roles: [
+        { id: "hider", name: "Hider", start: "tree", speedPerSecond: m(3) },
+        {
+          id: "seeker", name: "Seeker", start: { ...at(8.5, 8.8), turnDeg: 90 }, npc: true, avatar: values.seeker, speedPerSecond: m(1.3),
+          // It keeps its eyes shut until it has counted.
+          chases: { speedPerSecond: m(2.6), sees: m(9), lookSeconds: 2, if: [{ kind: "counter", counter: "counting", atMost: 0 }] },
+          does: [{ kind: "wait", seconds: 10 }, { kind: "patrol", places: ["a", "b", "c", "d"] }],
+        },
+      ],
+      objectives: [
+        { id: "hide", label: "Hide until the seeker has counted", role: "hider", kind: "event", when: { kind: "counter", counter: "counting", atMost: 0 }, points: 10 },
+        { id: "home", label: "Touch the tree", role: "hider", kind: "reach", at: "tree", after: ["hide"], points: 40 },
+      ],
+      rules: [
+        { id: "ready", when: { kind: "timer", seconds: 10 }, do: [{ kind: "count", counter: "counting", to: 0 }, { kind: "say", text: "Ready or not, here I come!", place: "tree" }, { kind: "sound", sound: "chime" }] },
+        { id: "found", when: { kind: "near", other: "seeker", within: m(1.2), sees: true }, if: [{ kind: "counter", counter: "counting", atMost: 0 }], do: [{ kind: "count", counter: "found", by: 1 }, { kind: "say", text: "Found you! Hide again." }, { kind: "move", place: "corner" }] },
+        { id: "enough", when: { kind: "counter", counter: "found", atLeast: values.points }, do: { kind: "end" } },
+      ],
+    });
+
+    const play = (hider: readonly GameActivity[]) => {
+      const { phase, elapsedSeconds, counters } = games.simulate(ctx, game, { people: { hider } });
+      return { ended: phase, seconds: Math.round(elapsedSeconds), found: counters.find((c) => c.id === "found")?.value };
+    };
+    const away = [at(9.5, 5.4), at(13, 5.7), at(13.2, 3.5)];
+    const hides = play([{ kind: "patrol", places: away }, { kind: "wait", seconds: 10 }, { kind: "patrol", places: [...away.slice(0, 2).reverse(), "tree"] }]);
+    const waits = play([{ kind: "patrol", places: ["a"] }, { kind: "wait", seconds: 90 }]);
+    ctx.report("Behind the hedge, then home", hides);
+    ctx.report("Standing in the open", waits);
+    if (hides.ended !== "complete" || !waits.found) throw new Error("Hiding should win and standing in the open shouldn't.");
+    ctx.label("Hide and seek to play in 3D: open the view, press W and pick a role");
   },
 });
 ```
@@ -10420,6 +12563,37 @@ export default defineScript({
 });
 ```
 
+## Gas pressure pair
+
+Runs a synthetic equation control and two rejected pressure pairs without changing the model.
+
+Run it: `npm run example -- gas-pressure-pair`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/gas-pressure-pair.ts`](../../packages/bim-script/examples/gas-pressure-pair.ts).
+
+```ts
+/** Synthetic input validation only. Run with npm run example -- gas-pressure-pair. */
+import { defineScript, plumbing } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { calc: ["plumbing.size_gas"] },
+  parameters: {},
+  run(ctx) {
+    const inlet = { value: 2, unit: "psi" } as const;
+    for (const value of [1, 20, 40]) {
+      const drop = { value, unit: "psi" } as const;
+      const pair = plumbing.gasPressurePair(inlet, drop);
+      // Exercise the calculation independently, including its own input refusal.
+      const result = ctx.calc({ calc: "plumbing.size_gas", state: "VA", inputs: {
+        gas: "natural", material: "sch40", basis: "equation", inlet, drop,
+        segments: [{ id: "sample", parent: null, length_ft: 80, load_mbh: 150 }],
+      } });
+      ctx.report(value + " psi drop", { pair, sizing: result.ok ? "calculated" : "refused",
+        reason: result.ok ? null : result.reason });
+    }
+  },
+});
+```
+
 ## Consultant calendar review
 
 Projects only synthetic consultant dates, showing fixed dates, explicit calendar- and business-day offsets, pending events and estimated windows. Run report-only or preview an unissued review sheet.
@@ -10863,11 +13037,16 @@ import { building, defineScript, documents, units } from "@permitzip/bim-script"
 
 type Basis = Parameters<typeof building.previewAssetBasis>[0];
 const specified = { state: "specified", basis: `sha256:${"a".repeat(64)}` } as const;
-const series = (axis: string, prefix: string, marks: readonly number[]) => marks.map((at, i) => ({ id: `${axis}${i}`, label: `${prefix}${i + 1}`, at }));
+// Start both layouts southwest of the Showcase building, in each basis's own units.
+const originFt = -1000;
+const series = (unit: "m" | "ft", axis: string, prefix: string, marks: readonly number[]) => {
+  const start = units.in_(units.ft(originFt), unit);
+  return marks.map((at, i) => ({ id: `${axis}${i}`, label: `${prefix}${i + 1}`, at: start + at }));
+};
 
 const greenhouse: Basis = {
   assetId: "sample-growing-hall", revision: "basis-one", name: "Growing hall and east service bay", unit: "m", datum: { mode: "local" },
-  grid: { x: series("x", "G-X", [0, 4, 8, 12]), y: series("y", "G-Y", [0, 5, 10, 14]) },
+  grid: { x: series("m", "x", "G-X", [0, 4, 8, 12]), y: series("m", "y", "G-Y", [0, 5, 10, 14]) },
   zones: [
     { id: "hall", label: "Growing hall", x0: "x0", x1: "x3", y0: "y0", y1: "y2", floor: 0, top: 4.4, reference: specified },
     { id: "service", label: "East service bay", x0: "x2", x1: "x3", y0: "y2", y1: "y3", floor: 0.1, top: 3.2, reference: specified },
@@ -10882,7 +13061,7 @@ const greenhouse: Basis = {
 
 const distribution: Basis = {
   assetId: "sample-transfer-depot", revision: "basis-one", name: "Transfer depot and west annex", unit: "ft", datum: { mode: "local" },
-  grid: { x: series("x", "D-X", [56, 76, 106, 115]), y: series("y", "D-Y", [0, 24, 41, 52]) },
+  grid: { x: series("ft", "x", "D-X", [56, 76, 106, 115]), y: series("ft", "y", "D-Y", [0, 24, 41, 52]) },
   zones: [
     { id: "depot", label: "Transfer depot", x0: "x1", x1: "x3", y0: "y0", y1: "y3", floor: 0, top: 18, reference: specified },
     { id: "annex", label: "West annex", x0: "x0", x1: "x1", y0: "y1", y1: "y2", floor: -0.5, top: 10, reference: specified },
@@ -10909,8 +13088,13 @@ export default defineScript({
     const revised = { ...greenhouse, revision: "basis-two", zones: greenhouse.zones.map((zone) => zone.id === "service" ? { ...zone, top: 3.40 } : zone) };
     const diff = building.compareAssetBases(greenhouse, revised);
     ctx.report("Proposed revision, not applied", diff);
-    const plan = documents.planView(ctx, { level, name: "Two design bases", scale: 100 });
-    const sheet = documents.sheet(ctx, { number: "G-059", name: "Asset generation proof" });
+    // Leave 10 ft around the outermost grid lines for their labels.
+    const corner = (x: number, y: number) => ({ x: units.ft(originFt + x), y: units.ft(originFt + y) });
+    const plan = documents.planView(ctx, {
+      level, name: "Two design bases", scale: 75, viewTop: units.ft(15),
+      crop: { from: corner(-10, -10), to: corner(125, 62) },
+    });
+    const sheet = documents.sheet(ctx, { number: "G-060", name: "Asset generation proof" });
     documents.place(ctx, sheet, plan, { x: units.mm(370), y: units.mm(310) });
     ctx.note({ publicNote: "Build the declared datum grids and rectangular member candidates for two synthetic asset bases." });
     ctx.label(status.join("; "));
@@ -11703,6 +13887,39 @@ export default defineScript({
     drafting.line(ctx, { id: "length-150", view, from: point(0, 0), to: point(150, 0) });
     drafting.line(ctx, { id: "length-204", view, from: point(0, 23), to: point(204, 23) });
     drafting.fitCrop(ctx, view);
+  },
+});
+```
+
+## Zone airflow splits
+
+Compares Appendix A outdoor air checks for a two-zone system with and without people and area airflow components.
+
+Run it: `npm run example -- zone-airflow-splits`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/zone-airflow-splits.ts`](../../packages/bim-script/examples/zone-airflow-splits.ts).
+
+```ts
+// Run with npm run example -- zone-airflow-splits. All flows are in cfm.
+import { defineScript, mechanical } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { calc: ["mech.ventilation_multi_zone"] },
+  parameters: {},
+  run(ctx) {
+    const zones = [
+      { zoneId: "west", name: "West", voz: 200, primaryAirflow: 500 },
+      { zoneId: "east", name: "East", voz: 300, primaryAirflow: 1000 },
+    ];
+    const split = zones.map((zone, i) => ({ ...zone, rpPzCfm: (i + 1) * 100, raAzCfm: 100 }));
+    for (const complete of [true, false]) {
+      const result = mechanical.ventilationMultiZone(ctx, {
+        method: "appendix_a", occupantDiversityD: 0.8, systemPrimaryAirflow: 1400,
+        unitOutdoorAir: 470, zones: complete ? split : zones,
+      });
+      ctx.report(complete ? "With splits" : "Missing splits", {
+        unitComparison: result.unitComparison, votCfm: result.votCfm, issues: result.issues,
+      });
+    }
   },
 });
 ```
@@ -23877,6 +26094,8 @@ export default defineScript({
         title: "PLAN REFERENCE NOTES (KEYNOTES)",
         keyBadge: "hex",
         showGroups: true,
+        // Other lists on a shared plan can use their own dictionaries.
+        keyScope: "all_defined",
         showColumnHeaders: true,
         graphics: {
           border: "box",
