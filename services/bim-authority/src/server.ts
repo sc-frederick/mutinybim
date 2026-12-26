@@ -32,8 +32,6 @@ import {
   type MainLander,
   parseClientMessage,
   percentiles,
-  PROTOCOL_FEATURES,
-  serverProtocol,
   type BranchRegistry,
   type ConnectionPrincipal,
   type MergeApprovalSource,
@@ -49,6 +47,7 @@ import {
 import { LineageError, lineageModelId } from "@permitzip/bim-kernel/lineages";
 import { ForkHistoryError, branchAcceptsEdits, branchClosedMessage, branchModelId, hostedIds, parseBranchModelId, warmModel, type Actor, type BranchRef, type Changeset, type ModelState, type WarmTimings } from "@permitzip/bim-kernel";
 import { unbindModelPacks, withModelPacks } from "@permitzip/bim-kernel/packs";
+import { authorityProtocol } from "./authority-protocol";
 import { bindServedModelState, ensureFirstPartyAddOns, setInstalledPacks, touchesModelSetup } from "./packs";
 import { loadOptInAddOns } from "./opt-in";
 import { loadConfig, servedModelId, type ServedModels } from "./config";
@@ -662,7 +661,7 @@ async function createRuntime(modelId: string): Promise<ModelRuntime> {
       },
     schedules: scheduleEvaluator,
     // Storage features ride in welcome so clients and drills can see what this database holds; none changes the wire.
-    protocol: serverProtocol([PROTOCOL_FEATURES.pagedBoot, PROTOCOL_FEATURES.branchesImport, ...(storage.changesetPatch ? [PROTOCOL_FEATURES.changesetPatch] : [])]),
+    protocol: authorityProtocol(storage),
     onLeaseLost: (err: StaleLeaseError) => retire(modelId, "stale_lease_on_write", err),
     onReport: ({ actorId, report }) => {
       const actorKind = actorId.startsWith("agent:") ? "agent" : "human";
