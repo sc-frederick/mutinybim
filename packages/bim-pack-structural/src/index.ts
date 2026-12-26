@@ -143,6 +143,7 @@ export { ANCHOR_FIELD_PROVIDER, GEOMETRY_OK, ANCHOR_ASSEMBLY_MEASURE_RULE, ANCHO
 export { ANCHOR_GEOMETRY_RULE_ID, ANCHOR_REVIEW_RULE_ID } from "./anchorage-lint";
 export * from "./wood-framing";
 export * from "./wood-design";
+export * from "./wood-floor";
 export { ANCHOR_GEOMETRY_RULE, ANCHOR_REVIEW_RULE } from "./pack";
 
 export * from "./plan-symbols";

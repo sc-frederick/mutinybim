@@ -6,6 +6,11 @@
   "packages/bim-first-party/__tests__/showcase-building-code.test.ts": [
     "architecture.guard_height"
   ],
+  "packages/bim-first-party/__tests__/showcase-floor-framing-s609.test.ts": [
+    "struct.floor_framing_clash",
+    "struct.floor_framing_inputs",
+    "struct.floor_framing_review"
+  ],
   "packages/bim-first-party/__tests__/showcase-post-on-beam-s508.test.ts": [
     "struct.column_on_beam"
   ],

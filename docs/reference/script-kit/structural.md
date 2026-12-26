@@ -18,10 +18,15 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`structural.wallFraming`](#structuralwallframing): Read a wall's framing as it is now, by framing set id or wall id: members with stable ids, a cut list counting every piece (a two-ply header is two), each header's geometry as struct.wood_beam inputs (span, bearing length, plies, thickness, depth; add loads and design values), findings (missing inputs, refused or skipped openings, corners and tees not framed, stale saved framing) and whether it is complete.
 - [`structural.saveWallFraming`](#structuralsavewallframing): Save a wall's derived framing as parts, one per member under its stable id, classed struct.framing_part and tagged with its set and member key.
 - [`structural.unsaveWallFraming`](#structuralunsavewallframing): Turn saved wall framing back into derived framing: deletes only the parts saved from this framing set and clears its saved record.
+- [`structural.frameFloor`](#structuralframefloor): Frame a floor (a slab: the deck) in wood, or change its framing: one framing set per floor, updated in place.
+- [`structural.floorFraming`](#structuralfloorframing): Read a floor's framing as it is now, by framing set id or floor id: members with stable ids, keys, roles, sizes, lengths, what each end bears on and its span; the schedule by role and size; the cut list (one piece per ply); the floor's holes with their header and trimmer plies; findings; whether it is complete, saved and stale.
+- [`structural.saveFloorFraming`](#structuralsavefloorframing): Save a floor's derived framing as parts, one per member under its stable id, classed struct.framing_part and tagged with its set and member key.
+- [`structural.unsaveFloorFraming`](#structuralunsavefloorframing): Turn saved floor framing back into derived framing: deletes only the parts saved from this framing set and clears its saved record.
+- [`structural.designFloorMember`](#structuraldesignfloormember): Check one sawn floor member (joist, tail joist, trimmer, header ply or girder ply) as a simply supported beam with struct.wood_floor_member (struct.wood_beam: bending with beam stability, shear, bearing and deflection; 2018 NDS ASD).
 - [`structural.ndsCodeOfRecord`](#structuralndscodeofrecord): The project's NDS Code of Record as the wood designs read it: the one confirmed code_of_record.structural.nds record, its edition and its source. designed says whether the header and stud designs run for that edition (NDS 2018 only; NDS 2024 is recorded but refused, never run with 2018 provisions), and reason says why not.
 - [`structural.designWallHeader`](#structuraldesignwallheader): Design one opening's header from the wall framing (struct.wood_header_design, 2018 NDS ASD).
 - [`structural.designWallStud`](#structuraldesignwallstud): Check the wall framing's common studs in axial compression (struct.wood_stud, 2018 NDS ASD 3.6 to 3.7 and 3.10): their size and length come from the framing; give the load per stud (dead_lbf, live_lbf), load_duration_factor, ke, weak_axis bracing, bending: "none", plate_values, bearing_clear_of_plate_end and the design value set with its source.
-- [`structural.saveWoodDesign`](#structuralsavewooddesign): Save a header or stud design as a struct.wood_design_record beside the framing.
+- [`structural.saveWoodDesign`](#structuralsavewooddesign): Save a header, stud or floor member design as a struct.wood_design_record beside the framing.
 - [`structural.applyHeaderDesign`](#structuralapplyheaderdesign): Write a saved header design's selected size into the framing as that opening's header override, keeping every other override and the header's member ids.
 - [`structural.woodDesigns`](#structuralwooddesigns): List the saved wood designs, for one framing set (its id or its wall's) or all, each with its status, selected size, governing check, whether the framing or the NDS Code of Record changed since it was saved (stale, with reasons), the NDS edition it ran under, and, for a header, whether the framing uses the selected size.
 
@@ -1035,6 +1040,641 @@ export default defineScript({
 
 </details>
 
+## structural.frameFloor
+
+Frame a floor (a slab: the deck) in wood, or change its framing: one framing set per floor, updated in place. Stores only the engineer's inputs: sawn joistSize or an engineered joistProduct (drawn to its maker's stated size, never designed here), rimSize, spacing, direction in degrees, layoutFrom, the walls and beams the joists bear on (supports, never inferred), girders (id, a point it passes through, built-up size, post positions, postSize, postBaseBelowJoists), headerPlies and trimmerPlies for the floor's holes, per-hole plies, blocking at supports, blocking and bridging rows, and per-joist double or skip. Rims, bands, joists, headers, trimmers, tail joists, girder plies, posts, blocking and bridging are derived on every read. Refused or reported, never guessed: a joist end over no support, a support whose top is not at the joists, a hole that is not a rectangle square to the joists or reaches an edge or a girder, an angled floor edge, a sloped or thickened slab. Nothing is sized. Read slab, wall, beam, component and part.
+
+```ts
+frameFloor(ctx: ScriptContext, spec: FrameFloorSpec): string
+```
+
+Topics: structural, wood, floor framing, joist, joists, rim joist, band joist, header, trimmer, tail joist, girder, post, blocking, bridging, opening, stair opening, floor opening, I-joist, engineered wood, residential, derived, regenerate
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Wood floor framing for a small upper floor with a stair hole: framed from
+ * what an engineer states, checked, saved as parts and inspected, with one
+ * joist designed under the project's NDS Code of Record.
+ *
+ * A 16 ft x 12 ft deck on Level 2 (12 ft up) bears on two 2x6 walls and a
+ * 3-2x10 girder on 4x4 posts at mid-span. A 4 ft x 3 ft hole is cut in the deck.
+ *
+ * 1. Frame the floor (structural.frameFloor). It stores only the joist stock,
+ *    spacing and direction, the walls the joists bear on, the girder and its
+ *    posts, the plies at holes and the blocking: nothing is inferred. Rims,
+ *    bands, joists, the hole's headers and trimmers, the tail joists, the
+ *    girder plies, the posts and the blocking are worked out from the floor.
+ * 2. Inspect it (structural.floorFraming): members with stable ids, the
+ *    schedule, the cut list and what could not be framed.
+ * 3. Design J1 (structural.designFloorMember) with struct.wood_floor_member:
+ *    the span and bearing come from the framing; the loads and the design
+ *    values are the engineer's. It runs only under a confirmed NDS 2018 Code
+ *    of Record. On a model with none, this example records a SAMPLE one; on a
+ *    real project the engineer confirms the edition and its source.
+ * 4. Save the design and the framing (structural.saveWoodDesign,
+ *    structural.saveFloorFraming), then read both back.
+ *
+ * The design values are SAMPLE numbers, not a real species and grade, and the
+ * loads are synthetic. Compare every result with the project's own calculations.
+ *
+ * Run it: `npm run example -- wood-floor-framing`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "slab", "beam", "component", "part", "struct.wood_design_record", "determination"] },
+  parameters: {},
+  notes: { publicNote: "Frame a 16 ft x 12 ft upper floor in wood round a stair hole, on two walls and a girder on posts; design one joist under the NDS 2018 Code of Record and save the framing as parts. Sample values; not for construction." },
+  run(ctx) {
+    // Away from anything else, so it also runs on a model that already has a building (the Showcase).
+    const at = (x: number, y: number) => ({ x: ft(1000 + x), y: ft(-380 + y) });
+    const l1 = building.level(ctx, { name: "FF Level 1", elevation: ft(0) });
+    const l2 = building.level(ctx, { name: "FF Level 2", elevation: ft(12) });
+    // The walls' tops are the joists' underside: 12 ft less the 3/4 in. deck and the 9-1/4 in. 2x10.
+    const wall = (xIn: number) => building.wall(ctx, { level: l1, from: { x: inch(12_000 + xIn), y: ft(-380) }, to: { x: inch(12_000 + xIn), y: ft(-368) }, thickness: inch(5.5), height: inch(134) });
+    const west = wall(2.75);
+    const east = wall(192 - 2.75);
+    const floor = building.floor(ctx, {
+      level: l2, thickness: inch(0.75),
+      points: [at(0, 0), at(16, 0), at(16, 12), at(0, 12)],
+      holes: [[at(10, 4), at(10, 7), at(14, 7), at(14, 4)]],
+    });
+
+    // 1. The engineer's framing.
+    const framing = structural.frameFloor(ctx, {
+      floor, joistSize: "2x10", spacing: inch(16), direction: 0, supports: [west, east],
+      girders: [{ id: "G1", through: at(8, 6), size: "3-2x10", posts: [ft(0), ft(6), ft(12)], postSize: "4x4", postBaseBelowJoists: inch(143.25) }],
+      headerPlies: 2, trimmerPlies: 2, blockingAtSupports: true,
+    });
+
+    // 2. What it framed.
+    const info = structural.floorFraming(ctx, framing);
+    ctx.report("2. Floor framing", {
+      complete: info.complete,
+      members: info.members.length,
+      schedule: info.schedule.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")}, ${Math.round(units.in_(r.totalLength, "ft") * 10) / 10} ft in all`),
+      cutList: info.cutList.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")} @ ${Math.round(units.in_(r.length, "in") * 8) / 8} in.`),
+      findings: info.findings.map((f) => `${f.severity}: ${f.message}`),
+    });
+    if (!info.complete) {
+      ctx.label("Floor framing incomplete: see the findings");
+      return;
+    }
+
+    // 3. The NDS edition: only a model with no NDS record gets the SAMPLE one.
+    const before = structural.ndsCodeOfRecord(ctx);
+    if (!before.ok && before.state === "missing") {
+      ctx.edit({
+        type: "record_determination", determinationId: "det-code-structural-nds-sample", subject: { kind: "model" }, key: "code_of_record.structural.nds",
+        title: "Structural Code of Record — NDS 2018 (SAMPLE)", value: "NDS 2018",
+        inputs: [{ key: "instrument", value: "NDS" }, { key: "edition", value: "2018" }, { key: "source_reference", value: "SAMPLE record for the wood floor example; replace with the project's adoption record" }],
+        reasoning: "SAMPLE record so the example runs on a model with no NDS Code of Record. Not an adoption finding.",
+        decidedBy: "Example script", decidedAt: "2026-12-23T00:00:00Z", edition: "2018", confidence: "low",
+      });
+    }
+    const j1 = info.members.find((m) => m.role === "joist" && m.key.startsWith("J1:"));
+    if (!j1) throw new Error("expected joist J1");
+    // 10 psf dead and 40 psf live on 16 in. of floor. SAMPLE design values.
+    const design = structural.designFloorMember(ctx, {
+      framing, member: j1.key,
+      load_source: "SAMPLE: 10 psf dead, 40 psf live, 16 in. tributary width",
+      material: "sawn_lumber", dead_plf: 13.33, live_plf: 53.33,
+      fb_psi: 900, fv_psi: 180, fc_perp_psi: 625, e_psi: 1_600_000, emin_psi: 580_000,
+      design_value_source: "SAMPLE numbers for the worked example, not a real species or grade",
+      size_factor: 1.1, repetitive_member: true, compression_edge: "continuously_braced",
+      live_deflection_limit: 360, total_deflection_limit: 240,
+    });
+    ctx.report("3. J1 design", { member: design.memberKey, status: design.status, governing: design.governing, maxUtilisation: design.maxUtilisation, missing: design.missing, fromTheFraming: { spanFt: design.input.span_ft, bearingIn: design.input.bearing_length_in } });
+
+    // 4. Save the design and the framing, then read them back.
+    if (design.status !== "incomplete") structural.saveWoodDesign(ctx, design, { revision: "A", savedAt: "2026-12-23" });
+    const saved = structural.saveFloorFraming(ctx, framing);
+    const after = structural.floorFraming(ctx, framing);
+    ctx.report("4. Saved", {
+      parts: saved.parts.length, saved: after.saved, stale: after.stale,
+      designs: structural.woodDesigns(ctx, framing).map((d) => ({ member: d.memberKey, status: d.status, codeOfRecord: d.codeOfRecord, stale: d.stale })),
+    });
+    ctx.label(`Floor framed: ${info.members.length} members saved as parts; J1 ${design.status}. Sample values, not for construction.`);
+  },
+});
+```
+
+</details>
+
+## structural.floorFraming
+
+Read a floor's framing as it is now, by framing set id or floor id: members with stable ids, keys, roles, sizes, lengths, what each end bears on and its span; the schedule by role and size; the cut list (one piece per ply); the floor's holes with their header and trimmer plies; findings; whether it is complete, saved and stale. Read only.
+
+```ts
+floorFraming(ctx: ScriptContext, idOrFloor: string): FloorFramingInfo
+```
+
+Topics: structural, wood, floor framing, schedule, cut list, quantities, members, findings, complete, stale
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Wood floor framing for a small upper floor with a stair hole: framed from
+ * what an engineer states, checked, saved as parts and inspected, with one
+ * joist designed under the project's NDS Code of Record.
+ *
+ * A 16 ft x 12 ft deck on Level 2 (12 ft up) bears on two 2x6 walls and a
+ * 3-2x10 girder on 4x4 posts at mid-span. A 4 ft x 3 ft hole is cut in the deck.
+ *
+ * 1. Frame the floor (structural.frameFloor). It stores only the joist stock,
+ *    spacing and direction, the walls the joists bear on, the girder and its
+ *    posts, the plies at holes and the blocking: nothing is inferred. Rims,
+ *    bands, joists, the hole's headers and trimmers, the tail joists, the
+ *    girder plies, the posts and the blocking are worked out from the floor.
+ * 2. Inspect it (structural.floorFraming): members with stable ids, the
+ *    schedule, the cut list and what could not be framed.
+ * 3. Design J1 (structural.designFloorMember) with struct.wood_floor_member:
+ *    the span and bearing come from the framing; the loads and the design
+ *    values are the engineer's. It runs only under a confirmed NDS 2018 Code
+ *    of Record. On a model with none, this example records a SAMPLE one; on a
+ *    real project the engineer confirms the edition and its source.
+ * 4. Save the design and the framing (structural.saveWoodDesign,
+ *    structural.saveFloorFraming), then read both back.
+ *
+ * The design values are SAMPLE numbers, not a real species and grade, and the
+ * loads are synthetic. Compare every result with the project's own calculations.
+ *
+ * Run it: `npm run example -- wood-floor-framing`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "slab", "beam", "component", "part", "struct.wood_design_record", "determination"] },
+  parameters: {},
+  notes: { publicNote: "Frame a 16 ft x 12 ft upper floor in wood round a stair hole, on two walls and a girder on posts; design one joist under the NDS 2018 Code of Record and save the framing as parts. Sample values; not for construction." },
+  run(ctx) {
+    // Away from anything else, so it also runs on a model that already has a building (the Showcase).
+    const at = (x: number, y: number) => ({ x: ft(1000 + x), y: ft(-380 + y) });
+    const l1 = building.level(ctx, { name: "FF Level 1", elevation: ft(0) });
+    const l2 = building.level(ctx, { name: "FF Level 2", elevation: ft(12) });
+    // The walls' tops are the joists' underside: 12 ft less the 3/4 in. deck and the 9-1/4 in. 2x10.
+    const wall = (xIn: number) => building.wall(ctx, { level: l1, from: { x: inch(12_000 + xIn), y: ft(-380) }, to: { x: inch(12_000 + xIn), y: ft(-368) }, thickness: inch(5.5), height: inch(134) });
+    const west = wall(2.75);
+    const east = wall(192 - 2.75);
+    const floor = building.floor(ctx, {
+      level: l2, thickness: inch(0.75),
+      points: [at(0, 0), at(16, 0), at(16, 12), at(0, 12)],
+      holes: [[at(10, 4), at(10, 7), at(14, 7), at(14, 4)]],
+    });
+
+    // 1. The engineer's framing.
+    const framing = structural.frameFloor(ctx, {
+      floor, joistSize: "2x10", spacing: inch(16), direction: 0, supports: [west, east],
+      girders: [{ id: "G1", through: at(8, 6), size: "3-2x10", posts: [ft(0), ft(6), ft(12)], postSize: "4x4", postBaseBelowJoists: inch(143.25) }],
+      headerPlies: 2, trimmerPlies: 2, blockingAtSupports: true,
+    });
+
+    // 2. What it framed.
+    const info = structural.floorFraming(ctx, framing);
+    ctx.report("2. Floor framing", {
+      complete: info.complete,
+      members: info.members.length,
+      schedule: info.schedule.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")}, ${Math.round(units.in_(r.totalLength, "ft") * 10) / 10} ft in all`),
+      cutList: info.cutList.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")} @ ${Math.round(units.in_(r.length, "in") * 8) / 8} in.`),
+      findings: info.findings.map((f) => `${f.severity}: ${f.message}`),
+    });
+    if (!info.complete) {
+      ctx.label("Floor framing incomplete: see the findings");
+      return;
+    }
+
+    // 3. The NDS edition: only a model with no NDS record gets the SAMPLE one.
+    const before = structural.ndsCodeOfRecord(ctx);
+    if (!before.ok && before.state === "missing") {
+      ctx.edit({
+        type: "record_determination", determinationId: "det-code-structural-nds-sample", subject: { kind: "model" }, key: "code_of_record.structural.nds",
+        title: "Structural Code of Record — NDS 2018 (SAMPLE)", value: "NDS 2018",
+        inputs: [{ key: "instrument", value: "NDS" }, { key: "edition", value: "2018" }, { key: "source_reference", value: "SAMPLE record for the wood floor example; replace with the project's adoption record" }],
+        reasoning: "SAMPLE record so the example runs on a model with no NDS Code of Record. Not an adoption finding.",
+        decidedBy: "Example script", decidedAt: "2026-12-23T00:00:00Z", edition: "2018", confidence: "low",
+      });
+    }
+    const j1 = info.members.find((m) => m.role === "joist" && m.key.startsWith("J1:"));
+    if (!j1) throw new Error("expected joist J1");
+    // 10 psf dead and 40 psf live on 16 in. of floor. SAMPLE design values.
+    const design = structural.designFloorMember(ctx, {
+      framing, member: j1.key,
+      load_source: "SAMPLE: 10 psf dead, 40 psf live, 16 in. tributary width",
+      material: "sawn_lumber", dead_plf: 13.33, live_plf: 53.33,
+      fb_psi: 900, fv_psi: 180, fc_perp_psi: 625, e_psi: 1_600_000, emin_psi: 580_000,
+      design_value_source: "SAMPLE numbers for the worked example, not a real species or grade",
+      size_factor: 1.1, repetitive_member: true, compression_edge: "continuously_braced",
+      live_deflection_limit: 360, total_deflection_limit: 240,
+    });
+    ctx.report("3. J1 design", { member: design.memberKey, status: design.status, governing: design.governing, maxUtilisation: design.maxUtilisation, missing: design.missing, fromTheFraming: { spanFt: design.input.span_ft, bearingIn: design.input.bearing_length_in } });
+
+    // 4. Save the design and the framing, then read them back.
+    if (design.status !== "incomplete") structural.saveWoodDesign(ctx, design, { revision: "A", savedAt: "2026-12-23" });
+    const saved = structural.saveFloorFraming(ctx, framing);
+    const after = structural.floorFraming(ctx, framing);
+    ctx.report("4. Saved", {
+      parts: saved.parts.length, saved: after.saved, stale: after.stale,
+      designs: structural.woodDesigns(ctx, framing).map((d) => ({ member: d.memberKey, status: d.status, codeOfRecord: d.codeOfRecord, stale: d.stale })),
+    });
+    ctx.label(`Floor framed: ${info.members.length} members saved as parts; J1 ${design.status}. Sample values, not for construction.`);
+  },
+});
+```
+
+</details>
+
+## structural.saveFloorFraming
+
+Save a floor's derived framing as parts, one per member under its stable id, classed struct.framing_part and tagged with its set and member key. Refused in words for incomplete framing or a duplicate set. Saving again replaces only this set's own parts, so an unchanged floor saved twice gives the same parts; other elements are never touched. The set then draws nothing of its own and is reported stale when the floor, its supports or its settings change.
+
+```ts
+saveFloorFraming(ctx: ScriptContext, idOrFloor: string): { readonly parts: readonly string[]; readonly replaced: number }
+```
+
+Topics: structural, wood, floor framing, save, parts, idempotent, stale
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Wood floor framing for a small upper floor with a stair hole: framed from
+ * what an engineer states, checked, saved as parts and inspected, with one
+ * joist designed under the project's NDS Code of Record.
+ *
+ * A 16 ft x 12 ft deck on Level 2 (12 ft up) bears on two 2x6 walls and a
+ * 3-2x10 girder on 4x4 posts at mid-span. A 4 ft x 3 ft hole is cut in the deck.
+ *
+ * 1. Frame the floor (structural.frameFloor). It stores only the joist stock,
+ *    spacing and direction, the walls the joists bear on, the girder and its
+ *    posts, the plies at holes and the blocking: nothing is inferred. Rims,
+ *    bands, joists, the hole's headers and trimmers, the tail joists, the
+ *    girder plies, the posts and the blocking are worked out from the floor.
+ * 2. Inspect it (structural.floorFraming): members with stable ids, the
+ *    schedule, the cut list and what could not be framed.
+ * 3. Design J1 (structural.designFloorMember) with struct.wood_floor_member:
+ *    the span and bearing come from the framing; the loads and the design
+ *    values are the engineer's. It runs only under a confirmed NDS 2018 Code
+ *    of Record. On a model with none, this example records a SAMPLE one; on a
+ *    real project the engineer confirms the edition and its source.
+ * 4. Save the design and the framing (structural.saveWoodDesign,
+ *    structural.saveFloorFraming), then read both back.
+ *
+ * The design values are SAMPLE numbers, not a real species and grade, and the
+ * loads are synthetic. Compare every result with the project's own calculations.
+ *
+ * Run it: `npm run example -- wood-floor-framing`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "slab", "beam", "component", "part", "struct.wood_design_record", "determination"] },
+  parameters: {},
+  notes: { publicNote: "Frame a 16 ft x 12 ft upper floor in wood round a stair hole, on two walls and a girder on posts; design one joist under the NDS 2018 Code of Record and save the framing as parts. Sample values; not for construction." },
+  run(ctx) {
+    // Away from anything else, so it also runs on a model that already has a building (the Showcase).
+    const at = (x: number, y: number) => ({ x: ft(1000 + x), y: ft(-380 + y) });
+    const l1 = building.level(ctx, { name: "FF Level 1", elevation: ft(0) });
+    const l2 = building.level(ctx, { name: "FF Level 2", elevation: ft(12) });
+    // The walls' tops are the joists' underside: 12 ft less the 3/4 in. deck and the 9-1/4 in. 2x10.
+    const wall = (xIn: number) => building.wall(ctx, { level: l1, from: { x: inch(12_000 + xIn), y: ft(-380) }, to: { x: inch(12_000 + xIn), y: ft(-368) }, thickness: inch(5.5), height: inch(134) });
+    const west = wall(2.75);
+    const east = wall(192 - 2.75);
+    const floor = building.floor(ctx, {
+      level: l2, thickness: inch(0.75),
+      points: [at(0, 0), at(16, 0), at(16, 12), at(0, 12)],
+      holes: [[at(10, 4), at(10, 7), at(14, 7), at(14, 4)]],
+    });
+
+    // 1. The engineer's framing.
+    const framing = structural.frameFloor(ctx, {
+      floor, joistSize: "2x10", spacing: inch(16), direction: 0, supports: [west, east],
+      girders: [{ id: "G1", through: at(8, 6), size: "3-2x10", posts: [ft(0), ft(6), ft(12)], postSize: "4x4", postBaseBelowJoists: inch(143.25) }],
+      headerPlies: 2, trimmerPlies: 2, blockingAtSupports: true,
+    });
+
+    // 2. What it framed.
+    const info = structural.floorFraming(ctx, framing);
+    ctx.report("2. Floor framing", {
+      complete: info.complete,
+      members: info.members.length,
+      schedule: info.schedule.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")}, ${Math.round(units.in_(r.totalLength, "ft") * 10) / 10} ft in all`),
+      cutList: info.cutList.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")} @ ${Math.round(units.in_(r.length, "in") * 8) / 8} in.`),
+      findings: info.findings.map((f) => `${f.severity}: ${f.message}`),
+    });
+    if (!info.complete) {
+      ctx.label("Floor framing incomplete: see the findings");
+      return;
+    }
+
+    // 3. The NDS edition: only a model with no NDS record gets the SAMPLE one.
+    const before = structural.ndsCodeOfRecord(ctx);
+    if (!before.ok && before.state === "missing") {
+      ctx.edit({
+        type: "record_determination", determinationId: "det-code-structural-nds-sample", subject: { kind: "model" }, key: "code_of_record.structural.nds",
+        title: "Structural Code of Record — NDS 2018 (SAMPLE)", value: "NDS 2018",
+        inputs: [{ key: "instrument", value: "NDS" }, { key: "edition", value: "2018" }, { key: "source_reference", value: "SAMPLE record for the wood floor example; replace with the project's adoption record" }],
+        reasoning: "SAMPLE record so the example runs on a model with no NDS Code of Record. Not an adoption finding.",
+        decidedBy: "Example script", decidedAt: "2026-12-23T00:00:00Z", edition: "2018", confidence: "low",
+      });
+    }
+    const j1 = info.members.find((m) => m.role === "joist" && m.key.startsWith("J1:"));
+    if (!j1) throw new Error("expected joist J1");
+    // 10 psf dead and 40 psf live on 16 in. of floor. SAMPLE design values.
+    const design = structural.designFloorMember(ctx, {
+      framing, member: j1.key,
+      load_source: "SAMPLE: 10 psf dead, 40 psf live, 16 in. tributary width",
+      material: "sawn_lumber", dead_plf: 13.33, live_plf: 53.33,
+      fb_psi: 900, fv_psi: 180, fc_perp_psi: 625, e_psi: 1_600_000, emin_psi: 580_000,
+      design_value_source: "SAMPLE numbers for the worked example, not a real species or grade",
+      size_factor: 1.1, repetitive_member: true, compression_edge: "continuously_braced",
+      live_deflection_limit: 360, total_deflection_limit: 240,
+    });
+    ctx.report("3. J1 design", { member: design.memberKey, status: design.status, governing: design.governing, maxUtilisation: design.maxUtilisation, missing: design.missing, fromTheFraming: { spanFt: design.input.span_ft, bearingIn: design.input.bearing_length_in } });
+
+    // 4. Save the design and the framing, then read them back.
+    if (design.status !== "incomplete") structural.saveWoodDesign(ctx, design, { revision: "A", savedAt: "2026-12-23" });
+    const saved = structural.saveFloorFraming(ctx, framing);
+    const after = structural.floorFraming(ctx, framing);
+    ctx.report("4. Saved", {
+      parts: saved.parts.length, saved: after.saved, stale: after.stale,
+      designs: structural.woodDesigns(ctx, framing).map((d) => ({ member: d.memberKey, status: d.status, codeOfRecord: d.codeOfRecord, stale: d.stale })),
+    });
+    ctx.label(`Floor framed: ${info.members.length} members saved as parts; J1 ${design.status}. Sample values, not for construction.`);
+  },
+});
+```
+
+</details>
+
+## structural.unsaveFloorFraming
+
+Turn saved floor framing back into derived framing: deletes only the parts saved from this framing set and clears its saved record.
+
+```ts
+unsaveFloorFraming(ctx: ScriptContext, idOrFloor: string): { readonly deleted: number }
+```
+
+Topics: structural, wood, floor framing, unsave, derived, parts
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Wood floor framing for a small upper floor with a stair hole: framed from
+ * what an engineer states, checked, saved as parts and inspected, with one
+ * joist designed under the project's NDS Code of Record.
+ *
+ * A 16 ft x 12 ft deck on Level 2 (12 ft up) bears on two 2x6 walls and a
+ * 3-2x10 girder on 4x4 posts at mid-span. A 4 ft x 3 ft hole is cut in the deck.
+ *
+ * 1. Frame the floor (structural.frameFloor). It stores only the joist stock,
+ *    spacing and direction, the walls the joists bear on, the girder and its
+ *    posts, the plies at holes and the blocking: nothing is inferred. Rims,
+ *    bands, joists, the hole's headers and trimmers, the tail joists, the
+ *    girder plies, the posts and the blocking are worked out from the floor.
+ * 2. Inspect it (structural.floorFraming): members with stable ids, the
+ *    schedule, the cut list and what could not be framed.
+ * 3. Design J1 (structural.designFloorMember) with struct.wood_floor_member:
+ *    the span and bearing come from the framing; the loads and the design
+ *    values are the engineer's. It runs only under a confirmed NDS 2018 Code
+ *    of Record. On a model with none, this example records a SAMPLE one; on a
+ *    real project the engineer confirms the edition and its source.
+ * 4. Save the design and the framing (structural.saveWoodDesign,
+ *    structural.saveFloorFraming), then read both back.
+ *
+ * The design values are SAMPLE numbers, not a real species and grade, and the
+ * loads are synthetic. Compare every result with the project's own calculations.
+ *
+ * Run it: `npm run example -- wood-floor-framing`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "slab", "beam", "component", "part", "struct.wood_design_record", "determination"] },
+  parameters: {},
+  notes: { publicNote: "Frame a 16 ft x 12 ft upper floor in wood round a stair hole, on two walls and a girder on posts; design one joist under the NDS 2018 Code of Record and save the framing as parts. Sample values; not for construction." },
+  run(ctx) {
+    // Away from anything else, so it also runs on a model that already has a building (the Showcase).
+    const at = (x: number, y: number) => ({ x: ft(1000 + x), y: ft(-380 + y) });
+    const l1 = building.level(ctx, { name: "FF Level 1", elevation: ft(0) });
+    const l2 = building.level(ctx, { name: "FF Level 2", elevation: ft(12) });
+    // The walls' tops are the joists' underside: 12 ft less the 3/4 in. deck and the 9-1/4 in. 2x10.
+    const wall = (xIn: number) => building.wall(ctx, { level: l1, from: { x: inch(12_000 + xIn), y: ft(-380) }, to: { x: inch(12_000 + xIn), y: ft(-368) }, thickness: inch(5.5), height: inch(134) });
+    const west = wall(2.75);
+    const east = wall(192 - 2.75);
+    const floor = building.floor(ctx, {
+      level: l2, thickness: inch(0.75),
+      points: [at(0, 0), at(16, 0), at(16, 12), at(0, 12)],
+      holes: [[at(10, 4), at(10, 7), at(14, 7), at(14, 4)]],
+    });
+
+    // 1. The engineer's framing.
+    const framing = structural.frameFloor(ctx, {
+      floor, joistSize: "2x10", spacing: inch(16), direction: 0, supports: [west, east],
+      girders: [{ id: "G1", through: at(8, 6), size: "3-2x10", posts: [ft(0), ft(6), ft(12)], postSize: "4x4", postBaseBelowJoists: inch(143.25) }],
+      headerPlies: 2, trimmerPlies: 2, blockingAtSupports: true,
+    });
+
+    // 2. What it framed.
+    const info = structural.floorFraming(ctx, framing);
+    ctx.report("2. Floor framing", {
+      complete: info.complete,
+      members: info.members.length,
+      schedule: info.schedule.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")}, ${Math.round(units.in_(r.totalLength, "ft") * 10) / 10} ft in all`),
+      cutList: info.cutList.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")} @ ${Math.round(units.in_(r.length, "in") * 8) / 8} in.`),
+      findings: info.findings.map((f) => `${f.severity}: ${f.message}`),
+    });
+    if (!info.complete) {
+      ctx.label("Floor framing incomplete: see the findings");
+      return;
+    }
+
+    // 3. The NDS edition: only a model with no NDS record gets the SAMPLE one.
+    const before = structural.ndsCodeOfRecord(ctx);
+    if (!before.ok && before.state === "missing") {
+      ctx.edit({
+        type: "record_determination", determinationId: "det-code-structural-nds-sample", subject: { kind: "model" }, key: "code_of_record.structural.nds",
+        title: "Structural Code of Record — NDS 2018 (SAMPLE)", value: "NDS 2018",
+        inputs: [{ key: "instrument", value: "NDS" }, { key: "edition", value: "2018" }, { key: "source_reference", value: "SAMPLE record for the wood floor example; replace with the project's adoption record" }],
+        reasoning: "SAMPLE record so the example runs on a model with no NDS Code of Record. Not an adoption finding.",
+        decidedBy: "Example script", decidedAt: "2026-12-23T00:00:00Z", edition: "2018", confidence: "low",
+      });
+    }
+    const j1 = info.members.find((m) => m.role === "joist" && m.key.startsWith("J1:"));
+    if (!j1) throw new Error("expected joist J1");
+    // 10 psf dead and 40 psf live on 16 in. of floor. SAMPLE design values.
+    const design = structural.designFloorMember(ctx, {
+      framing, member: j1.key,
+      load_source: "SAMPLE: 10 psf dead, 40 psf live, 16 in. tributary width",
+      material: "sawn_lumber", dead_plf: 13.33, live_plf: 53.33,
+      fb_psi: 900, fv_psi: 180, fc_perp_psi: 625, e_psi: 1_600_000, emin_psi: 580_000,
+      design_value_source: "SAMPLE numbers for the worked example, not a real species or grade",
+      size_factor: 1.1, repetitive_member: true, compression_edge: "continuously_braced",
+      live_deflection_limit: 360, total_deflection_limit: 240,
+    });
+    ctx.report("3. J1 design", { member: design.memberKey, status: design.status, governing: design.governing, maxUtilisation: design.maxUtilisation, missing: design.missing, fromTheFraming: { spanFt: design.input.span_ft, bearingIn: design.input.bearing_length_in } });
+
+    // 4. Save the design and the framing, then read them back.
+    if (design.status !== "incomplete") structural.saveWoodDesign(ctx, design, { revision: "A", savedAt: "2026-12-23" });
+    const saved = structural.saveFloorFraming(ctx, framing);
+    const after = structural.floorFraming(ctx, framing);
+    ctx.report("4. Saved", {
+      parts: saved.parts.length, saved: after.saved, stale: after.stale,
+      designs: structural.woodDesigns(ctx, framing).map((d) => ({ member: d.memberKey, status: d.status, codeOfRecord: d.codeOfRecord, stale: d.stale })),
+    });
+    ctx.label(`Floor framed: ${info.members.length} members saved as parts; J1 ${design.status}. Sample values, not for construction.`);
+  },
+});
+```
+
+</details>
+
+## structural.designFloorMember
+
+Check one sawn floor member (joist, tail joist, trimmer, header ply or girder ply) as a simply supported beam with struct.wood_floor_member (struct.wood_beam: bending with beam stability, shear, bearing and deflection; 2018 NDS ASD). The framing gives the span between bearing centres, plies, size and bearing length (leave them out); give the loads in plf with load_source, the design values with design_value_source, size_factor, repetitive_member, compression_edge and the deflection limits. A built-up member (a doubled joist, a header, trimmer or girder) is designed whole from any of its plies: state the whole member's loads. Where the framing gives an end no bearing length (hung in a hanger, or a girder end on a wall or beam), state bearing_length_in for it: the shorter of that and the framing's own seat governs, and without it the design is incomplete. A member with an end on nothing is refused. Hangers are not designed. Engineered joists are refused: their capacities come from the maker's report. The NDS edition is the project's confirmed Code of Record, 2018 only; 2024, a draft or none leaves it incomplete and says why. Changes nothing; save it with structural.saveWoodDesign.
+
+```ts
+designFloorMember(ctx: ScriptContext, spec: FloorMemberDesignSpec): FloorMemberDesignInfo
+```
+
+Topics: structural, wood, floor framing, joist, header, trimmer, girder, design, check, NDS, bending, shear, bearing, deflection, struct.wood_floor_member
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Wood floor framing for a small upper floor with a stair hole: framed from
+ * what an engineer states, checked, saved as parts and inspected, with one
+ * joist designed under the project's NDS Code of Record.
+ *
+ * A 16 ft x 12 ft deck on Level 2 (12 ft up) bears on two 2x6 walls and a
+ * 3-2x10 girder on 4x4 posts at mid-span. A 4 ft x 3 ft hole is cut in the deck.
+ *
+ * 1. Frame the floor (structural.frameFloor). It stores only the joist stock,
+ *    spacing and direction, the walls the joists bear on, the girder and its
+ *    posts, the plies at holes and the blocking: nothing is inferred. Rims,
+ *    bands, joists, the hole's headers and trimmers, the tail joists, the
+ *    girder plies, the posts and the blocking are worked out from the floor.
+ * 2. Inspect it (structural.floorFraming): members with stable ids, the
+ *    schedule, the cut list and what could not be framed.
+ * 3. Design J1 (structural.designFloorMember) with struct.wood_floor_member:
+ *    the span and bearing come from the framing; the loads and the design
+ *    values are the engineer's. It runs only under a confirmed NDS 2018 Code
+ *    of Record. On a model with none, this example records a SAMPLE one; on a
+ *    real project the engineer confirms the edition and its source.
+ * 4. Save the design and the framing (structural.saveWoodDesign,
+ *    structural.saveFloorFraming), then read both back.
+ *
+ * The design values are SAMPLE numbers, not a real species and grade, and the
+ * loads are synthetic. Compare every result with the project's own calculations.
+ *
+ * Run it: `npm run example -- wood-floor-framing`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "slab", "beam", "component", "part", "struct.wood_design_record", "determination"] },
+  parameters: {},
+  notes: { publicNote: "Frame a 16 ft x 12 ft upper floor in wood round a stair hole, on two walls and a girder on posts; design one joist under the NDS 2018 Code of Record and save the framing as parts. Sample values; not for construction." },
+  run(ctx) {
+    // Away from anything else, so it also runs on a model that already has a building (the Showcase).
+    const at = (x: number, y: number) => ({ x: ft(1000 + x), y: ft(-380 + y) });
+    const l1 = building.level(ctx, { name: "FF Level 1", elevation: ft(0) });
+    const l2 = building.level(ctx, { name: "FF Level 2", elevation: ft(12) });
+    // The walls' tops are the joists' underside: 12 ft less the 3/4 in. deck and the 9-1/4 in. 2x10.
+    const wall = (xIn: number) => building.wall(ctx, { level: l1, from: { x: inch(12_000 + xIn), y: ft(-380) }, to: { x: inch(12_000 + xIn), y: ft(-368) }, thickness: inch(5.5), height: inch(134) });
+    const west = wall(2.75);
+    const east = wall(192 - 2.75);
+    const floor = building.floor(ctx, {
+      level: l2, thickness: inch(0.75),
+      points: [at(0, 0), at(16, 0), at(16, 12), at(0, 12)],
+      holes: [[at(10, 4), at(10, 7), at(14, 7), at(14, 4)]],
+    });
+
+    // 1. The engineer's framing.
+    const framing = structural.frameFloor(ctx, {
+      floor, joistSize: "2x10", spacing: inch(16), direction: 0, supports: [west, east],
+      girders: [{ id: "G1", through: at(8, 6), size: "3-2x10", posts: [ft(0), ft(6), ft(12)], postSize: "4x4", postBaseBelowJoists: inch(143.25) }],
+      headerPlies: 2, trimmerPlies: 2, blockingAtSupports: true,
+    });
+
+    // 2. What it framed.
+    const info = structural.floorFraming(ctx, framing);
+    ctx.report("2. Floor framing", {
+      complete: info.complete,
+      members: info.members.length,
+      schedule: info.schedule.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")}, ${Math.round(units.in_(r.totalLength, "ft") * 10) / 10} ft in all`),
+      cutList: info.cutList.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")} @ ${Math.round(units.in_(r.length, "in") * 8) / 8} in.`),
+      findings: info.findings.map((f) => `${f.severity}: ${f.message}`),
+    });
+    if (!info.complete) {
+      ctx.label("Floor framing incomplete: see the findings");
+      return;
+    }
+
+    // 3. The NDS edition: only a model with no NDS record gets the SAMPLE one.
+    const before = structural.ndsCodeOfRecord(ctx);
+    if (!before.ok && before.state === "missing") {
+      ctx.edit({
+        type: "record_determination", determinationId: "det-code-structural-nds-sample", subject: { kind: "model" }, key: "code_of_record.structural.nds",
+        title: "Structural Code of Record — NDS 2018 (SAMPLE)", value: "NDS 2018",
+        inputs: [{ key: "instrument", value: "NDS" }, { key: "edition", value: "2018" }, { key: "source_reference", value: "SAMPLE record for the wood floor example; replace with the project's adoption record" }],
+        reasoning: "SAMPLE record so the example runs on a model with no NDS Code of Record. Not an adoption finding.",
+        decidedBy: "Example script", decidedAt: "2026-12-23T00:00:00Z", edition: "2018", confidence: "low",
+      });
+    }
+    const j1 = info.members.find((m) => m.role === "joist" && m.key.startsWith("J1:"));
+    if (!j1) throw new Error("expected joist J1");
+    // 10 psf dead and 40 psf live on 16 in. of floor. SAMPLE design values.
+    const design = structural.designFloorMember(ctx, {
+      framing, member: j1.key,
+      load_source: "SAMPLE: 10 psf dead, 40 psf live, 16 in. tributary width",
+      material: "sawn_lumber", dead_plf: 13.33, live_plf: 53.33,
+      fb_psi: 900, fv_psi: 180, fc_perp_psi: 625, e_psi: 1_600_000, emin_psi: 580_000,
+      design_value_source: "SAMPLE numbers for the worked example, not a real species or grade",
+      size_factor: 1.1, repetitive_member: true, compression_edge: "continuously_braced",
+      live_deflection_limit: 360, total_deflection_limit: 240,
+    });
+    ctx.report("3. J1 design", { member: design.memberKey, status: design.status, governing: design.governing, maxUtilisation: design.maxUtilisation, missing: design.missing, fromTheFraming: { spanFt: design.input.span_ft, bearingIn: design.input.bearing_length_in } });
+
+    // 4. Save the design and the framing, then read them back.
+    if (design.status !== "incomplete") structural.saveWoodDesign(ctx, design, { revision: "A", savedAt: "2026-12-23" });
+    const saved = structural.saveFloorFraming(ctx, framing);
+    const after = structural.floorFraming(ctx, framing);
+    ctx.report("4. Saved", {
+      parts: saved.parts.length, saved: after.saved, stale: after.stale,
+      designs: structural.woodDesigns(ctx, framing).map((d) => ({ member: d.memberKey, status: d.status, codeOfRecord: d.codeOfRecord, stale: d.stale })),
+    });
+    ctx.label(`Floor framed: ${info.members.length} members saved as parts; J1 ${design.status}. Sample values, not for construction.`);
+  },
+});
+```
+
+</details>
+
 ## structural.ndsCodeOfRecord
 
 The project's NDS Code of Record as the wood designs read it: the one confirmed code_of_record.structural.nds record, its edition and its source. designed says whether the header and stud designs run for that edition (NDS 2018 only; NDS 2024 is recorded but refused, never run with 2018 provisions), and reason says why not. A missing, draft or doubled record is ok: false with its reason. Read only.
@@ -1514,10 +2154,10 @@ export default defineScript({
 
 ## structural.saveWoodDesign
 
-Save a header or stud design as a struct.wood_design_record beside the framing. The command runs the calc again on the stored input and keeps what it finds, refuses an incomplete design, one whose geometry no longer matches the framing, and one whose NDS edition or source is not the project's confirmed NDS Code of Record, keeps which record it ran under, and replaces an earlier record for the same member. It never changes the framing. Give a revision label. Returns the record id.
+Save a header, stud or floor member design as a struct.wood_design_record beside the framing. The command runs the calc again on the stored input and keeps what it finds, refuses an incomplete design, one whose geometry no longer matches the framing, and one whose NDS edition or source is not the project's confirmed NDS Code of Record, keeps which record it ran under, and replaces an earlier record for the same member. It never changes the framing. Give a revision label. Returns the record id.
 
 ```ts
-saveWoodDesign(ctx: ScriptContext, design: WallHeaderDesignInfo | WallStudDesignInfo, opts: { readonly revision: string; readonly savedAt?: string }): string
+saveWoodDesign(ctx: ScriptContext, design: WallHeaderDesignInfo | WallStudDesignInfo | FloorMemberDesignInfo, opts: { readonly revision: string; readonly savedAt?: string }): string
 ```
 
 Topics: structural, wood, header, stud, design, save, record, stale, revision

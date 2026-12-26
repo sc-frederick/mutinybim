@@ -2147,7 +2147,8 @@ Every single edit a script may send with `ctx.edit`, read from the kernel's own 
 - id: string
 - framingId: string
 - openingId: string | null
-- member: "header"|"stud"
+- member: "header"|"stud"|"floor_member"
+- memberKey?: string
 - input: object
 - savedAt: string
 - revision: string

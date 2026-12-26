@@ -121,7 +121,7 @@ export function elementsOf(ctx: ScriptContext): Readonly<Record<string, BimEleme
   const working = onWorkingIfAny(ctx, (m: ModelState) => m.elements);
   if (working) return working;
   const out: Record<string, BimElement> = {};
-  for (const kind of ["wall", "opening", "component", "part", "struct.wood_design_record"]) {
+  for (const kind of ["wall", "opening", "component", "part", "struct.wood_design_record", "slab", "beam", "level", "determination"]) {
     try {
       for (const el of ctx.model.ofKind(kind)) out[el.id] = el;
     } catch {

@@ -30,7 +30,7 @@ describe("Showcase S-608: wood header and stud design", () => {
   const findings = (m: ModelState) => withModelStatePacks(m, () => {
     const engine = new LintEngine();
     engine.build(m, []);
-    return engine.check({ config: DEFAULT_LINT_CONFIG }).filter((f) => f.rule === WOOD_DESIGN_REVIEW_RULE_ID).map((f) => `${f.severity}: ${f.message}`);
+    return engine.check({ config: DEFAULT_LINT_CONFIG }).filter((f) => f.rule === WOOD_DESIGN_REVIEW_RULE_ID && f.elementIds.includes(ids.framing)).map((f) => `${f.severity}: ${f.message}`);
   });
   const edit = (m: ModelState, command: Command): ModelState => {
     // As a current model server takes it.

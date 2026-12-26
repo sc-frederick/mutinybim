@@ -175,6 +175,8 @@ describe("the catalogue", () => {
       "struct.spread_footing",
       "struct.wall_footing",
       "struct.wood_beam",
+      // Wood floor members, from the floor framing, NDS 2018 only.
+      "struct.wood_floor_member",
       // Wood header selection and stud compression, NDS 2018 only, from the project's NDS Code of Record.
       "struct.wood_header_design",
       "struct.wood_stud",
