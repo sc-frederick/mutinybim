@@ -11,11 +11,13 @@ import { isStaleChunkError } from './editor/contributions/chunk-error'
  * that it loads the module and renders it. Any bundler that splits on
  * `import()` gives it its own chunk.
  */
-export interface ClientOnlyOptions {
+export interface ClientOnlyOptions<P extends object = object> {
   /** Always false: these parts never render on the server. */
   readonly ssr?: false
   /** Shown until the part has loaded. */
   readonly loading?: () => ReactNode
+  /** For a mounted tool with its own request state, return how to dismiss the active request, or null while idle. */
+  readonly activeRequest?: (props: P) => (() => void) | null
 }
 
 type Loaded<P> = ComponentType<P> | { readonly default: ComponentType<P> }
@@ -73,11 +75,12 @@ function requested(props: Closable & { readonly open?: boolean; readonly pending
 // can be a dialog or an overlay with no place of its own, hence a message. Each
 // failure gets its own component: React would keep a shared one mounted across a
 // failed retry, and the message would not come back.
-function failedTool(retry: () => void) {
-  return function FailedTool(props: Closable) {
+function failedTool<P extends object>(retry: () => void, activeRequest: ClientOnlyOptions<P>['activeRequest']) {
+  const isOpen = (props: P) => activeRequest ? activeRequest(props) !== null : requested(props as Closable)
+  return function FailedTool(props: P) {
     const latest = useRef(props)
     useEffect(() => {
-      const opening = !requested(latest.current) && requested(props)
+      const opening = !isOpen(latest.current) && isOpen(props)
       latest.current = props
       if (!opening || !failedParts.delete(retry)) return
       if (failedParts.size === 0) toast.dismiss(messageId())
@@ -85,7 +88,11 @@ function failedTool(retry: () => void) {
     })
     useEffect(() => {
       const close = () => {
-        const { onOpenChange, onClose, onCancel } = latest.current
+        if (activeRequest) {
+          activeRequest(latest.current)?.()
+          return
+        }
+        const { onOpenChange, onClose, onCancel } = latest.current as Closable
         if (onOpenChange) onOpenChange(false)
         else (onClose ?? onCancel)?.()
       }
@@ -105,7 +112,7 @@ function failedTool(retry: () => void) {
   }
 }
 
-export function clientOnly<P extends object>(load: () => Promise<Loaded<P>>, options: ClientOnlyOptions = {}): ComponentType<P> {
+export function clientOnly<P extends object>(load: () => Promise<Loaded<P>>, options: ClientOnlyOptions<NoInfer<P>> = {}): ComponentType<P> {
   // React.lazy keeps its first answer for good, so a retry needs a new one.
   const freshPart = (): LazyExoticComponent<ComponentType<P>> => lazy(async () => {
     try {
@@ -114,7 +121,7 @@ export function clientOnly<P extends object>(load: () => Promise<Loaded<P>>, opt
       if (isStaleChunkError(error)) return { default: MissingTool }
       console.error('[building-model] an editor tool did not load', error)
       failedParts.add(retry)
-      return { default: failedTool(retry) }
+      return { default: failedTool<P>(retry, options.activeRequest) }
     }
   })
   let part = freshPart()

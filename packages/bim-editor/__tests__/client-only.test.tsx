@@ -188,6 +188,31 @@ describe('a panel whose code did not load for a passing reason', () => {
     expectDraftKept()
   })
 
+  it.each(['add', 'architect', 'link'] as const)('retries a mounted %s tool on a new host request', async (mode) => {
+    type Props = { request: string | null; onRequest: (value: string | null) => void }
+    const load = jest.fn(async () => ({
+      default: ({ request }: Props) => request ? <p>{request} ready</p> : null,
+    })).mockRejectedValueOnce(new Error('Tool unavailable'))
+    const Tool = clientOnly(load, {
+      activeRequest: ({ request, onRequest }) => request ? () => onRequest(null) : null,
+    })
+    function Host() {
+      const [request, setRequest] = useState<string | null>(mode)
+      return <>
+        <button onClick={() => setRequest(mode)}>Reopen</button>
+        <Tool request={request} onRequest={setRequest} />
+      </>
+    }
+    const { expectDraftKept } = openPanels(Host)
+    fireEvent.click(await screen.findByRole('button', { name: 'Close toast' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument())
+    expect(load).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Reopen' }))
+    expect(await screen.findByText(mode + ' ready')).toBeVisible()
+    expect(load).toHaveBeenCalledTimes(2)
+    expectDraftKept()
+  })
+
   it('takes the message away when the tool is closed, and loads it again when it is reopened', async () => {
     const load = jest.fn(async () => ({ default: () => <p>Rooms</p> })).mockRejectedValueOnce(new Error('Network timeout'))
     const Rooms = clientOnly(load)
