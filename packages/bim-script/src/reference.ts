@@ -5533,13 +5533,50 @@ export type SavedSliderStatus =
 export interface SavedSliderRead {
   readonly status: SavedSliderStatus; readonly basis: { readonly modelId: string; readonly revision: number }; readonly check: SliderCheck | null;
 }
+/** Angles are in degrees. Each bracket runs between a pose proven free and one that touches, at most 0.001 apart. */
+export interface TurnMoveAnswer extends Pick<MoveAnswer, "state" | "coverage" | "basis" | "unresolved"> {
+  kind: "turn"; contacts: {partId:string;obstacleId:string;atDeg:number;overlapMm:number;loDeg:number;hiDeg:number;widthDeg:number}[];
+  /** Null even when contacts exist if an earlier obstacle wasn't resolved. */
+  firstContactDeg: {loDeg:number;hiDeg:number;widthDeg:number} | null;
+  unresolvedEvidence: {obstacleId:string;reason:string;travelDeg:number}[];
+  prefix: {travelDeg:number;includesLimit:boolean;limits:readonly {kind:"witness"|"uncertainty";obstacleId:string}[]};
+  /** Only for a clear turn. lowerMm is proven over every obstacle; the rest describe the smallest gap measured. */
+  minimumClearance: {lowerMm:number;upperMm:number|null;atDeg:number|null;obstacleId:string|null} | null;
+}
 export interface MoveAnswer {
   state: "clear" | "blocked" | "not-proven"; firstContactMm:number|null; clearBeforeMm:number;
   contacts: {obstacleId:string;enterMm:number;exitMm:number}[]; unresolved:string[];
+  /** One row for each unbroken span in which an obstacle might be met. */
   unresolvedEvidence: readonly {obstacleId:string;reason:string;earliestPossibleMm:number;possibleSpanMm:readonly [number,number]|null}[];
   prefix: {distanceMm:number;includesLimit:boolean;limits:readonly {kind:"witness"|"uncertainty";obstacleId:string}[]};
   coverage: {id:string;grade:"exact"|"outer"|"unknown"|"reference";reason:string}[];
   basis: {modelId:string;revision:number;moveKey:string;geometryKey:string;contact:"closed";toleranceMm:0};
+}
+/** One rigid vehicle, stopping to turn its wheels. The origin is the middle of the axle that doesn't steer (a forklift's front axle): x ahead, y left, z above the level's floor. */
+export interface VehicleCheckSpec {
+  kind: "vehicle";
+  /** maxSteerDeg is the most the steered wheels turn from straight ahead. Pieces are upright boxes that start above the floor: touching counts as contact. */
+  vehicle: { wheelbase: Measure; maxSteerDeg: number; pieces: readonly { id: string; x: readonly [Measure, Measure]; y: readonly [Measure, Measure]; z: readonly [Measure, Measure] }[] };
+  levelId: string;
+  /** The placed part this vehicle stands for, so it isn't an obstacle to itself. It must stand where the drive starts. */
+  partId?: string;
+  start: { x: Measure; y: Measure; headingDeg: number };
+  /** Negative lengths and angles reverse. side is where the centre of the turn lies, looking ahead. */
+  segments: readonly ({ kind: "straight"; length: Measure } | { kind: "arc"; radius: Measure; side: "left" | "right"; deg: number })[];
+  /** Things in the way that aren't modelled, in world x and y. Each needs an id nothing else has. */
+  obstacles?: readonly ({ id: string; z: readonly [Measure, Measure] } & ({ kind: "box"; x: readonly [Measure, Measure]; y: readonly [Measure, Measure]; rotDeg?: number } | { kind: "post"; at: { x: Measure; y: Measure }; radius: Measure }))[];
+}
+export interface VehicleMoveAnswer extends Pick<MoveAnswer, "state" | "clearBeforeMm" | "coverage" | "basis" | "unresolved"> {
+  kind: "vehicle"; lengthMm: number;
+  /** One row per obstacle, earliest first: proven apart before clearBeforeMm, surely touching or overlapping at touchesByMm. */
+  contacts: readonly { obstacleId: string; piece: string; clearBeforeMm: number; touchesByMm: number }[];
+  /** Null even when contacts exist if something earlier wasn't settled. */
+  firstContact: { obstacleId: string; piece: string; clearBeforeMm: number; touchesByMm: number } | null;
+  unresolvedEvidence: readonly { obstacleId: string; piece: string | null; reason: string; earliestPossibleMm: number }[];
+  /** Only for a clear drive: the least gap it surely keeps, beside, above or below. The floor is left out. */
+  closest: { obstacleId: string; piece: string; gapMm: number } | null;
+  halt: { reason: "invalid-input" | "steering-lock"; segment: number | null; detail: string } | null;
+  assumes: string;
 }
 export interface ClashReport {
   readonly warning?: string;

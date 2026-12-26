@@ -570,6 +570,13 @@ describe("@permitzip/bim-cad: DWG/DXF export, 3D plane CAD/PDF linking, and alig
       expect(Math.max(leaf.start.x, leaf.end.x) + leaf.thickness / 2).toBeLessThan(extents.min.x - searchRadiusMm);
       offCampus.push(leaf.id);
     }
+    // G-451's door stands in its own two walls, drawn twice, far north of the building.
+    for (const id of ["hinge", "strike", "hinge-stopped", "strike-stopped"].map((name) => `showcase-moves-wall-${name}`)) {
+      const wall = showcase.elements[id];
+      if (wall?.kind !== "wall") throw new Error(`Missing G-451 wall ${id}`);
+      expect(Math.min(wall.start.y, wall.end.y) - wall.thickness / 2).toBeGreaterThan(extents.max.y + searchRadiusMm);
+      offCampus.push(wall.id);
+    }
     const wallIds = Object.values(showcase.elements)
       .filter((el) => el.kind === "wall" && !("deleted" in el && el.deleted))
       .map((el) => asElementId(el.id));

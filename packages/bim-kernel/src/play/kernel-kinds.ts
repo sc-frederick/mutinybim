@@ -6,6 +6,7 @@ import { partHostSchema, type PartHost } from "../spatial";
 import type { SiteContextMassing, SiteScatterGroup, SiteScatterInstance } from "../site";
 import type { view3dPropsShape } from "../view3d";
 import { partWithoutPictures } from "../materials/part-materials";
+import { forkLoadOf } from "../part-model/load";
 import { layerSetOfEntry, materialDefOfEntry, PROJECT_LAYER_SET_ENTRY_TYPE, PROJECT_MATERIAL_ENTRY_TYPE } from "../materials/project";
 import { usablesOf } from "../use/usable";
 import type { KindPlayFace, PlayContext } from "./face";
@@ -87,9 +88,14 @@ const WALL_WORDS = /\b(?:curtain|storefront|glass|glazed|window\s*wall|exterior|
 /** A steel or concrete section's own name ("W16x26"), out of whatever else the member is called. */
 const SECTION_NAME = /(?<=^|\s)(?=\S*\d)[A-Za-z0-9.\/×-]+(?=\s|$)/;
 
-/** What it is called shows when someone can use it, and nowhere else. */
+/** Whoever works the forks is told by name which load is down, or why it won't lift. */
+const isLoad = (el: BimElement, { elements }: PlayContext) => {
+  const type = el.kind === "part" ? elements[el.typeId] : undefined;
+  return type?.kind === "part_type" && forkLoadOf(type.definition) !== null;
+};
+/** What it is called shows when someone can use it or lift it with forks, and nowhere else. */
 const markShown = (el: BimElement & { readonly mark?: string }, ctx: PlayContext): { mark?: string } =>
-  (el.mark === undefined ? {} : { mark: el.mark && usablesOf(ctx.elements, el.id).length > 0 ? el.mark : "" });
+  (el.mark === undefined ? {} : { mark: el.mark && (isLoad(el, ctx) || usablesOf(ctx.elements, el.id).length > 0) ? el.mark : "" });
 
 const LAYER: Decided<MaterialLayer> = { materialId: true, thicknessMm: true, function: true, studSpace: true };
 

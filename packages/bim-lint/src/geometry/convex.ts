@@ -479,28 +479,35 @@ function closestOnTetra(a: P3, b: P3, c: P3, d: P3): Closest | null {
   return best; // null: the origin is inside
 }
 
-/** Exact distance between two convex pieces; 0 when they touch or overlap. */
-export function distance(a: Convex, b: Convex): number {
+/** Closest point of A minus B to the origin: a candidate separating direction, zero when they touch or overlap.
+ * Zero alone doesn't prove contact: two flat faces a small gap apart can read zero too. */
+export function closestVector(a: Convex, b: Convex): P3 {
   const minkowski = (d: P3): P3 => sub(support(a, d), support(b, scale(d, -1)));
   let v = minkowski(p3(1, 0, 0));
   let simplex: Closest["keep"] = [v];
   for (let iter = 0; iter < 64; iter++) {
     const vv = dot(v, v);
-    if (vv < 1e-12) return 0;
+    if (vv < 1e-12) return p3(0, 0, 0);
     const w = minkowski(scale(v, -1));
-    if (vv - dot(v, w) <= 1e-9 * vv + 1e-9) return Math.sqrt(vv);
+    if (vv - dot(v, w) <= 1e-9 * vv + 1e-9) return v;
     // The retained vertices come first. Pass the new support point last
     // without copying the simplex to append it and again to reduce it.
     let cl: Closest | null;
     if (simplex.length === 1) cl = closestOnSegment(simplex[0], w);
     else if (simplex.length === 2) cl = closestOnTriangle(simplex[0], simplex[1], w);
     else cl = closestOnTetra(simplex[0], simplex[1], simplex[2], w);
-    if (!cl) return 0;
+    if (!cl) return p3(0, 0, 0);
     const next = cl.point;
-    if (dot(next, next) >= vv - 1e-12) return Math.sqrt(Math.min(vv, dot(next, next)));
+    if (dot(next, next) >= vv - 1e-12) return dot(next, next) < vv ? next : v;
     v = next;
     simplex = cl.keep;
   }
+  return v;
+}
+
+/** Exact distance between two convex pieces; 0 when they touch or overlap. */
+export function distance(a: Convex, b: Convex): number {
+  const v = closestVector(a, b);
   return Math.sqrt(dot(v, v));
 }
 

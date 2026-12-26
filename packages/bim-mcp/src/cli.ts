@@ -162,11 +162,14 @@ export interface CliTransportOverrides {
 
 /**
  * Where a script's linked IFC reads come from: the launcher's own links, else the local dev server's (the files a
- * person linked in its editor) when the model server is on this computer, else none.
+ * person linked in its editor) when the model server is on this computer, else none. The in-memory server this
+ * command starts has nowhere to register a link, so it can say there are none; a launcher that gave its own server
+ * without links hasn't said so.
  */
 export function cliLinkedSurfaces(options: Pick<CliOptions, "modelServer">, given?: GivenModelServer): LocalHostOptions["linkedSurfaces"] {
   if (given) return given.linkedSurfaces;
-  return options.modelServer ? devServerLinkedSurfaces(options.modelServer) : undefined;
+  if (options.modelServer) return devServerLinkedSurfaces(options.modelServer);
+  return async () => ({ sources: [], note: null, registrationEmpty: true });
 }
 
 export async function startCli(

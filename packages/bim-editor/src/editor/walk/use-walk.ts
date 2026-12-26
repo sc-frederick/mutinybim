@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type { ModelViewer3D } from '@permitzip/bim-viewer-3d'
 import type { ViewElement } from '@permitzip/bim-kernel'
+import { withModelStatePacks } from '@permitzip/bim-kernel/packs'
 import { useMeet, type Meet, type MeetInput } from '../meet/use-meet'
 
 /** The saved view people walk: how they move and what there is to play. */
@@ -54,6 +55,32 @@ export function useWalk({ viewer, me, view, ready, showModel, ...meeting }: Walk
     viewer.setGameWalkProfile(profile)
     return () => viewer.setGameWalkProfile()
   }, [viewer, profile])
+
+  // Moves is optional: without it a walk drives by its own look around. Fetched once someone is on their feet.
+  useEffect(() => {
+    if (!viewer?.setDriveGuard || !walking) return
+    let current = true
+    void import('@permitzip/bim-moves').then(({ openDrive }) => {
+      if (!current) return
+      viewer.setDriveGuard((model, partId) => withModelStatePacks(model, () => {
+        const drive = openDrive(model, partId)
+        const forks = drive?.forks
+        return drive && {
+          step: (...asked) => withModelStatePacks(model, () => drive.step(...asked)),
+          forks: forks && {
+            reads: (loadId) => withModelStatePacks(model, () => forks.reads(loadId)),
+            under: (scene) => withModelStatePacks(model, () => forks.under(scene)),
+            shift: (scene, loadId) => withModelStatePacks(model, () => forks.shift(scene, loadId)),
+            vouches: (scene, loadId) => withModelStatePacks(model, () => forks.vouches(scene, loadId)),
+          },
+        }
+      }))
+    }).catch(() => undefined)
+    return () => {
+      current = false
+      viewer.setDriveGuard(null)
+    }
+  }, [viewer, walking])
 
   // A meeting puts people in Walk wherever they were: the 3D model first, then on their feet once it shows.
   const [wanted, setWanted] = useState<number | null>(null)

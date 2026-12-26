@@ -38,6 +38,19 @@ describe("who has the wheel", () => {
   });
 });
 
+it("passes on where a part someone else drives set loads down, and nothing else of it", () => {
+  const drivers = new WalkDrivers();
+  const load = (id: string, on?: true) => ({ id, ...(on ? { on } : {}), at: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], when: 5 });
+  const says = (value: 0 | 1, ...loads: ReturnType<typeof load>[]): WalkState => { const state = truck(value); return { ...state, ...(state.drive ? { drive: { ...state.drive, loads } } : {}) }; };
+  drivers.admit("a", [says(1, load("mine", true))], 0);
+  expect(drivers.admit("b", [says(0, load("down"), load("ghost", true)), door], 10)).toEqual([says(0, load("down")), door]);
+  expect(drivers.admit("b", [says(0, load("ghost", true))], 20)).toEqual([]);
+  expect(drivers.admit("b", [says(0)], 20)).toEqual([]);
+  expect(drivers.admit("b", [says(1, load("down"))], 20)).toEqual([]);
+  // The seat stays with who has it.
+  expect(drivers.admit("a", [says(1, load("mine", true))], 30)).toHaveLength(1);
+});
+
 function walker(hub: SyncHub, actor: Actor) {
   const heard: WalkState[][] = [];
   const conn = { id: actor.id, send: (data: string) => client.receive(data) };

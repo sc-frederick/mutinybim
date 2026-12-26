@@ -36,6 +36,7 @@ interface Answer {
   readonly note: string | null;
   readonly samples?: readonly LinkedPointSample[];
   readonly currentRevisions?: readonly string[];
+  readonly registrationEmpty?: true;
   readonly guarded: boolean;
 }
 
@@ -54,6 +55,7 @@ function answerOf(body: unknown): Answer | null {
     sources, note: body.note, guarded: body.guarded === true,
     ...(Array.isArray(body.samples) ? { samples: body.samples as LinkedPointSample[] } : {}),
     ...(strings(body.currentRevisions) ? { currentRevisions: body.currentRevisions } : {}),
+    ...(body.registrationEmpty === true ? { registrationEmpty: true as const } : {}),
   };
 }
 

@@ -4,7 +4,7 @@
  * building to look at and use, and nothing else that was written in it.
  */
 import { z } from "zod";
-import { AvatarGait, avatarOf, canonicalJson, elementsOfKind, elementValues, GLOBAL_LEVEL, partDrawnSkins, partOwnMaterial, partPoser, type PartTypeDefinition, playCopy, simulateWalkGame, storedPartTypeDefinitionSchema, updatePlayCopy, usablesOf, walkGameSchema, type BimElement, type ModelState, type PartMaterial, type WalkGame } from "@permitzip/bim-kernel";
+import { asElementId, AvatarGait, avatarOf, canonicalJson, driveOf, elementsOfKind, elementValues, forkLoadOf, GLOBAL_LEVEL, partDrawnSkins, partOwnMaterial, partPoser, type PartTypeDefinition, playCopy, simulateWalkGame, storedPartTypeDefinitionSchema, updatePlayCopy, usablesOf, walkGameSchema, type BimElement, type ModelState, type PartMaterial, type WalkGame } from "@permitzip/bim-kernel";
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import { createShowcaseDemoModel } from "@permitzip/bim-first-party/seed";
 import { liveView, modelSolids, type Solid } from "@permitzip/bim-viewer-3d";
@@ -528,12 +528,28 @@ test("after any edit a guest's copy is the one they would get afresh, or they ar
   expect(followed).toBeGreaterThan(20);
 }, 600_000);
 
-test("only what someone can use keeps its mark, and only who someone can walk as keeps its name", () => {
+test("a guest gets the same forklift and loads as everyone else", () => {
+  const typeOf = ({ elements }: Pick<ModelState, "elements">, id: string) => {
+    const part = elements[asElementId(id)];
+    const type = part?.kind === "part" ? elements[part.typeId] : undefined;
+    if (part?.kind !== "part" || type?.kind !== "part_type") throw new Error(`the Showcase lost ${id}`);
+    return { mark: part.mark, drive: driveOf(type.definition), load: forkLoadOf(type.definition) };
+  };
+  for (const id of ["showcase-carry-truck", "showcase-carry-crate-1", "showcase-carry-crate-4"]) expect(typeOf(copy.model, id)).toEqual(typeOf(model, id));
+  expect(typeOf(copy.model, "showcase-carry-truck").drive?.forks).toEqual({ body: "forks", capacityKg: 2000 });
+  expect(typeOf(copy.model, "showcase-carry-crate-4")).toMatchObject({ mark: "CRATE-4", load: { massKg: 3400 } });
+  // What only stands in the way still keeps what it is called to itself.
+  expect(typeOf(copy.model, "showcase-carry-gate").mark).toBe("");
+});
+
+test("only what someone can use or lift keeps its mark, and only who someone can walk as keeps its name", () => {
   let marks = 0;
   let names = 0;
   for (const el of elementValues(copy.model.elements)) {
     if ((el.kind === "part" || el.kind === "opening") && el.mark) {
-      expect([el.id, usablesOf(model.elements, el.id).length > 0]).toEqual([el.id, true]);
+      const type = el.kind === "part" ? model.elements[el.typeId] : undefined;
+      const lifts = type?.kind === "part_type" && forkLoadOf(type.definition) !== null;
+      expect([el.id, lifts || usablesOf(model.elements, el.id).length > 0]).toEqual([el.id, true]);
       marks += 1;
     }
     if (el.kind === "part_type" && el.definition.typeName !== "Part") {

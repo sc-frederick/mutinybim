@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { walkGameStartles, type UnitSystem, type WalkGame, type WalkGameRoleReport } from '@permitzip/bim-kernel'
+import { walkGameStartles, walkRoleOf, type UnitSystem, type WalkGame, type WalkGameRoleReport, type WalkGameStatus } from '@permitzip/bim-kernel'
 import { Alert, AlertDescription, AlertTitle, Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, Switch } from '@permitzip/bim-ui'
 import type { ModelViewer3D, WalkGameControls, WalkGameView } from '@permitzip/bim-viewer-3d'
 
@@ -46,6 +46,36 @@ function RoleTable({ roles, units }: { readonly roles: readonly WalkGameRoleRepo
             <td className={cell}>{clockText(role.walkingSeconds)}</td>
             <td className={cell}>{clockText(role.workingSeconds)}</td>
             <td className={cell}>{clockText(role.waitingSeconds)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+/** Everyone's own score, best first, in a game that keeps people's apart: "You", or their role and which of several they were. */
+function standingsOf({ each = {}, roles }: WalkGameStatus, seat: string | null) {
+  return Object.entries(each).map(([id, own]) => {
+    const role = walkRoleOf(id)
+    return { id, own, name: id === seat ? 'You' : `${roles.find((r) => r.id === role)?.name ?? role} ${id.slice(role.length + 1)}`.trim() }
+  }).sort((a, b) => (b.own.score ?? 0) - (a.own.score ?? 0))
+}
+
+function Standings({ people, counters }: { readonly people: ReturnType<typeof standingsOf>; readonly counters: WalkGameStatus['counters'] }) {
+  const kept = [...counters.filter((c) => c.label && people.some(({ own }) => own[c.id] !== undefined)), ...(people.some(({ own }) => own.score !== undefined) ? [{ id: 'score', label: 'Points' }] : [])]
+  return (
+    <table className="w-full text-xs" data-testid="walk-game-standings">
+      <thead className="text-(--mutiny-muted)">
+        <tr>
+          <th scope="col" className="py-1 text-left font-medium">Player</th>
+          {kept.map((c) => <th key={c.id} scope="col" className="py-1 pl-3 text-right font-medium">{c.label}</th>)}
+        </tr>
+      </thead>
+      <tbody>
+        {people.map(({ id, name, own }) => (
+          <tr key={id} className="border-t border-(--mutiny-border)">
+            <th scope="row" className="max-w-32 truncate py-1 text-left font-medium">{name}</th>
+            {kept.map((c) => <td key={c.id} className="py-1 pl-3 text-right tabular-nums">{Math.round((own[c.id] ?? 0) * 100) / 100}</td>)}
           </tr>
         ))}
       </tbody>
@@ -208,13 +238,18 @@ export function WalkGameHud({ viewer, game, viewId, units }: { readonly viewer: 
     const { status } = view
     const late = status.objectives.filter((o) => o.late).length
     const slips = status.penalties.filter((p) => p.times > 0)
+    const people = standingsOf(status, view.seat)
+    const mine = view.seat === null ? undefined : status.each?.[view.seat]?.score
+    const [first, second] = people
+    const ahead = status.phase === 'complete' && first && second && (first.own.score ?? 0) > (second.own.score ?? 0) ? first : null
     body = (
       <Card className="pointer-events-auto w-[26rem] max-w-full gap-3 p-4" role="status" data-testid="walk-game-summary">
         <CardHeader>
           <CardTitle className="break-words text-base">{ENDED[status.phase]}: {status.title}</CardTitle>
-          <CardDescription>{status.score} points in {clockText(status.elapsedSeconds)}{late > 0 ? ` · ${late} late` : ''}</CardDescription>
+          <CardDescription>{ahead && `${ahead.name} came first. ${mine === undefined ? 'Together they' : 'You'} got `}{mine ?? status.score} points in {clockText(status.elapsedSeconds)}{late > 0 ? ` · ${late} late` : ''}</CardDescription>
         </CardHeader>
         <CardContent>
+          {people.length > 1 && <Standings people={people} counters={status.counters} />}
           {status.objectives.length > 0 && <RoleTable roles={status.roles} units={units} />}
           {slips.length > 0 && <ul className="text-xs text-(--mutiny-muted)">{slips.map((p) => <li key={p.id}>{p.label}: {p.times} × −{p.points}</li>)}</ul>}
         </CardContent>

@@ -346,6 +346,52 @@ describe("driving a part while walking", () => {
     expect(under.where().max.y).toBeGreaterThan(1.1);
   });
 
+  it("stops at a pipe across its way at any height, up on its raised plate too", () => {
+    // The body is 100 to 1,000 off the floor, and the raised plate 1,650 to 1,750.
+    for (const [height, key, up] of [[0.3, "W", 0], [0.42, "S", 0], [0.7, "W", 0], [0.85, "S", 0], [0.95, "W", 0], [1.7, "W", 1.6]] as const) {
+      const sign = key === "W" ? -1 : 1;
+      const { tick, use, where } = yard([block([10, 0.05, 0.05], [0, height, sign * 7])]);
+      use();
+      if (up) tick(up, "R");
+      tick(6, key);
+      const met = key === "W" ? -where().min.z + (up || height < 0.26 ? 0 : -1) : where().max.z;
+      // Its near face is at 6,975, and the last step found free of it is 80 at most.
+      expect(met).toBeLessThan(7);
+      expect(met).toBeGreaterThan(6.85);
+    }
+  });
+
+  it("goes under a pipe that clears it by 30 mm", () => {
+    const { tick, use, where } = yard([block([10, 0.05, 0.05], [0, 1.055, -7])]);
+    use();
+    tick(4, "W");
+    expect(where().max.z).toBeLessThan(-7);
+  });
+
+  it("raises its forks into nothing overhead, however thin or small, and can lower them again", () => {
+    // Over the plate's middle, away from its edges and the lines across it.
+    for (const over of [block([2.4, 0.004, 2], [0, 1.4, -1.5]), block([6, 0.03, 0.03], [0, 1.4, -1.3]), block([0.03, 0.03, 0.03], [0.1, 1.4, -1.75])]) {
+      const { tick, use, where } = yard([over]);
+      use();
+      tick(3, "R");
+      const under = new THREE.Box3().setFromObject(over).min.y;
+      expect(where().max.y).toBeLessThan(under);
+      expect(where().max.y).toBeGreaterThan(under - 0.021);
+      tick(3, "F");
+      expect(where().max.y).toBeCloseTo(1);
+    }
+  });
+
+  it("finds a pipe that only its own rays can tell of", () => {
+    const pipe = block([10, 0.06, 0.06], [0, 0.72, -7]);
+    const odd = Object.assign(new THREE.Mesh(new THREE.BoxGeometry(10, 0.06, 0.06), new THREE.MeshBasicMaterial()), { raycast: (ray: THREE.Raycaster, hits: THREE.Intersection[]) => { pipe.updateMatrixWorld(true); pipe.raycast(ray, hits); } });
+    odd.position.copy(pipe.position);
+    const { tick, use, where } = yard([odd]);
+    use();
+    tick(6, "W");
+    expect(where().min.z).toBeGreaterThan(-8);
+  });
+
   it("leaves the forks alone while someone at the wheel types", () => {
     const { tick, use, where } = yard();
     use();

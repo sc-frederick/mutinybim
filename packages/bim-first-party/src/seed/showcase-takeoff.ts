@@ -6,6 +6,9 @@ import { STUD_SPACE_GROUP } from "./showcase-stud-space";
 import { INDOOR_DECKS_GROUP } from "./showcase-indoor-decks";
 import { EXCLUDE_AVATARS } from "./showcase-avatars";
 import { EXCLUDE_DRIVABLE_PARTS } from "./showcase-drivable-parts";
+import { MOVES_GROUP } from "./showcase-moves";
+import { CARRY_GROUP } from "./showcase-carry";
+import { YARD_GROUP } from "./showcase-yard";
 import { EXCLUDE_PLAYABLE_PARTS } from "./showcase-playable-parts";
 import { EXCLUDE_CHASE_GAME } from "./showcase-chase-game";
 import { EXCLUDE_WALK_GAME } from "./showcase-walk-game";
@@ -62,6 +65,9 @@ export const EXCLUDE_SHOWCASE_STUDIES = {
     EXCLUDE_WALK_GAME.value,
     EXCLUDE_CHASE_GAME.value,
     EXCLUDE_DRIVABLE_PARTS.value,
+    MOVES_GROUP,
+    YARD_GROUP,
+    CARRY_GROUP,
   ],
 } as const;
 

@@ -731,6 +731,11 @@ export class GameWalkController {
 
   /** What a ray from near this point could touch. Targets can stand in for part of a mesh, so read `userData`. */
   collidersNear(x: number, z: number, radius: number): THREE.Object3D[] {
+    // A rider skips advance(), which normally refreshes this index after a model edit.
+    if (this.riding && this.collidersDirty && this.getColliders) {
+      this.spatialIndex.rebuild(this.getColliders());
+      this.collidersDirty = false;
+    }
     return this.spatialIndex.query(x, z, radius);
   }
 

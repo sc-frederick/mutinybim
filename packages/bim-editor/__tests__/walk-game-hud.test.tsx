@@ -131,6 +131,56 @@ it('says who else is in the round, and lets someone sit out and come back in', (
   expect(screen.getByTestId('walk-game-playing')).toBeTruthy()
 })
 
+it('ends a race with who came first and what each person did', () => {
+  // Two drivers, a lap for each time through the gate.
+  const race: WalkGame = {
+    version: 1, title: 'Race', scoreEach: true, timeLimitSeconds: 5, bindings: { places: { start: start(0), gate: { ...start(5000), radiusMm: 500 } } },
+    counters: [{ id: 'laps', label: 'Laps', each: true }, { id: 'quiet', each: true }], roles: [{ id: 'driver', name: 'Driver', start: 'start', many: 2 }],
+    rules: [
+      { id: 'lap', when: [{ kind: 'enter', place: 'gate' }], do: [{ kind: 'count', counter: 'laps', by: 1 }, { kind: 'count', counter: 'score', by: 100 }] },
+      { id: 'won', when: [{ kind: 'counter', counter: 'laps', atLeast: 2 }], do: [{ kind: 'end', won: true }] },
+    ],
+  }
+  const startRace = () => new WalkGamePlay(race, bindWalkGame(race, {}), { people: ['driver', 'driver'] })
+  let play = startRace()
+  const go = (first: number, second: number) => play.step(1, new Map([['driver~1', at(first)], ['driver~2', at(second)]]))
+  const shown = (seat: string | null) => {
+    const viewer = { startWalkGame: (_game: WalkGame, to: (view: WalkGameView | null) => void) => ({ missing: [], begin: () => to({ status: play.status(), role: seat && 'driver', seat, lastPenalty: null, others: 1, waits: false, said: [] }), gentle: jest.fn(), end: jest.fn(), change: jest.fn(), dispose: jest.fn() }) } as unknown as ModelViewer3D
+    const { unmount } = render(<MutinyThemeProvider theme={mutinyDefaultTheme}><WalkGameHud viewer={viewer} game={race} units="metric" /></MutinyThemeProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Watch' }))
+    const card = screen.getByTestId('walk-game-summary')
+    const read = [card.textContent, within(card).getAllByRole('row').map((row) => [...row.children].map((c) => c.textContent))] as const
+    unmount()
+    return read
+  }
+  go(0, 0)
+  go(0, 5000)
+  go(5000, 0)
+  go(5000, 5000)
+  const [mine, rows] = shown('driver~1')
+  expect(mine).toContain('Driver 2 came first. You got 100 points in 0:04')
+  expect(rows).toEqual([['Player', 'Laps', 'Points'], ['Driver 2', '2', '200'], ['You', '1', '100']])
+  const [theirs, theirRows] = shown('driver~2')
+  expect(theirs).toContain('You came first. You got 200 points in 0:04')
+  expect(theirRows.slice(1)).toEqual([['You', '2', '200'], ['Driver 1', '1', '100']])
+  // Whoever only watched gets the total.
+  expect(shown(null)[0]).toContain('Driver 2 came first. Together they got 300 points in 0:04')
+
+  // A lead when time expires is not a finish. Keep the standings without declaring a winner.
+  play = startRace()
+  go(0, 0)
+  go(0, 5000)
+  go(0, 0)
+  go(0, 0)
+  go(0, 0)
+  expect(play.status().phase).toBe('time_up')
+  const [timeout, standings] = shown('driver~2')
+  expect(timeout).not.toContain('came first')
+  expect(timeout).toContain('100 points in 0:05')
+  expect(standings.slice(1)).toEqual([['You', '1', '100'], ['Driver 1', '0', '0']])
+  expect(shown(null)[0]).not.toContain('came first')
+})
+
 it('says so when every role is taken', () => {
   const full = playing([], [], { others: 4, waits: true })
   hud(full.viewer)

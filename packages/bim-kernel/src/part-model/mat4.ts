@@ -46,3 +46,9 @@ export function meshBounds(positions: Float32Array): TriangleMesh["bounds"] {
   }
   return { min: [x0, y0, z0], max: [x1, y1, z1] };
 }
+
+/** Sixteen numbers in a list as a matrix. A missing one is 0. */
+export function mat4Of(m: readonly number[]): Mat4Tuple {
+  const n = (i: number) => m[i] ?? 0;
+  return [n(0), n(1), n(2), n(3), n(4), n(5), n(6), n(7), n(8), n(9), n(10), n(11), n(12), n(13), n(14), n(15)];
+}

@@ -88,7 +88,7 @@ for details. To change the code, work in this workspace.
 | `packages/bim-ifc` | IFC 4.3 export: kernel model to STEP Part 21, reading the add-on registries so anything an add-on defines exports with no exporter change. |
 | `packages/bim-calc` | Calculation plugins: one deterministic, unit-typed interface for every trade, with versioned code and design-criteria packs. Every result names the clause or method it rests on. |
 | `packages/bim-lint` | Coordination checks over a model revision: clashes, equipment placement, nearby elements, document checks. Read-only. |
-| `packages/bim-moves` | Opt-in, read-only motion checks for straight slides and contact with linked geometry. |
+| `packages/bim-moves` | Opt-in, read-only motion checks for straight slides, hinged turns and steered vehicles, and contact with linked geometry. |
 | `packages/bim-library` | The firm library format (classes, fields, calculations, schedule and tag templates, scripts), layering and pinning, the add-on package format, and a file-backed library provider. |
 
 **Add-on contract**

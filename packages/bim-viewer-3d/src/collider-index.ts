@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { isInstancedMesh, isMesh } from "./scene-objects";
 
-const CELL_M = 4;
+export const CELL_M = 4;
 /** A collider over more cells than this is tested by its bounds on every query instead of being listed in each cell. */
 const MAX_CELLS = 4096;
 /** Meshes with more triangles than this are split, so a ray near one wall never reads the rest of its storey. */
@@ -10,7 +10,7 @@ const SPLIT_TRIANGLES = 96;
 const AXIS = 2 ** 21;
 const MAX_CHUNK_LEVEL = 20;
 
-const cellKey = (cx: number, cz: number) => (cx + AXIS / 2) * AXIS + (cz + AXIS / 2);
+export const cellKey = (cx: number, cz: number) => (cx + AXIS / 2) * AXIS + (cz + AXIS / 2);
 
 // Only interaction picks need the mesh and triangle that were drawn. Keep the stand-in and its
 // world transform intact for motion sweeps, which use its local face normals.

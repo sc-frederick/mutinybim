@@ -42,6 +42,29 @@ function sequence(seed: number) {
 }
 
 describe("walk colliders", () => {
+  it("refreshes a rider's nearby colliders once after a remote model edit", () => {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 0.1), material);
+    rail.position.set(8, 0.5, 0);
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, 1.65, 0);
+    const walk = new GameWalkController();
+    walk.start(camera, null, () => [rail]);
+    try {
+      walk.ride(0);
+      expect(walk.collidersNear(8, 0, 1)).toContain(rail);
+      expect(walk.collidersNear(2, 0, 1)).not.toContain(rail);
+      const builds = walk.colliderBuild();
+      rail.position.x = 2;
+      walk.invalidateColliders();
+      walk.step(1 / 60);
+      expect(walk.collidersNear(2, 0, 1)).toContain(rail);
+      expect(walk.collidersNear(8, 0, 1)).not.toContain(rail);
+      expect(walk.colliderBuild()).toBe(builds + 1);
+    } finally {
+      walk.stop();
+    }
+  });
+
   it("reads as many triangles in a storey of 7,000 merged walls as in one of 60", () => {
     const near = (n: number) => trianglesOf(indexed(storey(n)).index.query(12, 12, 0.7));
     const small = near(5);
