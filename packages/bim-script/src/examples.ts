@@ -289,6 +289,13 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
   { name: "railing-pieces", title: "A railing of many pieces keeps each piece's shape",
     builds: "Saves a stair railing that climbs 30 degrees over 3 m as one part type of six solids built with parts.pieceAlong (two posts, a 50 mm rail on the slope, three balusters), places it, and runs two 2 in. pipes across it: one under the rail between a post and a baluster (inside the railing's box, clear of every piece: no clash) and one through the rail (a hard clash). A solid pushed along its own direction is an oriented_extrusion; 3D, sections, clash, mesh and IFC export read each piece where it is. An IFC railing drawn as separate solids comes in the same way, or stays linked saying which piece isn't exact.",
     topics: ["railing", "stair railing", "handrail", "guardrail", "balustrade", "baluster", "post", "rail", "sloped rail", "raked", "pieces", "several solids", "many solids", "oriented_extrusion", "parts.pieceAlong", "pushed along", "part type", "equipment.place", "clash", "checks.clashes", "bounding box", "IfcRailing", "IFC railing"] },
+  {
+    name: "view-annotations",
+    title: "View annotations",
+    builds: "Read annotation IDs and shapes on one view or sheet, in pages of at most 100 with the total count and the start of the next page. On Showcase compare view-plan-l1 with its A-101 sheet using sheet-a101.",
+    fixture: "showcase",
+    topics: ["list view annotations", "view-annotations", "annotation IDs", "drawing items", "ownerId", "sheet annotations", "detail lines", "tags", "dimensions", "notes", "page", "paging", "bim_list_view_annotations"],
+  },
   { name: "condensate-stack", title: "Condensate stack", builds: "Read the Stacks list on Showcase P-001 or name a synthetic condensate stack CD-1 on a new model.",
     topics: ["condensate stack", "plumbing", "CD", "riser"] },
   { name: "door-type-tag", title: "Assigned door type", builds: "Places a door type tag on a plan and reads the same type from the door schedule.",
@@ -314,7 +321,7 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     builds: "Routes a sloped 3 in. drain with a 45 degree wye branch and a 3 1/2 in. close-nipple stub, then resizes the trunk to 6 in. while its branch fitting slides clear of the elbow. Set slide_hosted off to read the refusal that names the fitting, the direction and the distance. Then joins two back-to-back lavatories to one 2 in. riser: the second routes.branch, opposite the first at the same height, makes the sanitary tee a double sanitary tee (or, with long_turn, the double fixture fitting); routes.hostedOn shows the one fitting with both openings, and the trap-arm-length and common-vent rules see both lavatories on it.",
     topics: ["sanitary", "drain", "DWV", "wye", "45 degree", "angleDeg", "trap arm", "short stub", "shortest straight piece", "resize", "resize_stretch", "slideHosted", "slide branch", "refusal", "back to back", "back-to-back fixtures", "double sanitary tee", "sanitary cross", "double fixture fitting", "double wye", "cross", "opposite branches", "same height", "riser", "common vent", "IPC 911", "IPC 706.3", "routes.hostedOn"] },
   { name: "dwv-material-transition", title: "DWV material transition",
-    builds: "Routes a 2 in. PVC drain and changes its middle 800 mm to cast iron at the same size, with a no-hub transition coupling named for each end (routes.resize with transition: { family: \"dwv.transition_coupling\" }). Set coupling off to read the refusal, which says a material change needs a transition fitting made for that pair. The router never picks a material-change fitting for you, and a coupling is made for one pair of materials at one size.",
+    builds: "Routes a 2 in. PVC drain and changes its middle 800 mm to cast iron at the same size, with a no-hub transition coupling named for each end (routes.resize with transition: { family: \"dwv.transition_coupling\" }). Then resizes the whole drain to 3 in. with keepMaterial, so the PVC stays PVC and the cast iron stays cast iron. Set coupling off to read the refusal, which says a material change needs a transition fitting made for that pair. The router never picks a material-change fitting for you, and a coupling is made for one pair of materials at one size.",
     topics: ["material", "change material", "pipe material", "PVC", "cast iron", "ABS", "transition", "transition coupling", "no-hub", "shielded coupling", "adapter", "resize", "resize_stretch", "routes.resize", "sanitary", "DWV", "drain", "refusal", "joins different materials"] },
   { name: "move-stack", title: "Move stack",
     builds: "Draws a sanitary stack with a vent, open stubs and a lateral on a combination wye, then moves the whole stack with plumbing.moveStack. The wye follows the sloped building drain and the lateral keeps its slope.",
@@ -482,6 +489,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["insulated pipe", "wall face clearance", "wall cavity", "concealed piping", "pipe insulation", "routing zones"],
   },
   {
+    name: "design-risk-report",
+    title: "Where clashes and open questions cluster, by room",
+    builds: "Three rooms on a level of their own with duct crossings and open questions, a risk report that puts each finding once in its room (else its level) with counts and density per 1,000 sf, and a plan sheet hatching each room by density. Counts side by side, no score.",
+    topics: ["risk report", "design risk", "finding density", "heat map", "clashes by room", "open questions by room", "hot spots"],
+  },
+  {
     name: "check-rule-settings",
     title: "Check rule settings",
     builds: "Two rooms whose labels print on the same spot, then a project setting that makes that check an error and loosens one tolerance. Lists the changed rules with their defaults and the values in force. The setting is one staged edit kept in the model.",
@@ -494,6 +507,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["parametric generation", "asset basis", "grid", "envelope", "section", "slope"],
   },
   {
+    name: "parallel-run-spacing",
+    title: "Separate stacked pipes beside a parallel run",
+    builds: "Compares two plans on one sheet. Three stacked pipes spread toward the clear side, keeping a fourth pipe visible at 3 mm paper spacing.",
+    topics: ["parallel pipes", "stacked runs", "separate stacked pipes", "offsetStackedRuns", "stackedRunSpacingMm", "paper spacing"],
+  },
+  {
     name: "grid-head-offsets",
     title: "Stagger overlapping grid bubbles on a plan",
     builds: "Separate crowded grid heads on a 1:96 plan. Jog both ends of adjacent grid lines by signed paper lengths without moving the axes or changing dimensions.",
@@ -504,6 +523,13 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     title: "Grid dimension strings on a framing plan",
     builds: "A 330 ft precast parking deck grid (twelve numbered lines 30 ft apart, four lettered lines 60 ft apart) on a 1/16 in = 1 ft framing plan. Bay strings run along the top and down the left just inside the grid bubbles, each with its overall dimension further out, and a twelve-point drafting.dimension string runs along the bottom. Every dimension follows its grid lines.",
     topics: ["dimensions", "grid dimensions", "dimension grid lines", "chain dimension", "overall dimension", "grid bubbles", "framing plan", "structural", "parking garage", "precast", "bays"],
+  },
+  {
+    name: "site-summary-sheet",
+    title: "One-page site summary for Parcel B-1 (G-011)",
+    fixture: "showcase",
+    builds: "Prints zoning fit, yield, cost and carbon for Parcel B-1 on one sheet, each figure with its source and state. The unverified FAR limit marks the zoning block, the pro forma amounts are withheld, carbon reads not estimated, and Print Proof checks the page.",
+    topics: ["documents.siteSummarySheet", "site summary", "go no-go", "zoning fit", "site yield", "pro forma", "embodied carbon", "print proof", "G-011"],
   },
   {
     name: "print-proof",
@@ -1255,6 +1281,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["civil.sweptPath", "vehicle swept path", "ramp grade", "terrain", "C-107", "C-108", "custom vehicle"],
   },
   {
+    name: "zoning-limit-sources",
+    title: "See which zoning limits are set and which are built-in",
+    builds: "Draws a lot and a shop, then runs the site statistics twice: first with no limits set, when built-in values stand in and a warning names them, then with two on the parcel and one given for that run.",
+    topics: ["civil.siteStatistics", "civil.setZoningRequirements", "zoning limits", "limit not set", "default FAR", "zoning defaults", "zoning assumptions", "impervious limit", "open space minimum", "parking ratio"],
+  },
+  {
     name: "civil-site-constraints",
     title: "Civil site constraints",
     builds: "Creates a synthetic terrain, parcel, phase limits, access and drainage lines, and a utility run. Checks exact native evidence against supplied criteria and reports missing external evidence separately.",
@@ -1291,6 +1323,24 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["structural", "wood", "header", "stud", "design", "member selection", "NDS", "allowable stress design", "column stability", "residential", "wall framing", "struct.wood_header_design", "struct.wood_stud"],
   },
   {
+    name: "wood-floor-framing",
+    title: "Wood floor framing with a stair hole, a girder and a joist design (NDS 2018)",
+    builds: "Frames a 16 ft x 12 ft upper floor in 2x10s at 16 in. from the engineer's inputs: two bearing walls, a 3-2x10 girder on 4x4 posts, doubled headers and trimmers round a 4 ft x 3 ft stair hole, tail joists, rims, bands and blocking over the girder. Reports the schedule, cut list and findings; designs joist J1 with struct.wood_floor_member under the NDS 2018 Code of Record (span and bearing from the framing, loads and sample design values stated); saves the design and the framing as parts and reads both back.",
+    topics: ["structural", "wood", "floor framing", "joist", "joists", "rim joist", "band joist", "header", "trimmer", "tail joist", "girder", "post", "blocking", "bridging", "stair opening", "floor opening", "cut list", "schedule", "NDS", "residential", "struct.wood_floor_member"],
+  },
+  {
+    name: "wood-roof-framing",
+    title: "Wood roof framing: a gable on a ridge beam and a rafter design (NDS 2018)",
+    builds: "Frames a 30 ft x 24 ft gable at 6/12 in 2x8 rafters at 16 in. from the engineer's inputs: two eave walls with a 2 in. heel (4 in. seats) and a 3-2x12 ridge beam on three 6x6 posts. Reports the planes, schedule, cut list with pitch, seats and findings; designs rafter R5-f0 with struct.wood_roof_member under the NDS 2018 Code of Record (horizontal span, slope and seat from the framing, loads on plan and sample design values stated, converted to the equivalent beam along the slope); saves the design and the framing as parts and reads both back.",
+    topics: ["structural", "wood", "roof framing", "rafter", "rafters", "common rafter", "ridge beam", "ridge board", "hip", "jack rafter", "birdsmouth", "seat cut", "heel", "pitch", "skylight", "cut list", "schedule", "trusses", "NDS", "residential", "struct.wood_roof_member"],
+  },
+  {
+    name: "residential-gravity-transfer",
+    title: "Residential gravity load transfer: a two-story wood house from roof to footings",
+    builds: "Builds a 24 ft x 24 ft two-story wood house (2x6 walls on strip footings and a pad, a door and a window, 2x10 joists on a 3-2x10 girder and 4x4 posts around a stair hole, a 6/12 gable on a 3-2x12 ridge beam and 6x6 posts) and carries its gravity loads down with structural.gravityTransfer under area loads stated with their sources. Reads back the reactions by case, foundation reactions, the equilibrium check (applied = foundations + handed off + no support), the posts the gable needs as proposals (none added), the findings and the review state; records a review, changes a stated load and shows the review going stale. Loads are carried, not designed.",
+    topics: ["structural", "wood", "gravity", "load path", "load transfer", "reactions", "foundation reactions", "equilibrium", "bearing wall", "header", "girder", "post", "concentrated load", "missing support", "multi-story", "review", "stale", "residential"],
+  },
+  {
     name: "wood-header-check",
     title: "Wood header size check (NDS 2018)",
     builds: "Tries a two-ply wood header at four depths with struct.wood_beam (bending with beam stability, shear, bearing, live and total deflection by allowable stress design), reports what governs each, draws the shallowest one within its limits and places its live calculation on a new sheet. The loads and design values are sample numbers: replace them with the values for your species and grade.",
@@ -1307,6 +1357,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     title: "Grading plan in the NAVD88 vertical datum",
     builds: "Ties project zero to 15.00' NAVD88 with building.setSiteCrs projectBaseElevation, imports existing ground and builds a proposed pad surface in project elevations, and lays out a C-102 grading plan with civil.setSitePlanGraphics: contours on whole NAVD88 feet, FFE 15.00' NAVD88 read from the slab, an elevation datum note, and spot grades in NAVD88 from civil.gradingDiagnostics.",
     topics: ["civil", "grading plan", "vertical datum", "navd88", "datum elevations", "project elevations", "project base elevation", "contours", "contour labels", "ffe", "finished floor elevation", "spot grades", "site plan graphics", "civilSite", "setSitePlanGraphics", "benchmark"],
+  },
+  {
+    name: "civil-site-graphics",
+    title: "Civil site-plan colour and graphics controls",
+    builds: "Two civil site plans of one parcel on sheet C-110: the standard overlay, and coloured parcel and setback lines with contours, fills, hatching and zone labels hidden (civil.setSitePlanGraphics switches and zoneStyles, category overrides for colour and line weight, and a coloured drafting line).",
+    topics: ["civil", "site plan", "colour", "color", "line weight", "parcel colour", "contours", "fills", "hatching", "civil graphics", "coloured lines", "drafting colour", "civilSite", "categoryOverrides", "setSitePlanGraphics"],
   },
   {
     name: "fuel-gas-hybrid-pressure",

@@ -16,7 +16,7 @@ export const linkStatus = z.looseObject({
     /** False: it lets nobody else in. Whoever is in stays. */
     open: z.boolean(),
     guests: z.number(),
-    leftOut: z.looseObject({ kinds: z.record(z.string(), z.number()), fileParts: z.number(), pictures: z.number(), sounds: z.number() }),
+    leftOut: z.looseObject({ kinds: z.record(z.string(), z.number()), fileParts: z.number(), pictures: z.number(), sounds: z.number(), lamps: z.number() }),
     linkedModels: z.number().optional(),
     /** No relay here: people who talk can see each other's internet address. */
     direct: z.boolean().optional(),

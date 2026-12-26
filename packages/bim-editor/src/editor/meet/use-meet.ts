@@ -8,13 +8,18 @@ import type { MeetRoom, Relay } from './room'
 
 const NO_CHANGES: readonly AskChange[] = []
 
+export interface AskFrom {
+  readonly place: AskPlace | undefined
+  readonly example: string
+}
+
 type Target = { readonly kind: 'come' | 'follow'; readonly id: string }
 
 export interface MeetInput {
   /** The open model's connection, kept through a dropped line and a change of branch. */
   readonly session: Pick<WalkLine, 'watchMeeting' | 'meet' | 'servesMeetings' | 'shareWalk' | 'followWalker' | 'comeToWalker' | 'hearWalker'> | null
   /** Asks this person's own assistant for a change. Absent for a guest, who has none here. */
-  readonly asker?: Pick<ModelSession, 'mayAsk' | 'askPlace' | 'showProposed'> | null
+  readonly asker?: Pick<ModelSession, 'mayAsk' | 'askPlace' | 'askExample' | 'showProposed'> | null
   /** Each branch has its own meeting. */
   readonly branch: string | null
   /** The line is up, to the branch shown. */
@@ -55,8 +60,8 @@ export interface Meet {
   readonly join: () => void
   readonly follow: (id: string) => void
   readonly stopFollowing: () => void
-  /** Where this person stands and looks, to go with what they ask their assistant. Null when they can't ask here. */
-  readonly askPlace: (() => AskPlace | undefined) | null
+  /** Where this person stands and looks, to go with what they ask their assistant, and something they could ask for there. Null when they can't ask here. */
+  readonly askFrom: (() => AskFrom) | null
   /** How much of each change people have to approve can be seen in the building. */
   readonly shown: Readonly<Record<string, Shown>>
 }
@@ -231,7 +236,10 @@ export function useMeet({ session, asker, branch, online, denied, walking, goWal
   const follow = useCallback((id: string) => goTo({ kind: 'follow', id }), [goTo])
   const inside = you ? room : null
   const mayAsk = available && (asker?.mayAsk() ?? false)
-  const askPlace = useMemo(() => (mayAsk && asker ? () => asker.askPlace() : null), [mayAsk, asker])
+  const askFrom = useMemo(() => (mayAsk && asker ? () => {
+    const place = asker.askPlace()
+    return { place, example: asker.askExample(place) }
+  } : null), [mayAsk, asker])
   const changes = useSyncExternalStore(
     useCallback((listen) => room?.subscribe(listen) ?? (() => undefined), [room]),
     () => room?.snapshot()?.changes ?? NO_CHANGES,
@@ -250,6 +258,6 @@ export function useMeet({ session, asker, branch, online, denied, walking, goWal
   const ready = changes.map((change) => change.id).join()
   useEffect(() => { if (ready) onChange() }, [ready, onChange])
 
-  return useMemo(() => ({ available, canStart: !joinOnly, people, joining, turnedAway, room: inside, walking, following, join, follow, stopFollowing, askPlace, shown }),
-    [available, joinOnly, people, joining, turnedAway, inside, walking, following, join, follow, stopFollowing, askPlace, shown])
+  return useMemo(() => ({ available, canStart: !joinOnly, people, joining, turnedAway, room: inside, walking, following, join, follow, stopFollowing, askFrom, shown }),
+    [available, joinOnly, people, joining, turnedAway, inside, walking, following, join, follow, stopFollowing, askFrom, shown])
 }

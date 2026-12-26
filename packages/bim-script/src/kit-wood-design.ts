@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
-  designHeader, GEOMETRY_KEYS, headerGeometryOf, isRefused, ndsBasisOf, ndsCodeOfRecord, ndsRuleFor, WOOD_HEADER_DESIGN_CALC_ID, openingOverrideValues, readFramingSettings, saveWoodDesignCommand, studGeometryOf,
+  designHeader, floorDesignRecordId, roofDesignRecordId, GEOMETRY_KEYS, headerGeometryOf, isRefused, ndsBasisOf, ndsCodeOfRecord, ndsRuleFor, WOOD_HEADER_DESIGN_CALC_ID, openingOverrideValues, readFramingSettings, saveWoodDesignCommand, studGeometryOf,
   woodDesignRecordId, woodDesignRecords, woodDesignState, woodStud, type HeaderDesignResult, type OpeningOverride, type WoodStudResult,
 } from "@permitzip/bim-pack-structural";
 import { ScriptRunError, type ScriptContext } from "./context";
 import { elementsOf, framingElement, unitsOf } from "./kit-wall-framing";
+import { floorFramingElement, type FloorMemberDesignInfo } from "./kit-floor-framing";
+import { roofFramingElement, type RoofMemberDesignInfo } from "./kit-roof-framing";
 
 /**
  * structural.designWallHeader / designWallStud / saveWoodDesign / applyHeaderDesign / woodDesigns:
@@ -82,7 +84,9 @@ export interface WoodDesignRecordInfo {
   readonly id: string;
   readonly framing: string;
   readonly opening: string | null;
-  readonly member: "header" | "stud";
+  readonly member: "header" | "stud" | "floor_member" | "roof_member";
+  /** A floor or roof member design: the member's key. */
+  readonly memberKey?: string;
   readonly status: string;
   readonly selected: string | null;
   readonly framingSize: string | null;
@@ -201,10 +205,15 @@ export const woodDesign = {
    * finds; it refuses an incomplete design and one whose geometry no longer matches the framing. Saving again replaces
    * the record. It never changes the framing. Returns the record id.
    */
-  saveWoodDesign(ctx: ScriptContext, design: WallHeaderDesignInfo | WallStudDesignInfo, opts: { readonly revision: string; readonly savedAt?: string }): string {
+  saveWoodDesign(ctx: ScriptContext, design: WallHeaderDesignInfo | WallStudDesignInfo | FloorMemberDesignInfo | RoofMemberDesignInfo, opts: { readonly revision: string; readonly savedAt?: string }): string {
     const call = "structural.saveWoodDesign";
     if (design.status === "incomplete") fail(call, `the design is incomplete, so it is not saved: ${design.missing.slice(0, 3).join("; ")}.`);
     if (typeof opts?.revision !== "string" || !opts.revision.trim()) fail(call, "give the design a revision label, for example { revision: \"A\" }.");
+    if ("memberKey" in design) {
+      const roof = "roof" in design && design.roof === true;
+      ctx.edit(saveWoodDesignCommand({ framingId: design.framing, openingId: null, memberKey: design.memberKey, roof, input: design.input, savedAt: opts.savedAt ?? "not stated", revision: opts.revision.trim() }));
+      return (roof ? roofDesignRecordId : floorDesignRecordId)(design.framing, design.memberKey);
+    }
     const opening = "opening" in design ? design.opening : null;
     const command = saveWoodDesignCommand({ framingId: design.framing, openingId: opening, input: design.input, savedAt: opts.savedAt ?? "not stated", revision: opts.revision.trim() });
     ctx.edit(command);
@@ -241,12 +250,22 @@ export const woodDesign = {
   /** The saved wood designs, for one framing set (its id or its wall's) or all of them, each with whether it is stale and, for a header, applied. */
   woodDesigns(ctx: ScriptContext, framingRef?: string): readonly WoodDesignRecordInfo[] {
     const elements = elementsOf(ctx);
-    const framingId = framingRef === undefined ? undefined : framingElement(ctx, "structural.woodDesigns", framingRef).id;
+    const framingId = framingRef === undefined ? undefined : (() => {
+      try {
+        return framingElement(ctx, "structural.woodDesigns", framingRef).id;
+      } catch {
+        try {
+          return floorFramingElement(ctx, "structural.woodDesigns", framingRef).id;
+        } catch {
+          return roofFramingElement(ctx, "structural.woodDesigns", framingRef).id;
+        }
+      }
+    })();
     const units = unitsOf(ctx);
     return woodDesignRecords(elements, framingId).map((r) => {
       const s = woodDesignState(elements, r, units);
       return {
-        id: r.id, framing: r.framingId, opening: r.openingId, member: r.member, status: r.status, selected: r.selected, framingSize: r.framingSize,
+        id: r.id, framing: r.framingId, opening: r.openingId, member: r.member, ...(r.memberKey ? { memberKey: r.memberKey } : {}), status: r.status, selected: r.selected, framingSize: r.framingSize,
         governing: r.governing, maxUtilisation: r.maxUtilisation, stale: s.stale, staleReasons: s.reasons, applied: s.applied, currentSize: s.currentSize,
         savedAt: r.savedAt, revision: r.revision, codeOfRecord: `NDS ${r.codeOfRecord.edition}`,
       };

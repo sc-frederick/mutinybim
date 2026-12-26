@@ -2421,6 +2421,12 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     // What is waiting for this person's answer (the editor's notice and the header count read it every few seconds).
     if (user && method === "GET" && pathname === "/api/hosted/approvals/waiting") return json(res, 200, { waiting: await approvals.waiting(user.id) });
 
+    // Whether they have an assistant at all (a meeting offers to connect one). Never which.
+    if (user && method === "GET" && pathname === "/api/hosted/assistants") {
+      const [grants, keys] = await Promise.all([db.assistantGrantsOf(user.id), db.agentKeysOf(user.id)]);
+      return json(res, 200, { connected: keys.length > 0 || grants.some((grant) => Date.parse(grant.refresh_expires_at) > Date.now()) });
+    }
+
     const reviewRoute = pathname.match(/^\/api\/hosted\/models\/([a-z0-9-]+)\/reviews(\/detail|\/watch|\/list|\/alternative|\/publication)?$/);
     if (user && reviewRoute?.[1]) {
       if (!reviews) return json(res, 404, { error: "Reviews are not enabled." });

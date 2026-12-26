@@ -5,7 +5,7 @@
  * working its joints, getting off beside it, and everything back at the end.
  */
 import * as THREE from "three";
-import { asElementId, DEFAULT_SETTINGS, elementsOfKind, executeCommand, partDefinition, partTypeIssues, setPartMeshProvider, withUpgradePolicy, type ModelState, type PartDrive, type PartTypeDefinition, type Usable } from "@permitzip/bim-kernel";
+import { asElementId, DEFAULT_SETTINGS, DRIVE_USE_ID, elementsOfKind, executeCommand, partDefinition, partTypeIssues, setPartMeshProvider, withUpgradePolicy, type ModelState, type PartDrive, type PartTypeDefinition, type Usable } from "@permitzip/bim-kernel";
 import { showcaseVehicleType } from "@permitzip/bim-first-party/seed";
 import { MeshCache } from "@permitzip/bim-geometry";
 import { presenceSchema, type WalkState } from "@permitzip/bim-sync";
@@ -205,6 +205,24 @@ describe("driving a part while walking", () => {
   });
 
   it("is a part type the model accepts", () => expect(partTypeIssues(truck())).toEqual([]));
+
+  it("checks the game's lock before boarding but always lets the driver get off", () => {
+    const { play, tick, use } = yard();
+    let locked = true;
+    const allows = jest.fn(() => !locked);
+    play.allows = allows;
+    expect(use()).toBeNull();
+    expect(allows).toHaveBeenCalledWith("truck", DRIVE_USE_ID);
+    expect(play.driving()).toBeNull();
+    locked = false;
+    expect(use()).toMatchObject({ local: true, state: 1 });
+    tick(0.6);
+    locked = true;
+    expect(play.current()).toMatchObject({ action: "Get off" });
+    expect(use()).toMatchObject({ local: true, state: 0 });
+    expect(play.driving()).toBeNull();
+    expect(allows).toHaveBeenCalledTimes(2);
+  });
 
   it("gets on, drives off with the person in the seat, and leaves the model alone", () => {
     const { play, camera, still, tick, where, use, model } = yard();

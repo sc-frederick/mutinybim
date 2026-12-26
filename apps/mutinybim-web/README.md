@@ -490,6 +490,10 @@ provider’s own firm, invitation and publication checks in place.
   reads the saved result without submitting again. A differing result
   is shown as a conflict.
 
+An unfinished sketch, summary or confirmation stays in the open page while
+the person uses **Compare in model**, and returning to it sends nothing.
+It is never stored. Closing the review, switching browser tabs or losing access discards it.
+
 ### Quote link (off)
 
 Unset, there is no quote button, page or wording anywhere, and nothing turns

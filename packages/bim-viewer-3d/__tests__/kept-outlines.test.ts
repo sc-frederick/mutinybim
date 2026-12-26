@@ -21,7 +21,7 @@ function viewer() {
   const material = new THREE.MeshStandardMaterial();
   Object.assign(view, {
     nativeRoot, selectedRoot: new THREE.Group(), groupRoot: new THREE.Group(), travelGhostRoot: new THREE.Group(), mode: "3d",
-    nativeEntries: [], nativeEntriesByElement: new Map(), instanceSlotsByElement: new Map(), instanceLookup: new Map(),
+    nativeEntries: [], nativeEntriesByElement: new Map(), piecesByElement: new Map(),
     material: () => material, palette: new ViewerPalette(), referencePickRoot: new THREE.Group(),
     elevations: DEFAULT_ELEVATIONS, hiddenGroups: new Set(), hiddenElements: new Set(), fragments: { update: noop },
     markPlanFootprintsStale: noop, drawHighlight: noop, drawPlanSymbols: noop, drawCadUnderlays: noop,

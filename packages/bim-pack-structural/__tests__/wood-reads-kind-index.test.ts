@@ -23,7 +23,7 @@ function files(dir: string): string[] {
 
 describe("wood framing reads use the kind index", () => {
   it("no wood framing or design reader passes over every element", () => {
-    const dirs = readdirSync(SRC).filter((d) => d.startsWith("wood-") && statSync(path.join(SRC, d)).isDirectory());
+    const dirs = readdirSync(SRC).filter((d) => (d.startsWith("wood-") || d === "gravity-transfer") && statSync(path.join(SRC, d)).isDirectory());
     expect(dirs.length).toBeGreaterThan(0);
     const offenders = dirs.flatMap((d) => files(path.join(SRC, d))).flatMap((file) =>
       readFileSync(file, "utf8").split("\n").flatMap((line, i) => (SCAN.test(line) ? [`${path.relative(SRC, file)}:${i + 1}: ${line.trim()}`] : [])),

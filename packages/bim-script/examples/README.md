@@ -17,6 +17,7 @@ check and apply (`bim_run_script` → check → `bim_apply_output`).
 | [`opening-effective-sill.ts`](opening-effective-sill.ts) | Fits two windows with no instance sill override, then shows how to reproduce a head-over-wall refusal. |
 | [`plumbing-plan-tags.ts`](plumbing-plan-tags.ts) | Read a linked fixture schedule and plan, place the tagged fixtures and compare their marks in a model schedule. |
 | [`storefront-door.ts`](storefront-door.ts) | A storefront wall that frames the double door and window hosted in it. |
+| [`view-annotations.ts`](view-annotations.ts) | Read drawing items by exact owner ID, in pages of at most 100 (`start`, `page_size`; the report gives `count` and `next`). On Showcase compare `view-plan-l1` with `sheet-a101`. |
 | [`door-type-tag.ts`](door-type-tag.ts) | A plan tag and a door schedule share the assigned type name. |
 | [`typed-detail-lengths.ts`](typed-detail-lengths.ts) | Two lines match Showcase G-024. Start a detail line, type `150mm` or `204mm` and press Enter. Press `0` after entry to fit the view. |
 | [`zone-airflow-splits.ts`](zone-airflow-splits.ts) | Compares two-zone outdoor air checks with and without people and area splits on Showcase M-301. |
@@ -66,6 +67,7 @@ check and apply (`bim_run_script` → check → `bim_apply_output`).
 | [`duct-through-wall-opening.ts`](duct-through-wall-opening.ts) | A round outside-air duct ending in a round wall opening and a rectangular exhaust duct through a louver opening, both listed as penetrations to sleeve and seal, not hard clashes. A duct at an opening too small for it is still a hard clash, and the message says so. |
 | [`wall-recess.ts`](wall-recess.ts) | Place a flush outlet with a one-sided wall pocket and check the back box against the declared dimensions. |
 | [`window-trim-on-wall-face.ts`](window-trim-on-wall-face.ts) | A stone surround on a facade's outside face and an install kit in the window's rough opening, both mounted with `onWall`: neither is outside the building or a clash. A kit 100 mm too wide for its window is still a hard clash, and a bench in mid-air outside is still outside the building. See Showcase sheet A-1101. |
+| [`design-risk-report.ts`](design-risk-report.ts) | Puts duct crossings and open questions once in the room they are in with `checks.riskReport`, counts them by source with density per 1,000 sf, and hatches a plan by density. A crossing in no room counts on its level, with no density. |
 | [`clashes-near-ids.ts`](clashes-near-ids.ts) | Checks two new pipes by id with `checks.clashes({ ids })` at the default scope. Finds the crossing at one of them and leaves out an unrelated crossing that lies between them. |
 | [`stair-arrival.ts`](stair-arrival.ts) | Binds a stair to its upper slab, opens a 500 mm gap and restores the original opening. Compares `checks.stairArrival` with the junction findings at each step. See Showcase sheet A-102 for the U-stair arrival. |
 | [`stair-move.ts`](stair-move.ts) | Moves a stair and a railing drawn through several points with `set_element_placement`, then reads back the same ids, width, risers, group and phase. A move stays on the element's own level. |

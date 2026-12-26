@@ -6240,6 +6240,59 @@ export default defineScript({
 });
 ```
 
+## View annotations
+
+Read annotation IDs and shapes on one view or sheet, in pages of at most 100 with the total count and the start of the next page. On Showcase compare view-plan-l1 with its A-101 sheet using sheet-a101.
+
+Run it: `npm run example -- view-annotations --showcase`, or paste it to an assistant connected to the tool server on the Showcase model. Source: [`packages/bim-script/examples/view-annotations.ts`](../../packages/bim-script/examples/view-annotations.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+// Read stored annotations, not automatically generated graphics or sheet overlaps.
+// On Showcase the default is the floor plan placed on A-101. Pass sheet-a101
+// instead to list the notes on the paper itself. A busy view lists in pages:
+// `count` is the total, and `next` is the `start` for the next page (null at the end).
+import { defineScript } from "@permitzip/bim-script";
+
+// Limit both the count and the serialized size. Leave 2 KiB for the owner ID and report fields.
+const MAX_PAGE = 100;
+
+export default defineScript({
+  kind: "layout",
+  reads: { kinds: ["view", "sheet", "drawing_item"] },
+  parameters: {
+    owner: { type: "text", label: "Exact view or sheet ID", default: "view-plan-l1" },
+    start: { type: "number", label: "First item to list (0 is the first)", default: 0, min: 0 },
+    page_size: { type: "number", label: `Items per page, at most ${MAX_PAGE}`, default: MAX_PAGE, min: 1, max: MAX_PAGE },
+  },
+  run(ctx, values) {
+    const ownerId = String(values.owner).trim();
+    const owner = ctx.model.find(ownerId);
+    if (!owner || (owner.kind !== "view" && owner.kind !== "sheet")) {
+      ctx.report("Annotations", { status: "owner_unavailable", ownerId });
+      return;
+    }
+    const all = ctx.model.ofKind("drawing_item").filter(item => item.ownerId === owner.id && !item.deleted);
+    const start = Math.max(0, Math.floor(Number(values.start) || 0));
+    const size = Math.min(MAX_PAGE, Math.max(1, Math.floor(Number(values.page_size) || MAX_PAGE)));
+    const items = [];
+    let remaining = 14 * 1024;
+    for (const { id, shape } of all.slice(start, start + size)) {
+      const item = { id, shape };
+      // Count the escaped JSON. A non-ASCII UTF-16 code unit takes at most three UTF-8 bytes.
+      const json = JSON.stringify(item);
+      let bytes = json.length + 1;
+      for (let i = 0; i < json.length; i++) if (json.charCodeAt(i) > 127) bytes += 2;
+      if (bytes > remaining) break;
+      remaining -= bytes;
+      items.push(item);
+    }
+    const next = start + items.length < all.length ? start + items.length : null;
+    ctx.report("Annotations", { status: "listed", ownerId, kind: owner.kind, count: all.length, start, next, items });
+  },
+});
+```
+
 ## Condensate stack
 
 Read the Stacks list on Showcase P-001 or name a synthetic condensate stack CD-1 on a new model.
@@ -6738,7 +6791,7 @@ export default defineScript({
 
 ## DWV material transition
 
-Routes a 2 in. PVC drain and changes its middle 800 mm to cast iron at the same size, with a no-hub transition coupling named for each end (routes.resize with transition: { family: "dwv.transition_coupling" }). Set coupling off to read the refusal, which says a material change needs a transition fitting made for that pair. The router never picks a material-change fitting for you, and a coupling is made for one pair of materials at one size.
+Routes a 2 in. PVC drain and changes its middle 800 mm to cast iron at the same size, with a no-hub transition coupling named for each end (routes.resize with transition: { family: "dwv.transition_coupling" }). Then resizes the whole drain to 3 in. with keepMaterial, so the PVC stays PVC and the cast iron stays cast iron. Set coupling off to read the refusal, which says a material change needs a transition fitting made for that pair. The router never picks a material-change fitting for you, and a coupling is made for one pair of materials at one size.
 
 Run it: `npm run example -- dwv-material-transition`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/dwv-material-transition.ts`](../../packages/bim-script/examples/dwv-material-transition.ts).
 
@@ -6777,6 +6830,13 @@ export default defineScript({
       size: routes.pipe(units.in(2), "cast_iron"),
       ...(coupling ? { transition: { family: "dwv.transition_coupling" } } : {}),
     });
+
+    // Then the whole drain goes up to 3". `keepMaterial` changes only the size: the PVC stays PVC and the
+    // cast iron stays cast iron, and both couplings take the new size.
+    if (coupling) {
+      const drain = ctx.model.ofKind("run_segment").filter((s) => s.systemId === system.id).map((s) => s.id);
+      routes.resize(ctx, { id: "demo-dwv-mat-3", segments: drain, size: routes.pipe(units.in(3), "pvc"), keepMaterial: true });
+    }
 
     ctx.note({ publicNote: "A cast iron stretch in a PVC drain, joined at each end by a named no-hub transition coupling. Check the coupling's listing and both pipe standards." });
     ctx.label("PVC drain with a cast iron stretch and two transition couplings");
@@ -12384,7 +12444,7 @@ export default defineScript({
     ctx.report("Circuit 3 off", outcome.changed);
     if (outcome.changed.length !== 1 || outcome.changed[0]?.part !== powerDoor.id) throw new Error("Only the door should have lost its power.");
     // The same with the things people use: the door stays shut without its circuit, and opens with it.
-    const played = use.play(ctx, [{ element: panel, use: "electrical:way:wired-door", to: "Off" }, { element: powerDoor }, { element: panel, use: "electrical:way:wired-door", to: "On" }, { element: powerDoor, wait: 2 }]);
+    const played = use.play(ctx, [{ element: panel, use: "way:3", to: "Off" }, { element: powerDoor }, { element: panel, use: "way:3", to: "On" }, { element: powerDoor, wait: 2 }]);
     ctx.report("Tried in order", played);
     if (played.stopped.length !== 1 || played.events.length !== 3) throw new Error("The door should have opened only once its circuit was back on.");
     ctx.label("Place a wired room: press W in 3D, then E at the switch, the panel or the door");
@@ -13176,6 +13236,96 @@ export default defineScript({
 });
 ```
 
+## Where clashes and open questions cluster, by room
+
+Three rooms on a level of their own with duct crossings and open questions, a risk report that puts each finding once in its room (else its level) with counts and density per 1,000 sf, and a plan sheet hatching each room by density. Counts side by side, no score.
+
+Run it: `npm run example -- design-risk-report`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/design-risk-report.ts`](../../packages/bim-script/examples/design-risk-report.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Where the design is weakest: open clashes and open questions put in the
+ * room they are in, counted and divided by the room's area, then hatched on a
+ * plan. Three 20 x 20 ft rooms on a level of their own: the plant room has two
+ * duct crossings and a question, the corridor a question pinned to a point,
+ * the office nothing. A third crossing sits on the level but in no room: it
+ * is counted on the level, with no area, so no density. There is no score:
+ * the plan hatches by density and the table lists counts side by side; which
+ * room to fix first is the reader's call.
+ *
+ * The plan hatches each room: crosshatch for the densest, then diagonal, then
+ * dots. Line hatches let the ducts show through, and the sheet prints black
+ * on white.
+ *
+ * Run locally with `npm run example -- design-risk-report`.
+ */
+import { building, checks, defineScript, documents, drafting, routes, units, type RiskBucket } from "@permitzip/bim-script";
+
+const { ft, mm } = units;
+const X0 = 900;
+const at = (x: number, y: number) => ({ x: ft(X0 + x), y: ft(y) });
+const square = (x: number, y: number) => [at(x, y), at(x + 20, y), at(x + 20, y + 20), at(x, y + 20)];
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["room", "space", "question", "run_segment", "run_fitting", "mep_system"] },
+  parameters: {},
+  run(ctx) {
+    ctx.label("Show where clashes and open questions cluster, by room");
+    ctx.note({ publicNote: "Counted clashes and open questions by room on a sample level and hatched the plan by density." });
+    // A level of its own, so the report reads only this sample on a model that has others (the Showcase).
+    const level = building.level(ctx, { id: "risk-sample-level", name: "Risk sample level", elevation: ft(400) });
+    const rooms = {
+      plant: building.room(ctx, { level, number: "R-1", name: "Plant", outline: square(0, 0) }),
+      corridor: building.room(ctx, { level, number: "R-2", name: "Corridor", outline: square(20, 0) }),
+      office: building.room(ctx, { level, number: "R-3", name: "Office", outline: square(40, 0) }),
+    };
+
+    const size = routes.rect(units.in(20), units.in(12));
+    const cross = (tag: string, x: number, y: number) => {
+      const supply = routes.along(ctx, { level, domain: "duct", size, system: { id: `risk-supply-${tag}`, kind: "supply_air", name: `Supply ${tag}` }, height: ft(9), points: [at(x - 4, y), at(x + 4, y)] });
+      routes.along(ctx, { level, domain: "duct", size, system: { id: `risk-return-${tag}`, kind: "return_air", name: `Return ${tag}` }, height: ft(9), points: [at(x, y - 4), at(x, y + 4)] });
+      return supply.segment(1);
+    };
+    const plantDuct = cross("a", 6, 6);
+    cross("b", 14, 14);
+    cross("c", 30, 32);
+    documents.addQuestion(ctx, { text: "Can the supply duct drop 6 in. in the plant room?", askOf: "Mechanical", elementIds: [plantDuct] });
+    // A question's pin is plain millimetres.
+    documents.addQuestion(ctx, { text: "Is the corridor ceiling at 9 ft?", askOf: "Architect", point: { levelId: level, position: { x: (X0 + 30) * 304.8, y: 10 * 304.8 } } });
+
+    const risk = checks.riskReport(ctx, { levels: [level], clashes: { types: ["hard"] } });
+    ctx.report("Where findings cluster", risk);
+
+    // Plan and sheet: each room hatched by its density, crosshatch for the densest.
+    const plan = documents.planView(ctx, { level, name: "Risk sample level - findings by room", scale: 96, crop: { from: at(-4, -4), to: at(64, 40) } });
+    const densest = Math.max(0, ...risk.buckets.map((b) => b.density?.total ?? 0));
+    const hatchOf = (b: RiskBucket) => {
+      const d = b.density?.total ?? 0;
+      return d === 0 || densest === 0 ? null : d / densest > 2 / 3 ? "crosshatch" : d / densest > 1 / 3 ? "diagonal" : "dots";
+    };
+    const outlines: Record<string, ReturnType<typeof square>> = { [rooms.plant]: square(0, 0), [rooms.corridor]: square(20, 0), [rooms.office]: square(40, 0) };
+    const hatched: Record<string, string | null> = {};
+    for (const b of risk.buckets) {
+      const outline = b.roomId ? outlines[b.roomId] : undefined;
+      const hatch = hatchOf(b);
+      hatched[b.roomNumber ?? b.levelName] = hatch;
+      if (outline && hatch !== null) drafting.region(ctx, { view: plan, points: outline, hatch });
+    }
+    ctx.report("Hatch by room", hatched);
+
+    const sheet = documents.sheet(ctx, { number: "G-994", name: "DESIGN RISK BY ROOM (SAMPLE)", discipline: "general" });
+    documents.place(ctx, sheet, plan, { x: mm(200), y: mm(130) });
+    const row = (b: RiskBucket) => `${b.roomNumber ? `${b.roomNumber} ${b.roomName}` : `${b.levelName} (no room)`}: ${b.counts.clashes ?? 0} clashes, ${b.counts["questions:open"] ?? 0} open questions, ${b.density ? `${b.density.total} per ${risk.densityPer}` : "no area"}`;
+    drafting.note(ctx, {
+      view: sheet, at: { x: mm(30), y: mm(220) }, width: mm(300),
+      text: ["FINDINGS BY ROOM, MOST FIRST (COUNTS, NOT A SCORE)", ...risk.buckets.map(row), "Crosshatch: the most findings per floor area; diagonal, then dots, fewer."].join("\n"),
+    });
+  },
+});
+```
+
 ## Check rule settings
 
 Two rooms whose labels print on the same spot, then a project setting that makes that check an error and loosens one tolerance. Lists the changed rules with their defaults and the values in force. The setting is one staged edit kept in the model.
@@ -13323,6 +13473,50 @@ export default defineScript({
 });
 ```
 
+## Separate stacked pipes beside a parallel run
+
+Compares two plans on one sheet. Three stacked pipes spread toward the clear side, keeping a fourth pipe visible at 3 mm paper spacing.
+
+Run it: `npm run example -- parallel-run-spacing`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/parallel-run-spacing.ts`](../../packages/bim-script/examples/parallel-run-spacing.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+import { building, defineScript, documents, routes, units } from "@permitzip/bim-script";
+
+const point = (x: number, y: number) => ({ x: units.mm(x), y: units.mm(y) });
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true },
+  parameters: {},
+  run(ctx) {
+    ctx.label("Compare the same four pipes in two plan views");
+    ctx.note({ publicNote: "Three pipes share an axis. Leave the adjacent pipe visible when separating them on paper." });
+    const level = building.level(ctx, { name: "Parallel pipes", elevation: units.mm(32000) });
+    for (const height of [950, 700, 450, 850]) {
+      const adjacent = height === 850;
+      const x = adjacent ? 150 : 0;
+      const system = adjacent
+        ? { id: "sample-cold", kind: "domestic_cold_water", name: "Cold" }
+        : { id: "sample-hot", kind: "domestic_hot_water", name: "Hot" };
+      routes.along(ctx, { id: "sample-run-" + height, level, domain: "pipe", size: routes.pipe(units.in(0.75), "copper"),
+        system, height: units.mm(height), points: [point(x, 0), point(x, 3000)] });
+    }
+
+    const sheet = documents.sheet(ctx, { id: "sample-spacing", number: "P-908", name: "Parallel pipes", discipline: "plumbing" });
+    for (const separate of [false, true]) {
+      const plan = documents.planView(ctx, {
+        id: separate ? "sample-separated" : "sample-axes", name: separate ? "Separated pipes" : "Pipe axes",
+        level, discipline: "plumbing", scale: 50, detailLevel: "medium", hideDrafting: ["run_labels"],
+        crop: { from: point(-3000, -1000), to: point(3000, 4000) },
+      });
+      documents.setView(ctx, plan, { offsetStackedRuns: separate, stackedRunSpacingMm: 3 });
+      documents.place(ctx, sheet, plan, point(separate ? 500 : 300, 250));
+    }
+  },
+});
+```
+
 ## Stagger overlapping grid bubbles on a plan
 
 Separate crowded grid heads on a 1:96 plan. Jog both ends of adjacent grid lines by signed paper lengths without moving the axes or changing dimensions.
@@ -13414,6 +13608,75 @@ export default defineScript({
     const sheet = documents.sheet(ctx, { number: "S-101", name: "LEVEL 1 FRAMING PLAN", discipline: "structure" });
     documents.place(ctx, sheet, plan, { x: units.mm(400), y: units.mm(300) });
     ctx.report(`${numbered.length} numbered and ${lettered.length} lettered grid lines dimensioned on ${plan}`, { plan, sheet, bottom, bays: BAYS, overallFt: east });
+  },
+});
+```
+
+## One-page site summary for Parcel B-1 (G-011)
+
+Prints zoning fit, yield, cost and carbon for Parcel B-1 on one sheet, each figure with its source and state. The unverified FAR limit marks the zoning block, the pro forma amounts are withheld, carbon reads not estimated, and Print Proof checks the page.
+
+Run it: `npm run example -- site-summary-sheet --showcase`, or paste it to an assistant connected to the tool server on the Showcase model. Source: [`packages/bim-script/examples/site-summary-sheet.ts`](../../packages/bim-script/examples/site-summary-sheet.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * A one-page site summary for Parcel B-1: zoning fit, yield, cost and carbon, each figure
+ * with its source and state, as on Showcase sheet G-011. Every zoning control is stated with
+ * its source. Floors outside the parcel prevent a parcel FAR comparison. The pro forma
+ * assumptions are PLACEHOLDERS. They stay in the script. The
+ * amounts print as "withheld" unless you turn showAmounts on. Carbon reads "not estimated".
+ * The page gives no verdict. Print Proof then checks the page and gives its print hash.
+ * It reads the model's first parcel; on a model with none, the zoning block says so.
+ *
+ * npm run example -- site-summary-sheet
+ */
+import { defineScript, documents, type ProFormaInput, type SiteSummarySheetSpec } from "@permitzip/bim-script";
+
+const TABLE = "Synthetic C-2 zoning table (made-up figures)";
+const usd = (dollars: number) => ({ minor: Math.round(dollars * 100), currency: "USD" });
+
+const sources: SiteSummarySheetSpec["sources"] = {
+  far: { source: "FAR limit stored on the parcel, not yet checked against the code" },
+  impervious: { source: `${TABLE}, impervious coverage`, verified: true },
+  openSpace: { source: `${TABLE}, open space`, verified: true },
+  parking: { source: `${TABLE}, parking ratio`, verified: true },
+  ada: { source: "2010 ADA 208.2 table", verified: true },
+  setbacks: { source: `${TABLE}, yards`, verified: true },
+  easements: { source: "Synthetic plat easements (made up)", verified: true },
+};
+
+// PLACEHOLDER assumptions, for illustration only. Replace every figure with your own.
+const proForma: ProFormaInput = {
+  currency: "USD",
+  columns: "none",
+  capRate: 0.06,
+  vacancy: 0.05,
+  opex: { shareOfIncome: 0.35 },
+  softCostShare: 0.25,
+  land: usd(2_500_000),
+  uses: {
+    residential: { label: "Residential", hardCost: { amount: usd(190), per: "ft2" }, rent: { amount: usd(2_400), per: "unit", period: "month" }, units: 24 },
+    parking_garage: { label: "Structured parking", hardCost: { amount: usd(24_000), per: "stall" }, rent: { amount: usd(80), per: "stall", period: "month" } },
+    office_space: { label: "Office", hardCost: { amount: usd(240), per: "ft2" }, rent: { amount: usd(36), per: "ft2", period: "year" } },
+  },
+  ignore: ["struct.roof_ordinary", "corridor"],
+};
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {
+    showAmounts: { type: "boolean", label: "Print the cost amounts", default: false },
+  },
+  run(ctx, { showAmounts }) {
+    ctx.label("One-page site summary for Parcel B-1");
+    ctx.note({ publicNote: "Print zoning fit, yield, cost and carbon for Parcel B-1 on one sheet, each figure with its source and state, and proof the page." });
+    const page = documents.siteSummarySheet(ctx, { number: "G-011A", name: "SITE SUMMARY (SCRIPT)", sources, proForma, showAmounts });
+    ctx.report("Blocks", page.blocks.map((b) => ({ block: b.name, state: b.state, rows: b.rows.map((r) => `${r.label}: ${r.value} (${r.state})`) })));
+    const proof = documents.proofSheet(ctx, page.sheetId);
+    ctx.report(`Sheet ${proof.sheetNumber}: ${proof.counts.collision} collision(s), ${proof.counts.note_overhang} note overhang(s)`, proof.counts);
+    ctx.report(`Sheet ${proof.sheetNumber} print hash`, proof.printHash);
   },
 });
 ```
@@ -21030,6 +21293,47 @@ export default defineScript({
 });
 ```
 
+## See which zoning limits are set and which are built-in
+
+Draws a lot and a shop, then runs the site statistics twice: first with no limits set, when built-in values stand in and a warning names them, then with two on the parcel and one given for that run.
+
+Run it: `npm run example -- zoning-limit-sources`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/zoning-limit-sources.ts`](../../packages/bim-script/examples/zoning-limit-sources.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+// npm run example -- zoning-limit-sources
+import { building, civil, defineScript, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["zone", "slab", "room", "space", "part"], calc: ["civil.site_statistics"] },
+  parameters: {},
+  run(ctx) {
+    const { ft } = units;
+    const at = (x: number, y: number) => ({ x: ft(x), y: ft(y) });
+    const level = ctx.model.levels()[0]?.id ?? building.level(ctx, { name: "Level 1", elevation: ft(0) });
+    const parcel = civil.siteZone(ctx, { name: "Lot 7", purpose: "civil.parcel", level, outline: [at(0, 0), at(200, 0), at(200, 150), at(0, 150)] });
+    building.floor(ctx, { level, points: [at(60, 50), at(140, 50), at(140, 110), at(60, 110)], thickness: ft(0.5) });
+
+    // No limit is set yet. Built-in values stand in, so the result is CHECK with a warning, never PASS.
+    const before = civil.siteStatistics(ctx, { parcelId: parcel });
+    // The parcel names two limits. An option wins over the parcel for this one run.
+    civil.setZoningRequirements(ctx, parcel, { maxFar: 0.5, maxImperviousPct: 80 });
+    const after = civil.siteStatistics(ctx, { parcelId: parcel, maxImperviousPct: 70 });
+
+    const read = (result: typeof before) => !result.ok ? result.reason : ({
+      warnings: result.run.issues.filter((i) => i.severity === "warning").map((i) => i.message),
+      sources: result.run.steps[0]?.detail,
+      status: result.run.values.find((v) => v.key === "status")?.value,
+    });
+    ctx.report("No limits set", read(before));
+    ctx.report("Two set on the parcel, one given for this run", read(after));
+    ctx.label("Show which zoning limits are set");
+    ctx.note({ publicNote: "Take every limit from the local ordinance. The built-in values are placeholders." });
+  },
+});
+```
+
 ## Civil site constraints
 
 Creates a synthetic terrain, parcel, phase limits, access and drainage lines, and a utility run. Checks exact native evidence against supplied criteria and reports missing external evidence separately.
@@ -21555,6 +21859,392 @@ export default defineScript({
 });
 ```
 
+## Wood floor framing with a stair hole, a girder and a joist design (NDS 2018)
+
+Frames a 16 ft x 12 ft upper floor in 2x10s at 16 in. from the engineer's inputs: two bearing walls, a 3-2x10 girder on 4x4 posts, doubled headers and trimmers round a 4 ft x 3 ft stair hole, tail joists, rims, bands and blocking over the girder. Reports the schedule, cut list and findings; designs joist J1 with struct.wood_floor_member under the NDS 2018 Code of Record (span and bearing from the framing, loads and sample design values stated); saves the design and the framing as parts and reads both back.
+
+Run it: `npm run example -- wood-floor-framing`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/wood-floor-framing.ts`](../../packages/bim-script/examples/wood-floor-framing.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Wood floor framing for a small upper floor with a stair hole: framed from
+ * what an engineer states, checked, saved as parts and inspected, with one
+ * joist designed under the project's NDS Code of Record.
+ *
+ * A 16 ft x 12 ft deck on Level 2 (12 ft up) bears on two 2x6 walls and a
+ * 3-2x10 girder on 4x4 posts at mid-span. A 4 ft x 3 ft hole is cut in the deck.
+ *
+ * 1. Frame the floor (structural.frameFloor). It stores only the joist stock,
+ *    spacing and direction, the walls the joists bear on, the girder and its
+ *    posts, the plies at holes and the blocking: nothing is inferred. Rims,
+ *    bands, joists, the hole's headers and trimmers, the tail joists, the
+ *    girder plies, the posts and the blocking are worked out from the floor.
+ * 2. Inspect it (structural.floorFraming): members with stable ids, the
+ *    schedule, the cut list and what could not be framed.
+ * 3. Design J1 (structural.designFloorMember) with struct.wood_floor_member:
+ *    the span and bearing come from the framing; the loads and the design
+ *    values are the engineer's. It runs only under a confirmed NDS 2018 Code
+ *    of Record. On a model with none, this example records a SAMPLE one; on a
+ *    real project the engineer confirms the edition and its source.
+ * 4. Save the design and the framing (structural.saveWoodDesign,
+ *    structural.saveFloorFraming), then read both back.
+ *
+ * The design values are SAMPLE numbers, not a real species and grade, and the
+ * loads are synthetic. Compare every result with the project's own calculations.
+ *
+ * Run it: `npm run example -- wood-floor-framing`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "slab", "beam", "component", "part", "struct.wood_design_record", "determination"] },
+  parameters: {},
+  notes: { publicNote: "Frame a 16 ft x 12 ft upper floor in wood round a stair hole, on two walls and a girder on posts; design one joist under the NDS 2018 Code of Record and save the framing as parts. Sample values; not for construction." },
+  run(ctx) {
+    // Away from anything else, so it also runs on a model that already has a building (the Showcase).
+    const at = (x: number, y: number) => ({ x: ft(1000 + x), y: ft(-380 + y) });
+    const l1 = building.level(ctx, { name: "FF Level 1", elevation: ft(0) });
+    const l2 = building.level(ctx, { name: "FF Level 2", elevation: ft(12) });
+    // The walls' tops are the joists' underside: 12 ft less the 3/4 in. deck and the 9-1/4 in. 2x10.
+    const wall = (xIn: number) => building.wall(ctx, { level: l1, from: { x: inch(12_000 + xIn), y: ft(-380) }, to: { x: inch(12_000 + xIn), y: ft(-368) }, thickness: inch(5.5), height: inch(134) });
+    const west = wall(2.75);
+    const east = wall(192 - 2.75);
+    const floor = building.floor(ctx, {
+      level: l2, thickness: inch(0.75),
+      points: [at(0, 0), at(16, 0), at(16, 12), at(0, 12)],
+      holes: [[at(10, 4), at(10, 7), at(14, 7), at(14, 4)]],
+    });
+
+    // 1. The engineer's framing.
+    const framing = structural.frameFloor(ctx, {
+      floor, joistSize: "2x10", spacing: inch(16), direction: 0, supports: [west, east],
+      girders: [{ id: "G1", through: at(8, 6), size: "3-2x10", posts: [ft(0), ft(6), ft(12)], postSize: "4x4", postBaseBelowJoists: inch(143.25) }],
+      headerPlies: 2, trimmerPlies: 2, blockingAtSupports: true,
+    });
+
+    // 2. What it framed.
+    const info = structural.floorFraming(ctx, framing);
+    ctx.report("2. Floor framing", {
+      complete: info.complete,
+      members: info.members.length,
+      schedule: info.schedule.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")}, ${Math.round(units.in_(r.totalLength, "ft") * 10) / 10} ft in all`),
+      cutList: info.cutList.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")} @ ${Math.round(units.in_(r.length, "in") * 8) / 8} in.`),
+      findings: info.findings.map((f) => `${f.severity}: ${f.message}`),
+    });
+    if (!info.complete) {
+      ctx.label("Floor framing incomplete: see the findings");
+      return;
+    }
+
+    // 3. The NDS edition: only a model with no NDS record gets the SAMPLE one.
+    const before = structural.ndsCodeOfRecord(ctx);
+    if (!before.ok && before.state === "missing") {
+      ctx.edit({
+        type: "record_determination", determinationId: "det-code-structural-nds-sample", subject: { kind: "model" }, key: "code_of_record.structural.nds",
+        title: "Structural Code of Record — NDS 2018 (SAMPLE)", value: "NDS 2018",
+        inputs: [{ key: "instrument", value: "NDS" }, { key: "edition", value: "2018" }, { key: "source_reference", value: "SAMPLE record for the wood floor example; replace with the project's adoption record" }],
+        reasoning: "SAMPLE record so the example runs on a model with no NDS Code of Record. Not an adoption finding.",
+        decidedBy: "Example script", decidedAt: "2026-12-23T00:00:00Z", edition: "2018", confidence: "low",
+      });
+    }
+    const j1 = info.members.find((m) => m.role === "joist" && m.key.startsWith("J1:"));
+    if (!j1) throw new Error("expected joist J1");
+    // 10 psf dead and 40 psf live on 16 in. of floor. SAMPLE design values.
+    const design = structural.designFloorMember(ctx, {
+      framing, member: j1.key,
+      load_source: "SAMPLE: 10 psf dead, 40 psf live, 16 in. tributary width",
+      material: "sawn_lumber", dead_plf: 13.33, live_plf: 53.33,
+      fb_psi: 900, fv_psi: 180, fc_perp_psi: 625, e_psi: 1_600_000, emin_psi: 580_000,
+      design_value_source: "SAMPLE numbers for the worked example, not a real species or grade",
+      size_factor: 1.1, repetitive_member: true, compression_edge: "continuously_braced",
+      live_deflection_limit: 360, total_deflection_limit: 240,
+    });
+    ctx.report("3. J1 design", { member: design.memberKey, status: design.status, governing: design.governing, maxUtilisation: design.maxUtilisation, missing: design.missing, fromTheFraming: { spanFt: design.input.span_ft, bearingIn: design.input.bearing_length_in } });
+
+    // 4. Save the design and the framing, then read them back.
+    if (design.status !== "incomplete") structural.saveWoodDesign(ctx, design, { revision: "A", savedAt: "2026-12-23" });
+    const saved = structural.saveFloorFraming(ctx, framing);
+    const after = structural.floorFraming(ctx, framing);
+    ctx.report("4. Saved", {
+      parts: saved.parts.length, saved: after.saved, stale: after.stale,
+      designs: structural.woodDesigns(ctx, framing).map((d) => ({ member: d.memberKey, status: d.status, codeOfRecord: d.codeOfRecord, stale: d.stale })),
+    });
+    ctx.label(`Floor framed: ${info.members.length} members saved as parts; J1 ${design.status}. Sample values, not for construction.`);
+  },
+});
+```
+
+## Wood roof framing: a gable on a ridge beam and a rafter design (NDS 2018)
+
+Frames a 30 ft x 24 ft gable at 6/12 in 2x8 rafters at 16 in. from the engineer's inputs: two eave walls with a 2 in. heel (4 in. seats) and a 3-2x12 ridge beam on three 6x6 posts. Reports the planes, schedule, cut list with pitch, seats and findings; designs rafter R5-f0 with struct.wood_roof_member under the NDS 2018 Code of Record (horizontal span, slope and seat from the framing, loads on plan and sample design values stated, converted to the equivalent beam along the slope); saves the design and the framing as parts and reads both back.
+
+Run it: `npm run example -- wood-roof-framing`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/wood-roof-framing.ts`](../../packages/bim-script/examples/wood-roof-framing.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Wood roof framing for a small gable: framed from what an engineer states,
+ * checked, saved as parts and inspected, with one rafter designed under the
+ * project's NDS Code of Record.
+ *
+ * A 30 ft x 24 ft gable at 6/12 with 12 in. eaves sits on two 2x6 eave walls
+ * 8 ft tall. 2x8 rafters at 16 in. bear on the walls with a 2 in. heel (a
+ * 4 in. seat) and hang on a 3-2x12 ridge beam carried by three 6x6 posts.
+ *
+ * 1. Frame the roof (structural.frameRoof). It stores only the rafter stock
+ *    and spacing, the walls they bear on, the ridge and its posts: nothing is
+ *    inferred. Rafters, the ridge beam's pieces and the posts are worked out
+ *    from the roof's two planes on every read.
+ * 2. Inspect it (structural.roofFraming): planes, members with stable ids,
+ *    seats and heels, the schedule, the cut list with pitch, and findings.
+ * 3. Design R5-f0 (structural.designRoofMember) with struct.wood_roof_member:
+ *    the horizontal span, slope and seat come from the framing; the loads,
+ *    their basis (on plan here) and the design values are the engineer's. It
+ *    runs only under a confirmed NDS 2018 Code of Record. On a model with
+ *    none, this example records a SAMPLE one; on a real project the engineer
+ *    confirms the edition and its source.
+ * 4. Save the design and the framing (structural.saveWoodDesign,
+ *    structural.saveRoofFraming), then read both back.
+ *
+ * The design values are SAMPLE numbers, not a real species and grade, and the
+ * loads are synthetic. Compare every result with the project's own calculations.
+ *
+ * Run it: `npm run example -- wood-roof-framing`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+// Away from anything else, so it also runs on a model that already has a building (the Showcase).
+const X0 = 1050 * 12;
+const Y0 = -380 * 12;
+const at = (xIn: number, yIn: number) => ({ x: inch(X0 + xIn), y: inch(Y0 + yIn) });
+// 2x8 at 6/12: plumb depth 7.25 x sqrt(1.25). The roof's underside at the eave edge puts the rafter's bottom
+// 2 in. below the walls' top at their outer face, 12 in. in from the edge (6 in. higher there).
+const WALL_H = 96;
+const BASE = WALL_H + 7.25 * Math.sqrt(1.25) - 2 - 6;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "architecture.roof", "beam", "component", "part", "struct.wood_design_record", "determination"] },
+  parameters: {},
+  notes: { publicNote: "Frame a 30 ft x 24 ft gable roof in 2x8 rafters at 16 in. on two walls and a ridge beam on posts; design one rafter under the NDS 2018 Code of Record and save the framing as parts. Sample values; not for construction." },
+  run(ctx) {
+    const level = building.level(ctx, { name: "RF Level 1", elevation: ft(0) });
+    const wall = (yIn: number) => building.wall(ctx, { level, from: at(0, yIn), to: at(360, yIn), thickness: inch(5.5), height: inch(WALL_H) });
+    const south = wall(2.75);
+    const north = wall(288 - 2.75);
+    const roof = building.roof(ctx, { level, points: [at(0, -12), at(360, -12), at(360, 300), at(0, 300)], form: "gable", slopeDirectionDeg: 90, slopeRise: 0.5, thickness: inch(1), baseOffset: inch(BASE) });
+
+    // 1. The engineer's framing: posts at both gable walls and mid-length, standing on the level.
+    const framing = structural.frameRoof(ctx, {
+      roof, rafterSize: "2x8", spacing: inch(16), supports: [south, north],
+      ridge: { kind: "beam", size: "3-2x12", posts: [inch(2.75), ft(15), inch(360 - 2.75)], postSize: "6x6", postBase: ft(0) },
+      blockingAtSupports: true,
+    });
+
+    // 2. What it framed.
+    const info = structural.roofFraming(ctx, framing);
+    const r5 = info.members.find((m) => m.key === "R5-f0");
+    ctx.report("2. Roof framing", {
+      complete: info.complete,
+      planes: info.planes.map((p) => `${p.id}: ${Math.round(p.slope * 12 * 100) / 100}/12, uphill ${p.uphillDeg} deg`),
+      members: info.members.length,
+      schedule: info.schedule.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")}, ${Math.round(units.in_(r.totalLength, "ft") * 10) / 10} ft in all`),
+      cutList: info.cutList.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")} @ ${Math.round(units.in_(r.length, "in") * 8) / 8} in., ${Math.round(r.slope * 12 * 100) / 100}/12`),
+      r5: r5 && { bearsOn: r5.bearsOn, heelIn: r5.heel && units.in_(r5.heel, "in"), seatIn: r5.seats && units.in_(r5.seats[0], "in"), spanFt: r5.span && Math.round(units.in_(r5.span, "ft") * 1000) / 1000 },
+      findings: info.findings.map((f) => `${f.severity}: ${f.message}`),
+    });
+    if (!info.complete) {
+      ctx.label("Roof framing incomplete: see the findings");
+      return;
+    }
+
+    // 3. The NDS edition: only a model with no NDS record gets the SAMPLE one.
+    const before = structural.ndsCodeOfRecord(ctx);
+    if (!before.ok && before.state === "missing") {
+      ctx.edit({
+        type: "record_determination", determinationId: "det-code-structural-nds-sample-roof", subject: { kind: "model" }, key: "code_of_record.structural.nds",
+        title: "Structural Code of Record — NDS 2018 (SAMPLE)", value: "NDS 2018",
+        inputs: [{ key: "instrument", value: "NDS" }, { key: "edition", value: "2018" }, { key: "source_reference", value: "SAMPLE record for the wood roof example; replace with the project's adoption record" }],
+        reasoning: "SAMPLE record so the example runs on a model with no NDS Code of Record. Not an adoption finding.",
+        decidedBy: "Example script", decidedAt: "2026-12-23T00:00:00Z", edition: "2018", confidence: "low",
+      });
+    }
+    // 12 psf dead and 20 psf roof live on plan, 16 in. apart. SAMPLE design values.
+    const design = structural.designRoofMember(ctx, {
+      framing, member: "R5-f0",
+      // R5 hangs on the ridge beam: the framing gives its plate seat, and this is a SAMPLE hanger's.
+      bearing_seat_in: 2,
+      load_basis: "horizontal", dead_plf: 16, live_plf: 26.67,
+      load_source: "SAMPLE: 12 psf dead and 20 psf roof live on plan, 16 in. spacing",
+      material: "sawn_lumber", fb_psi: 900, fv_psi: 180, fc_perp_psi: 625, e_psi: 1_600_000, emin_psi: 580_000,
+      design_value_source: "SAMPLE numbers for the worked example, not a real species or grade",
+      size_factor: 1.2, repetitive_member: true, compression_edge: "continuously_braced",
+      live_deflection_limit: 240, total_deflection_limit: 180,
+    });
+    ctx.report("3. R5-f0 design", {
+      member: design.memberKey, status: design.status, governing: design.governing, maxUtilisation: design.maxUtilisation, missing: design.missing,
+      fromTheFraming: { horizontalSpanFt: design.input.horizontal_span_ft, slope: design.input.slope, seatIn: design.input.bearing_seat_in },
+      alongTheSlope: { spanFt: design.values.sloped_span_ft, momentLbFt: design.values.max_moment, fbPsi: design.values.fb },
+    });
+
+    // 4. Save the design and the framing, then read them back.
+    if (design.status !== "incomplete") structural.saveWoodDesign(ctx, design, { revision: "A", savedAt: "2026-12-23" });
+    const saved = structural.saveRoofFraming(ctx, framing);
+    const after = structural.roofFraming(ctx, framing);
+    ctx.report("4. Saved", {
+      parts: saved.parts.length, saved: after.saved, stale: after.stale,
+      designs: structural.woodDesigns(ctx, framing).map((d) => ({ member: d.memberKey, status: d.status, codeOfRecord: d.codeOfRecord, stale: d.stale })),
+    });
+    ctx.label(`Roof framed: ${info.members.length} members saved as parts; R5-f0 ${design.status}. Sample values, not for construction.`);
+  },
+});
+```
+
+## Residential gravity load transfer: a two-story wood house from roof to footings
+
+Builds a 24 ft x 24 ft two-story wood house (2x6 walls on strip footings and a pad, a door and a window, 2x10 joists on a 3-2x10 girder and 4x4 posts around a stair hole, a 6/12 gable on a 3-2x12 ridge beam and 6x6 posts) and carries its gravity loads down with structural.gravityTransfer under area loads stated with their sources. Reads back the reactions by case, foundation reactions, the equilibrium check (applied = foundations + handed off + no support), the posts the gable needs as proposals (none added), the findings and the review state; records a review, changes a stated load and shows the review going stale. Loads are carried, not designed.
+
+Run it: `npm run example -- residential-gravity-transfer`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/residential-gravity-transfer.ts`](../../packages/bim-script/examples/residential-gravity-transfer.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * The gravity load path of a small two-story wood house, from the roof down
+ * to its footings, under loads an engineer states.
+ *
+ * A 24 ft x 24 ft house: 2x6 walls on continuous footings, a door in the
+ * south wall. The second floor is 2x10 joists at 16 in. spanning north to
+ * south onto the two long walls and a 3-2x10 girder at mid-depth, carried on
+ * three 4x4 posts, the middle one on its own pad footing; a stair hole is
+ * framed with headers and trimmers. The upper walls stand on the lower ones,
+ * a window in the south wall. The 6/12 gable roof is 2x8 rafters at 16 in. on
+ * the two long walls and a 3-2x12 ridge beam on three 6x6 posts that stand on
+ * the second floor.
+ *
+ * 1. Frame the second floor and the roof (structural.frameFloor,
+ *    structural.frameRoof).
+ * 2. Carry them down (structural.gravityTransfer), stating each area load
+ *    with its source. Nothing comes from the project's load criteria.
+ * 3. Read the path (structural.gravityTransferOf): reactions by case, what
+ *    each wall, header and post carries, the foundation reactions, the
+ *    equilibrium check, the findings and the framing the path needs. Two
+ *    are real here: the ridge posts at the gables put point loads on the
+ *    lower gable walls, and the window jambs put point loads on the lower
+ *    south wall: each needs a post or full-height studs below, which an
+ *    engineer adds. The script changes nothing to fix them.
+ * 4. Record a SAMPLE review, then change a load: the review goes stale.
+ *
+ * The loads are SAMPLE numbers. Bearing is geometric until an
+ * engineer's current review verifies it; nothing is sized.
+ *
+ * Run it: `npm run example -- residential-gravity-transfer`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+// Away from anything else, so it also runs on a model that already has a building (the Showcase).
+const X0 = 1100 * 12;
+const Y0 = -420 * 12;
+const at = (xIn: number, yIn: number) => ({ x: inch(X0 + xIn), y: inch(Y0 + yIn) });
+const W = 288;
+// The lower walls' tops are the joists' underside: 12 ft less the 3/4 in. deck and the 9-1/4 in. 2x10.
+const L1_WALL = 144 - 10;
+const L2_WALL = 96;
+// 2x8 at 6/12: the roof's underside at the eave edge puts the rafter's bottom 2 in. below the walls' top at their outer face, 12 in. in from the edge.
+const ROOF_BASE = L2_WALL + 7.25 * Math.sqrt(1.25) - 2 - 6;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "opening", "slab", "architecture.roof", "beam", "column", "component", "part"] },
+  parameters: {},
+  notes: { publicNote: "Build a two-story 24 ft x 24 ft wood house with its floor and roof framed, carry its gravity loads to the footings under SAMPLE stated loads, read the reactions and findings, and record a SAMPLE review." },
+  run(ctx) {
+    const l1 = building.level(ctx, { name: "GT Level 1", elevation: ft(0) });
+    const l2 = building.level(ctx, { name: "GT Level 2", elevation: ft(12) });
+    const wall = (level: string, from: [number, number], to: [number, number], heightIn: number) =>
+      building.wall(ctx, { level, from: at(...from), to: at(...to), thickness: inch(5.5), height: inch(heightIn) });
+    // Long walls run east-west and carry the joists and rafters; the gable walls run between them.
+    const s1 = wall(l1, [0, 2.75], [W, 2.75], L1_WALL);
+    const n1 = wall(l1, [0, W - 2.75], [W, W - 2.75], L1_WALL);
+    wall(l1, [2.75, 5.5], [2.75, W - 5.5], L1_WALL);
+    wall(l1, [W - 2.75, 5.5], [W - 2.75, W - 5.5], L1_WALL);
+    building.door(ctx, { wall: s1, along: ft(4), width: inch(36), height: inch(80) });
+    const s2 = wall(l2, [0, 2.75], [W, 2.75], L2_WALL);
+    const n2 = wall(l2, [0, W - 2.75], [W, W - 2.75], L2_WALL);
+    wall(l2, [2.75, 5.5], [2.75, W - 5.5], L2_WALL);
+    wall(l2, [W - 2.75, 5.5], [W - 2.75, W - 5.5], L2_WALL);
+    building.window(ctx, { wall: s2, along: ft(14), width: inch(48), height: inch(48), sill: inch(36) });
+
+    // Footings: a 24 in. strip under each lower wall, its top at the level, and a pad under the girder's middle post.
+    const strip = (cx: number, cy: number, wIn: number, dIn: number, mark: string) => building.footing(ctx, { level: l1, at: at(cx, cy), width: inch(wIn), depth: inch(dIn), thickness: inch(10), mark });
+    strip(W / 2, 2.75, W + 24, 24, "F1");
+    strip(W / 2, W - 2.75, W + 24, 24, "F2");
+    strip(2.75, W / 2, 24, W - 24, "F3");
+    strip(W - 2.75, W / 2, 24, W - 24, "F4");
+    building.footing(ctx, { level: l1, at: at(W / 2, W / 2), width: inch(30), thickness: inch(12), mark: "P1" });
+
+    // 1. The engineer's framing.
+    const floor = building.floor(ctx, {
+      level: l2, thickness: inch(0.75),
+      points: [at(0, 0), at(W, 0), at(W, W), at(0, W)],
+      holes: [[at(192, 36), at(240, 36), at(240, 120), at(192, 120)]],
+    });
+    const floorFraming = structural.frameFloor(ctx, {
+      floor, joistSize: "2x10", spacing: inch(16), direction: 90, supports: [s1, n1],
+      girders: [{ id: "G1", through: at(W / 2, W / 2), size: "3-2x10", posts: [ft(0), ft(12), ft(24)], postSize: "4x4", postBaseBelowJoists: inch(143.25) }],
+      headerPlies: 2, trimmerPlies: 2, blockingAtSupports: true,
+    });
+    const roof = building.roof(ctx, { level: l2, points: [at(0, -12), at(W, -12), at(W, W + 12), at(0, W + 12)], form: "gable", slopeDirectionDeg: 90, slopeRise: 0.5, thickness: inch(1), baseOffset: inch(ROOF_BASE) });
+    const roofFraming = structural.frameRoof(ctx, {
+      roof, rafterSize: "2x8", spacing: inch(16), supports: [s2, n2],
+      ridge: { kind: "beam", size: "3-2x12", posts: [inch(2.75), ft(12), inch(W - 2.75)], postSize: "6x6", postBase: ft(12) },
+    });
+    ctx.report("1. Framing", {
+      floor: structural.floorFraming(ctx, floorFraming).findings.map((f) => `${f.severity}: ${f.message}`),
+      roof: structural.roofFraming(ctx, roofFraming).findings.map((f) => `${f.severity}: ${f.message}`),
+    });
+
+    // 2. The engineer's stated loads, each with its source (SAMPLE).
+    const transfer = structural.gravityTransfer(ctx, {
+      framing: [floorFraming, roofFraming],
+      floorLoads: { dead: { psf: 10, source: "SAMPLE dead load takeoff: 3/4 in. deck, 2x10 joists, finishes" }, live: { psf: 40, source: "SAMPLE: residential live load, ASCE 7-22 Table 4.3-1" } },
+      roofLoads: { dead: { psf: 15, source: "SAMPLE dead load takeoff: shingles, sheathing, rafters" }, roofLive: { psf: 20, source: "SAMPLE: ASCE 7-22 Table 4.3-1" }, snow: { psf: 25, source: "SAMPLE: ground snow from the project's snow report" } },
+    });
+
+    // 3. The path.
+    const path = structural.gravityTransferOf(ctx, transfer);
+    const kip = (m: { readonly value: number }) => Math.round((m.value / 4448.2216) * 100) / 100;
+    const cases = (f: { dead: { value: number }; floorLive: { value: number }; roofLive: { value: number }; snow: { value: number } }) => `D ${kip(f.dead)}  L ${kip(f.floorLive)}  Lr ${kip(f.roofLive)}  S ${kip(f.snow)} kip`;
+    ctx.report("3. Load path", {
+      complete: path.complete,
+      loads: path.loads.map((l) => `${l.id}: ${l.psf} psf (${l.source})`),
+      foundations: path.foundations.map((f) => `${f.id}: ${cases(f.reaction)}`),
+      posts: path.posts.map((p) => `${p.label}: ${cases(p.carries)}`),
+      headers: path.walls.flatMap((w) => w.headers.map((h) => `${w.id} over ${h.openingId}: jambs ${cases(h.jambs[0])} / ${cases(h.jambs[1])}`)),
+      equilibrium: { applied: cases(path.equilibrium.applied), atFoundations: cases(path.equilibrium.atFoundations), residual: cases(path.equilibrium.residual) },
+      missing: path.missing.map((m) => `${m.from}: ${m.why}`),
+      proposals: path.proposals.map((p) => `${p.kind} in ${p.in}: ${p.reason}`),
+      findings: path.findings.map((f) => `${f.severity}: ${f.message}`),
+    });
+
+    // 4. A SAMPLE review of the path as it is, then a changed load: the review goes stale.
+    if (path.complete) {
+      structural.reviewGravityTransfer(ctx, transfer, { by: "SAMPLE Engineer, PE", date: "2026-12-23", source: "SAMPLE calculation package GT-1", verified: path.foundations.map((f) => f.id) });
+      const reviewed = structural.gravityTransferOf(ctx, transfer);
+      structural.gravityTransfer(ctx, { id: transfer, framing: [floorFraming, roofFraming], floorLoads: { dead: { psf: 12, source: "SAMPLE revised dead load takeoff" }, live: { psf: 40, source: "SAMPLE: ASCE 7-22 Table 4.3-1" } }, roofLoads: { dead: { psf: 15, source: "SAMPLE dead load takeoff" }, roofLive: { psf: 20, source: "SAMPLE: ASCE 7-22 Table 4.3-1" }, snow: { psf: 25, source: "SAMPLE snow report" } } });
+      const changed = structural.gravityTransferOf(ctx, transfer);
+      ctx.report("4. Review", { reviewed: reviewed.review.state, verified: reviewed.bearings.filter((b) => b.basis === "verified").length, afterTheLoadChanged: changed.review.state, changed: changed.review.changed });
+    }
+    ctx.label(`Gravity load path: ${path.foundations.length} foundations reached, ${path.missing.length} loads reaching no support. SAMPLE loads, not for construction.`);
+  },
+});
+```
+
 ## Wood header size check (NDS 2018)
 
 Tries a two-ply wood header at four depths with struct.wood_beam (bending with beam stability, shear, bearing, live and total deflection by allowable stress design), reports what governs each, draws the shallowest one within its limits and places its live calculation on a new sheet. The loads and design values are sample numbers: replace them with the values for your species and grade.
@@ -22019,6 +22709,76 @@ export default defineScript({
 
     // 5. Read back what the plan prints.
     ctx.report("Vertical datum", { crs: building.siteCrs(ctx), grading: civil.gradingDiagnostics(ctx, { elevations: "datum" }) });
+  },
+});
+```
+
+## Civil site-plan colour and graphics controls
+
+Two civil site plans of one parcel on sheet C-110: the standard overlay, and coloured parcel and setback lines with contours, fills, hatching and zone labels hidden (civil.setSitePlanGraphics switches and zoneStyles, category overrides for colour and line weight, and a coloured drafting line).
+
+Run it: `npm run example -- civil-site-graphics`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/civil-site-graphics.ts`](../../packages/bim-script/examples/civil-site-graphics.ts).
+
+```ts
+/**
+ * Civil site-plan colour and graphics, per view.
+ *
+ * Two plans of one site. The first keeps the overlay's standard graphics. The
+ * second keeps coloured parcel and setback lines while hiding contours, fills,
+ * hatching and zone labels:
+ *
+ * - colour and line weight per civil class come from the view's category
+ *   overrides (`civil.parcel`, `civil.setback`, `civil.grading_surface`, …);
+ * - `civil.setSitePlanGraphics` switches fills, outlines, hatching and labels,
+ *   and `zoneStyles` restyles one zone;
+ * - `drafting.line` takes a `colour` for hand-drawn linework.
+ *
+ * Sheets print the colours unless the project prints black only.
+ *
+ * Run it: `npm run example -- civil-site-graphics`.
+ */
+import { defineScript, units, building, documents, civil, drafting } from "@permitzip/bim-script";
+
+const ft = units.ft;
+const xy = (x: number, y: number) => ({ x: ft(x), y: ft(y) });
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["site", "view"] },
+  parameters: {},
+  notes: { publicNote: "Lays out two civil site plans of one parcel: standard graphics, and coloured boundaries with contours and fills hidden." },
+  run(ctx) {
+    ctx.label("Civil site-plan colour and graphics controls");
+    const level = building.level(ctx, { name: "Site", elevation: ft(0) });
+    const parcel = civil.siteZone(ctx, { name: "Parcel", purpose: "civil.parcel", level, outline: [xy(0, 0), xy(120, 0), xy(120, 80), xy(0, 80)] });
+    civil.siteZone(ctx, { name: "Setback", purpose: "civil.setback", level, outline: [xy(10, 10), xy(110, 10), xy(110, 70), xy(10, 70)] });
+    civil.siteZone(ctx, { name: "Utility easement", purpose: "civil.easement", level, outline: [xy(0, 62), xy(120, 62), xy(120, 76), xy(0, 76)] });
+    civil.siteZone(ctx, { name: "Drive", purpose: "civil.pavement_area", level, outline: [xy(44, 0), xy(68, 0), xy(68, 40), xy(44, 40)] });
+
+    // Leave room above the north parcel line for each plan’s legend.
+    const crop = { from: xy(-10, -10), to: xy(130, 102) };
+    const standard = documents.planView(ctx, { level, name: "Site Plan - standard", scale: 120, discipline: "civil", crop });
+    civil.setSitePlanGraphics(ctx, standard, { mode: "site_plan" });
+
+    const boundaries = documents.planView(ctx, { level, name: "Site Plan - boundaries", scale: 120, discipline: "civil", crop });
+    civil.setSitePlanGraphics(ctx, boundaries, {
+      mode: "site_plan",
+      showFills: false,
+      showHatching: false,
+      showZoneLabels: false,
+      zoneStyles: { [parcel]: { colour: "#c2410c", weight: "heavy" } },
+    });
+    documents.setView(ctx, boundaries, {
+      categoryOverrides: {
+        "civil.setback": { colour: "#15803d", lineWeights: { projection: "wide" } },
+        "civil.grading_surface": { visible: false },
+      },
+    });
+    drafting.line(ctx, { view: boundaries, from: xy(10, 40), to: xy(44, 40), colour: "#1d4ed8", weight: "wide" });
+
+    const sheet = documents.sheet(ctx, { number: "C-110", name: "Site Graphics", discipline: "civil", group: "Civil" });
+    documents.place(ctx, sheet, standard, { x: units.mm(210), y: units.mm(275) });
+    documents.place(ctx, sheet, boundaries, { x: units.mm(585), y: units.mm(275) });
   },
 });
 ```
@@ -22594,7 +23354,7 @@ export default defineScript({
       viewTopRef: "level_above",
       viewBottom: ft(0),
       viewDepth: ft(0),
-      browserGroup: "Plumbing",
+      browserGroup: "Plumbing / Domestic Water",
       sortOrder: 201,
       detailLevel: "medium",
     });
@@ -22604,6 +23364,7 @@ export default defineScript({
       // Keep fixture marks and pipe sizes. The pressure report still uses every fixture load.
       hints: { detail: "schematic", pipeLabels: ["size"] },
     });
+    documents.setDiagram(ctx, waterRiser, { discipline: "plumbing", browserGroup: "Plumbing / Domestic Water" });
     const fixtureSchedule = documents.schedule(ctx, {
       name: uniqueViewName("Plumbing Fixture Schedule"),
       category: "plumbing_fixture",

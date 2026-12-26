@@ -174,7 +174,8 @@ function joinsOf(elements: Elements, wall: BimElement & { kind: "wall" }): { sta
   return { start: ends.start, end: ends.end, tees, met };
 }
 
-function openingsOf(elements: Elements, wall: BimElement & { kind: "wall" }): FramingOpeningInput[] {
+/** The openings in a wall, from its start, as the framing reads them. */
+export function openingsOf(elements: Elements, wall: BimElement & { kind: "wall" }): FramingOpeningInput[] {
   const out: FramingOpeningInput[] = [];
   for (const el of indexOf(elements).openingsByHost.get(wall.id) ?? []) {
     if (el.kind !== "opening") continue;

@@ -10,6 +10,7 @@ import { isReadonlyArray, branchApprovalsOf, parseBranchModelId, type BranchAppr
 import type { Actor, BimElement, Command, CommandRequest, Connection, DisplayContext, DuctInsulation, ElementId, FittingChoice, FittingSlot, IntakeChoice, Level, ModelState, ParamDef, ParamValue, PartInstance, PartMount, PartTypeDefinition, PartTypeElement, RouteEndpoint, RouteJoin, RunFitting, RunPoint, RunSegment, RunSize, SelectionScopeKind, SystemKind, Vec2, WorkFrame, ReferenceSnapCandidates } from '@permitzip/bim-kernel'
 import type { DesignLimitSources } from '@permitzip/bim-kernel/policy'
 import type { AskChange, AskPlace } from '@permitzip/bim-sync/meetings'
+import { askExample } from './meet/ask-example'
 import type { Shown } from './meet/proposed'
 import { WalkLine } from './walk/walk-line'
 import type { CommitOutcome, ConnectionStatus, Presence, SaveState, ScheduleClientPort, ServerMessage, SyncClient } from '@permitzip/bim-sync'
@@ -29,7 +30,7 @@ import { hostForPlacement, placementOnSurface, routeStartOnSurface, type RouteSt
 import { toast } from 'sonner'
 import { isStructuralMember, leftBehindNotice, snapMemberMove } from './architecture/member-move'
 import { LOW_VIEW_DEG, connectEndToSideCommand, grabFor, grabHint, isVerticalAxis, isVerticalSegment, sideUnderEnd, type RunGrab } from './run-grab'
-import { resizeRequestFor } from './resize-scope'
+import { resizeRequestFor, type SelectionSize } from './resize-scope'
 import { faceHandleSides, isDrainService, isVerticalDirection, plusSpots, slopedSideHandles, tapOffsetFor, verticalStubElevationMm, type BranchFace } from './plus-tee'
 import type { FaceHandle } from './PlusHandles'
 import { riseHint, type RiseStyle } from './route-rise'
@@ -2393,7 +2394,7 @@ export class ModelSession {
   }
 
   /** Resize or reshape what is selected (one piece, or every routed piece of a group) in one edit, with transitions where neighbours keep their size. */
-  resizeGroup(ids: readonly string[], size: RunSize, transition?: FittingChoice): string | null {
+  resizeGroup(ids: readonly string[], size: SelectionSize, transition?: FittingChoice): string | null {
     const view = this.view
     if (!view) return "Live editing isn't connected, so nothing can be resized."
     const req = resizeRequestFor(view, ids, size, newElementId('rs'), transition)
@@ -3036,6 +3037,12 @@ export class ModelSession {
       if (l.elevationMm <= place.at.z + ON_FLOOR_MM && (!level || l.elevationMm > level.elevationMm)) level = l
     }
     return { at: place.at, ...(place.toward ? { toward: place.toward } : {}), ...(level ? { level: level.name } : {}), facing: place.elementId ? [place.elementId] : [] }
+  }
+
+  /** Something they could ask for there. */
+  askExample(place: AskPlace | undefined): string {
+    const facing = place?.facing[0]
+    return askExample(place !== undefined, facing === undefined ? undefined : this.client?.confirmedModel()?.elements[facing]?.kind)
   }
 
   private proposedAsked = 0

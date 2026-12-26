@@ -31,6 +31,7 @@ import { AiError, providerName, readAiSettings } from './ai'
 import { askAboutModel } from './ask-model'
 import { ApprovalNotices } from './ApprovalNotices'
 import { Approvals } from './approvals'
+import { assistantConnected } from './assistant-connected'
 import { hostedPullRequests, hostedResponsibilities } from './merges'
 import { hostedGuestLink } from './guest-links'
 import { Reviews, type ActiveCopy, type ReviewComparisonSession } from './Reviews'
@@ -147,6 +148,7 @@ const host = {
     meetingRelay: meetingRelay(data.modelId),
     ...(data.access === 'owner' ? { guestLink: hostedGuestLink(data.modelId) } : {}),
     approvals,
+    assistantConnected,
     responsibilities: hostedResponsibilities(data.modelId, data.userId),
     ...(data.access === 'view' ? {} : { pullRequests: hostedPullRequests(data.modelId, data.userId) }),
   },

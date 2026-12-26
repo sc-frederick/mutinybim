@@ -490,8 +490,8 @@ export interface EditorGuestLink {
   /** False: it lets nobody else in. Whoever is in stays. */
   readonly open: boolean
   readonly guests: number
-  /** What guests can't see of the building: how many of each kind nobody has said how to share, the parts and pictures that come from a file, and the game's sounds that come from an address. */
-  readonly leftOut: { readonly kinds: Readonly<Record<string, number>>; readonly fileParts: number; readonly pictures: number; readonly sounds: number }
+  /** What guests can't see of the building: how many of each kind nobody has said how to share, the parts and pictures that come from a file, the game's sounds that come from an address, and the lamps they see as plain ones. */
+  readonly leftOut: { readonly kinds: Readonly<Record<string, number>>; readonly fileParts: number; readonly pictures: number; readonly sounds: number; readonly lamps: number }
   readonly linkedModels?: number
   /** This server has no relay, so people who talk can see each other's internet address. */
   readonly direct?: boolean
@@ -552,6 +552,8 @@ export interface EditorDataHost {
   readonly saveRender?: (file: File, signal: AbortSignal) => Promise<void>
   /** Short-lived relay access for voice in a meeting on this model. Absent: browsers connect directly where they can. */
   readonly meetingRelay?: (signal: AbortSignal) => Promise<{ readonly iceServers: RTCIceServer[]; readonly expiresAt: number }>
+  /** Whether this person has connected any assistant of their own. Absent: the app can't tell. */
+  readonly assistantConnected?: (signal: AbortSignal) => Promise<boolean>
   /** What this person's assistants wait for them to approve, where the app itself asks. Absent: they approve in their assistant. */
   readonly approvals?: EditorApprovalsPort
   /** A fresh worker running `@permitzip/bim-meetings/voice-worker`, which encrypts meeting voice. Absent: meetings here have no voice. */

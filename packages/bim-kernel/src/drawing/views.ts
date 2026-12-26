@@ -110,7 +110,7 @@ import { textUnderColour } from "./text-over-colour";
 import { flexPlanPoints, flexPoints } from "../routing/flex";
 import { INSULATION_DASH, insulationSectionCuts } from "./insulation";
 import { insulationHiddenInView } from "../view-categories";
-import { elementCategoryChain, elementLook, elementViewCategory } from "../categories/element";
+import { elementCategoryChain, elementLook, elementViewCategory, hiddenById } from "../categories/element";
 import { draftingCategoryId } from "../categories/registry";
 import { DEFAULT_LOOK, categoryLook, hasCategoryOverrides, lookTone, resolveChain, type CategoryLook } from "../categories/resolve";
 import { SYSTEM_LINE_PATTERNS, SYSTEM_PATTERN_DASH } from "../routing/system-graphics";
@@ -421,7 +421,7 @@ function textFits(p: Painter, at: Vec2, text: string, size: number, anchor: "sta
 }
 
 /** Inline codes own their gap in the run. Reserve their rotated footprint only when inside the annotation crop. */
-function reserveInlineCode(p: Painter, at: Vec2, text: string, size: number, modelAngleDeg: number, taken: PartLabelIndex): boolean {
+function inlineCodeBox(p: Painter, at: Vec2, text: string, size: number, modelAngleDeg: number): PartLabelBox | undefined {
   const halfW = (text.length * size * TEXT_WIDTH_PER_CHAR * p.scale) / 2;
   const halfH = (size * p.scale) / 2;
   const rad = (modelAngleDeg * Math.PI) / 180;
@@ -429,11 +429,33 @@ function reserveInlineCode(p: Painter, at: Vec2, text: string, size: number, mod
   const s = Math.abs(Math.sin(rad));
   const hx = c * halfW + s * halfH;
   const hy = s * halfW + c * halfH;
-  if (at.x - hx < p.noteMin.x || at.x + hx > p.noteMax.x || at.y - hy < p.noteMin.y || at.y + hy > p.noteMax.y) return false;
-  if (p.clipPoly && !pointInPolygon(at, p.clipPoly, p.annotationCropReach > 0 ? p.annotationCropReach : 1e-3)) return false;
+  if (at.x - hx < p.noteMin.x || at.x + hx > p.noteMax.x || at.y - hy < p.noteMin.y || at.y + hy > p.noteMax.y) return undefined;
+  if (p.clipPoly && !pointInPolygon(at, p.clipPoly, p.annotationCropReach > 0 ? p.annotationCropReach : 1e-3)) return undefined;
   const pad = p.scale * 0.8;
-  taken.add({ min: { x: at.x - hx - pad, y: at.y - hy - pad }, max: { x: at.x + hx + pad, y: at.y + hy + pad } });
-  return true;
+  return { min: { x: at.x - hx - pad, y: at.y - hy - pad }, max: { x: at.x + hx + pad, y: at.y + hy + pad }, words: true };
+}
+
+/** Printed labels and interactive hits must make the same choices, regardless of run order. */
+function planRunLabels(p: Painter, taken: PartLabelIndex) {
+  const codes = new PartLabelIndex(p.scale);
+  const boxes: PartLabelBox[] = [];
+  const sizes: ((codes: PartLabelIndex) => void)[] = [];
+  return {
+    reserve(at: Vec2, text: string, size: number, angle: number): boolean {
+      const box = inlineCodeBox(p, at, text, size, angle);
+      if (!box) return false;
+      boxes.push(box);
+      codes.add(box);
+      return true;
+    },
+    defer(place: (codes: PartLabelIndex) => void) { sizes.push(place); },
+    finish() {
+      // Sizes can fall back to an inline code in a crowded view. Only after that
+      // decision do codes join the other printed words that part marks avoid.
+      for (const place of sizes) place(codes);
+      for (const box of boxes) taken.add(box);
+    },
+  };
 }
 
 function textIn(p: Painter, at: Vec2, text: string, size: number, anchor: "start" | "middle" | "end", tone: Tone, boldOrStyle: boolean | TextDrawStyle = false): void {
@@ -953,6 +975,7 @@ function seedPartLabelObstacles(
   // The view's placed tags print too: an automatic mark keeps off them as it keeps off another mark. A terminal
   // tagged by auto-tag keeps its tag while the in-line part up its run keeps its automatic mark.
   for (const item of viewTags) {
+    if (hiddenById(view.props, item.id)) continue;
     const box = tagItemBox(model, view, item, p.toPaper);
     if (!box) continue;
     takenPartBoxes.add({ ...paperBoxInModel(frame, box), words: true });
@@ -1101,8 +1124,7 @@ function drawPlan(
   if (assumeTagged) for (const id of assumeTagged) taggedHere.add(id);
   const pending: PendingLine[] = [];
   const pendingInline: { at: Vec2; text: string; size: number; tone: Tone; paperDeg: number; owner: string }[] = [];
-  const inlineCodes = new PartLabelIndex(frame.scale);
-  const placeRunLabels: ((codes: PartLabelIndex) => void)[] = [];
+  const labels = planRunLabels(p, takenPartBoxes);
   const pendingRunLabels: { at: Vec2; text: string; size: number; anchor: "start" | "middle" | "end"; tone: Tone; style?: TextDrawStyle; owner: string }[] = [];
   const bodies: BimElement[] = [];
   /** Where in `p.prims` the opening marks sit, so one under a run can move beside it. */
@@ -1498,7 +1520,7 @@ function drawPlan(
         const frameRot = frame.rotationDeg ?? 0;
         const inlineText = showCodes && sys.lineCode
           ? (at: Vec2, text: string, size: number, rotationDeg: number): boolean => {
-              if (!reserveInlineCode(p, at, text, size, rotationDeg, inlineCodes)) return false;
+              if (!labels.reserve(at, text, size, rotationDeg)) return false;
               let paperDeg = rotationDeg + frameRot;
               while (paperDeg > 90) paperDeg -= 180;
               while (paperDeg <= -90) paperDeg += 180;
@@ -1537,7 +1559,7 @@ function drawPlan(
           ...(endOffs?.end ? { endDisplayOffset: endOffs.end } : {}),
           ...(runLabelText ? { labelText: runLabelText } : {}),
           showInsulation: !runInsulationHidden(view),
-          deferLabel: (place) => placeRunLabels.push(place),
+          deferLabel: labels.defer,
           ...(roomNames ? { roomNames } : {}),
           takenBoxes: takenPartBoxes,
           symbolScale: symScale,
@@ -1582,7 +1604,7 @@ function drawPlan(
   }
   drawing(p);
   // Later segments can cross either candidate side of an earlier run.
-  for (const place of placeRunLabels) place(inlineCodes);
+  labels.finish();
   p.dash = undefined;
   drawSpaceLabels(model, view, p, shownAs, taggedHere);
 
@@ -1599,18 +1621,13 @@ function drawPlan(
     }
     drawing(p);
     if (stackedCalloutsOn) {
-      // Seed explicit placed tags and inline service codes into `takenPartBoxes` so stacked callout frames never collide with them.
+      // Seed explicit placed tags and run sizes into `takenPartBoxes` so stacked callout frames never collide with them.
       for (const item of documentIndex(model).itemsByOwner.get(view.id) ?? []) {
-        if (!item.tag || item.deleted || !item.points[0]) continue;
+        if (!item.tag || item.deleted || !item.points[0] || hiddenById(view.props, item.id)) continue;
         const pt = item.points[0];
         const hw = 7 * frame.scale;
         const hh = 2.6 * frame.scale;
         takenPartBoxes.add({ min: { x: pt.x - hw, y: pt.y - hh }, max: { x: pt.x + hw, y: pt.y + hh } });
-      }
-      for (const t of pendingInline) {
-        const hw = (t.text.length * 0.4 * t.size + 1.2) * frame.scale;
-        const hh = (t.size * 0.75 + 0.8) * frame.scale;
-        takenPartBoxes.add({ min: { x: t.at.x - hw, y: t.at.y - hh }, max: { x: t.at.x + hw, y: t.at.y + hh } });
       }
       for (const rl of pendingRunLabels) {
         const hw = (rl.text.length * 0.36 * rl.size + 1.0) * frame.scale;
@@ -5189,28 +5206,31 @@ export function planAutoPartMarks(model: ModelState, rawView: ViewElement, frame
   };
   // 1. Run labels FIRST (matches `drawView`'s exact `taken` order: runs populate `takenPartBoxes` before `flushParts()`).
   const roomNames = runsLabeled ? labelCoverIn(model, view).names() : undefined;
-  if (runsLabeled) {
+  if (runsLabeled || (showCodes && markParts.length > 0)) {
+    const labels = planRunLabels(p, taken);
     for (const el of candidates) {
-      if (el.kind !== "run_segment" || taggedHere.has(el.id) || leftOutOfDisciplineView(view, el)) continue;
-      if (stackedCalloutsOn && runLayout.groupedSegmentIds.has(el.id)) continue;
+      if (el.kind !== "run_segment" || leftOutOfDisciplineView(view, el)) continue;
+      const withSize = runsLabeled && !taggedHere.has(el.id) && !(stackedCalloutsOn && runLayout.groupedSegmentIds.has(el.id));
       const look = elementLook(model, view, el);
       if (!look.visible || !shownAs(el).visible) continue;
       const effectiveDetail = look.detailLevel ?? display.detail;
-      const sys = systemLine(model, el.systemId);
+      const code = showCodes ? systemLine(model, el.systemId).lineCode : undefined;
+      if (!withSize && !code) continue;
       const displayOffset = runOffsets.get(el.id);
       const endOffs = runLayout.endpointOffsets.get(el.id);
       const runTemplate: NonNullable<AutoPartMarkHit["template"]> = el.domain === "pipe" ? "pipe_size" : "auto";
-      const runLabelText = autoRunLabel(model, el);
+      const runLabelText = withSize ? autoRunLabel(model, el) : undefined;
       drawRunSegment(
         model,
         el,
         noop,
-        (at, text, size) => pushHit(el.id, text, at, size, runTemplate, true),
+        withSize ? (at, text, size) => pushHit(el.id, text, at, size, runTemplate, true) : null,
         frame.scale,
         {
           detail: effectiveDetail,
           singleLineBelowMm: look.singleLineBelowMm,
-          ...(showCodes && sys.lineCode ? { lineCode: sys.lineCode } : {}),
+          ...(code ? { lineCode: code, inlineText: labels.reserve } : {}),
+          deferLabel: labels.defer,
           ...(displayOffset ? { displayOffset } : {}),
           ...(endOffs?.start ? { startDisplayOffset: endOffs.start } : {}),
           ...(endOffs?.end ? { endDisplayOffset: endOffs.end } : {}),
@@ -5222,6 +5242,7 @@ export function planAutoPartMarks(model: ModelState, rawView: ViewElement, frame
         },
       );
     }
+    labels.finish();
   }
   // 2. Part marks SECOND (matches `drawView`'s `flushParts()`).
   const coveringRuns = marksShown ? labelCoverIn(model, view).coveringRuns() : undefined;

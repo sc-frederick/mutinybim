@@ -172,7 +172,7 @@ Topics: game, saved games, 3d view, objective, role, missing
 import { defineScript, games, units } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
-  reads: { kinds: ["view", "part"], levels: true },
+  reads: { kinds: ["view", "part", "opening", "wall"], levels: true },
   parameters: {},
   run(ctx) {
     ctx.report("Games", games.list(ctx));

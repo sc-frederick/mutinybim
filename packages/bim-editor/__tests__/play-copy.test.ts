@@ -306,8 +306,10 @@ test("no other text in the model reaches a guest, in any field of any kind", () 
   look({ ...own, elements: undefined }, "model");
   for (const el of elementValues(own.elements)) look(el, el.kind);
   expect([...found]).toEqual([]);
-  // The marker must not have broken the copy: it holds as much as the real one does.
-  expect(elementValues(own.elements).length).toBe(elementValues(copy.model.elements).length);
+  // The marker must not have broken the copy: it holds as much as the real one does. What the add-ons answer is made from
+  // the very words it spoils, so guest-lamps.test.ts looks for those in the answers.
+  const records = (of: ModelState) => elementValues(of.elements).filter((el) => (el.kind as string) !== "walk_answer").length;
+  expect(records(own)).toBe(records(copy.model));
 });
 
 const GAME_VIEW = "view-g443-walk-game";

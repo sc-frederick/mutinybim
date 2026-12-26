@@ -60,7 +60,7 @@ export const PLAY_VALUES_POINT = defineExtensionPoint<PlayValuesRow>({
 /** Problems with these rows (pack conformance), in words. */
 export function playValuesRowProblems(rows: readonly PlayValuesRow[]): string[] {
   return rows.flatMap((row) => [
-    ...(row.keys.length === 0 && !row.unseenKinds?.length ? [`play values ${row.id} names no values`] : []),
+    ...(row.keys.length === 0 && !row.forClass?.keys.length && !row.unseenKinds?.length ? [`play values ${row.id} names no values`] : []),
     ...[...row.keys, ...(row.forClass?.keys ?? [])].filter((key) => key.trim() === "" || key.endsWith("*")).map((key) => `play values ${row.id}: "${key}" must be one whole key`),
   ]);
 }

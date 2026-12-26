@@ -68,8 +68,14 @@ function meshOf(solid: Solid): THREE.Mesh {
 
 export type Key = "W" | "A" | "S" | "D" | "R" | "F" | "T" | "G" | "Space";
 export interface Thing { readonly at: readonly [number, number, number?]; readonly type: PartTypeDefinition; readonly deg?: number }
+/** How the yard's things are drawn, where not one mesh for each solid. */
+export interface Drawing extends Pick<WalkPlayHost, "hide" | "partIdOf"> {
+  readonly root: THREE.Object3D;
+  draw(model: ModelState): void;
+  drawnNear(x: number, z: number, reach: number): Iterable<string>;
+}
 /** The forklift at the origin facing +y with someone in it, and things placed round it. */
-export function yard(things: Record<string, Thing>, { guarded = true, ride = true, floorHalf = 40, slopeDeg = 0, among = false }: { guarded?: boolean; ride?: boolean; floorHalf?: number; slopeDeg?: number; /** Others go on, each with a keyboard of their own. */ among?: boolean } = {}) {
+export function yard(things: Record<string, Thing>, { guarded = true, ride = true, floorHalf = 40, slopeDeg = 0, among = false, drawnBy }: { guarded?: boolean; ride?: boolean; floorHalf?: number; slopeDeg?: number; /** Others go on, each with a keyboard of their own. */ among?: boolean; drawnBy?: (walk: GameWalkController) => Drawing } = {}) {
   if (!among) stopAll();
   const keyboard = new EventTarget();
   const focus = () => Object.defineProperty(globalThis, "window", { value: keyboard, configurable: true });
@@ -89,14 +95,16 @@ export function yard(things: Record<string, Thing>, { guarded = true, ride = tru
   floor.position.y = -0.05;
   floor.rotation.x = THREE.MathUtils.degToRad(slopeDeg);
   floor.updateMatrixWorld(true);
-  const draw = () => { still.clear(); for (const part of elementsOfKind(model.elements, "part")) for (const solid of elementSolids(part, DEFAULT_ELEVATIONS, model)) still.add(meshOf(solid)); };
+  const walk = new GameWalkController(), drawing = drawnBy?.(walk);
+  if (drawing) still.add(drawing.root);
+  const draw = () => { if (drawing) { drawing.draw(model); return; } still.clear(); for (const part of elementsOfKind(model.elements, "part")) for (const solid of elementSolids(part, DEFAULT_ELEVATIONS, model)) still.add(meshOf(solid)); };
   draw();
   let checked: { model: ModelState; id: string; check: ReturnType<typeof openDrive> } | null = null;
   let asked = 0;
   const people: { id: string; feet: THREE.Vector3 }[] = [];
   const guard: Pick<WalkPlayHost, "driveCheck" | "drawnNear" | "nameOf"> = {
     driveCheck: (id) => { asked++; if (checked?.model !== model || checked.id !== id) checked = { model, id, check: openDrive(model, id) }; return checked.check; },
-    drawnNear: () => still.children.filter((o) => o.visible).map((o) => String(o.userData.elementId)),
+    drawnNear: drawing?.drawnNear ?? (() => still.children.filter((o) => o.visible).map((o) => String(o.userData.elementId))),
     nameOf: (id) => { const e = model.elements[asElementId(id)]; return e?.kind === "part" ? e.mark : id; },
   };
   const play = new WalkPlay({
@@ -105,12 +113,12 @@ export function yard(things: Record<string, Thing>, { guarded = true, ride = tru
       return part?.kind === "part" && type?.kind === "part_type" ? { part, definition: type.definition } : null;
     },
     partIds: () => elementsOfKind(model.elements, "part").map((part) => part.id),
-    partIdOf: (hit) => { const id: unknown = hit.object.userData.elementId; return typeof id === "string" ? id : null; },
+    partIdOf: drawing?.partIdOf ?? ((hit) => { const id: unknown = hit.object.userData.elementId; return typeof id === "string" ? id : null; }),
     solids: (part) => partBodySolids(part, DEFAULT_ELEVATIONS, model),
     whole: (part) => elementSolids(part, DEFAULT_ELEVATIONS, model).map((solid) => ({ bodyId: part.id, solid })),
     placed: (part) => { const at = meshOf(partPlace(part, DEFAULT_ELEVATIONS, model)); at.updateMatrix(); return at.matrix; },
     mesh: ({ solid }) => meshOf(solid),
-    hide: (id) => still.children.filter((o) => o.visible && o.userData.elementId === id).map((o) => { o.visible = false; return () => { o.visible = true; }; }),
+    hide: drawing?.hide ?? ((id) => still.children.filter((o) => o.visible && o.userData.elementId === id).map((o) => { o.visible = false; return () => { o.visible = true; }; })),
     settled: () => undefined,
     people: () => people as never,
     ...(guarded ? guard : {}),
@@ -118,7 +126,6 @@ export function yard(things: Record<string, Thing>, { guarded = true, ride = tru
   const camera = new THREE.PerspectiveCamera();
   camera.position.set(-1.8, 1.65, 0.3);
   camera.lookAt(0, 0.9, 0.3);
-  const walk = new GameWalkController();
   walk.start(camera, null, () => [still, floor]);
   running.push(() => { play.stop(); walk.stop(); });
   const press = (type: "keydown" | "keyup", key: Key) => keyboard.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), { code: key === "Space" ? key : `Key${key}`, key }));
