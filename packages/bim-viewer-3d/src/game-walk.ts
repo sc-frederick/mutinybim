@@ -193,7 +193,7 @@ export function resolveGroundHeight(
   spatialIndex?: ColliderSpatialIndex,
 ): number | null {
   const useIndex = spatialIndex !== undefined && spatialIndex.size() > 0;
-  const active = useIndex ? spatialIndex.query(origin.x, origin.z, 0.35) : prepareColliders(colliders);
+  const active = useIndex ? spatialIndex.forRays(origin.x, origin.z, 0.35) : prepareColliders(colliders);
   if (active.length === 0) return null;
 
   const stepUp = Number.isFinite(maxStepUpM) && maxStepUpM > 0 ? maxStepUpM : DEFAULT_GAME_WALK_CONFIG.maxStepUpM;
@@ -365,7 +365,7 @@ function slideAtHeights(
   const radius = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : DEFAULT_GAME_WALK_CONFIG.collisionRadiusM;
   const useIndex = spatialIndex !== undefined && spatialIndex.size() > 0;
   const active = useIndex
-    ? spatialIndex.query(origin.x, origin.z, moveLen + radius + 0.6)
+    ? spatialIndex.forRays(origin.x, origin.z, moveLen + radius + 0.6)
     : prepareColliders(colliders);
   if (active.length === 0) return horiz;
 
@@ -642,7 +642,7 @@ export class GameWalkController {
       ray.near = from;
       ray.far = Math.min(distance, from + LOOK_STRETCH_M);
       ray.ray.at((from + ray.far) / 2, middle);
-      const hits = ray.intersectObjects(this.spatialIndex.query(middle.x, middle.z, (ray.far - from) / 2), false);
+      const hits = ray.intersectObjects(this.spatialIndex.forRays(middle.x, middle.z, (ray.far - from) / 2), false);
       const hit = view?.planes.length ? firstKeptHit(hits, view.planes) : hits[0];
       if (hit) return interactionHit(hit);
     }
@@ -1011,7 +1011,7 @@ export class GameWalkController {
   /** Cast from the previous position to the new head or foot, including any slide in plan. */
   private verticalHit(position: THREE.Vector3, origin: number, dy: number, slide?: THREE.Vector3) {
     const dx = slide?.x ?? 0, dz = slide?.z ?? 0;
-    const active = this.spatialIndex.query(position.x - dx / 2, position.z - dz / 2, SOLE_RADIUS_M + Math.max(Math.abs(dx), Math.abs(dz)) / 2);
+    const active = this.spatialIndex.forRays(position.x - dx / 2, position.z - dz / 2, SOLE_RADIUS_M + Math.max(Math.abs(dx), Math.abs(dz)) / 2);
     const length = SWEEP_DIRECTION.set(dx, dy, dz).length();
     SWEEP_DIRECTION.normalize();
     SHARED_GROUND_ORIGIN.set(position.x - dx, origin, position.z - dz).addScaledVector(SWEEP_DIRECTION, -RAY_EPS);
