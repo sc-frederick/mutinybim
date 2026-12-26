@@ -122,6 +122,8 @@ export interface ExteriorUplight {
   readonly marks: readonly string[];
   /** Marks of the fixtures whose upper half is unknown: an assumed distribution, or one that isn't Type C. */
   readonly uncheckedMarks: readonly string[];
+  /** A sampled search found no uplight but the angular extent cannot rule it out. */
+  readonly inconclusiveMarks?: readonly string[];
 }
 
 export interface ExteriorSitePhotometricsResult {
@@ -227,8 +229,18 @@ function directExteriorFc(
 }
 
 /** Whether a Type C distribution, tilted this far, sends any light above horizontal. */
-function sendsLightUp(lum: PlacedLuminaire): boolean {
-  if (lum.sinTilt === 0) return lum.photo.web.upwardLumens > 1e-6;
+function sendsLightUp(lum: PlacedLuminaire): boolean | null {
+  const web = lum.photo.web;
+  const tilt = Math.acos(Math.max(-1, Math.min(1, lum.cosTilt)));
+  // No tabulated direction, including interpolated values, can reach the upper hemisphere.
+  const last = web.verticalAngles.at(-1);
+  if (last !== undefined && last + (tilt * 180) / Math.PI <= 90) return false;
+  if (lum.sinTilt === 0) return web.upwardLumens > 1e-6 ? true : null;
+  // A tilted cutoff can send light above horizontal wholly below the first 1° sample.
+  // Check halfway into this band in the direction that rises most with the tilt.
+  const x0 = -Math.sign(lum.sinTilt) * Math.cos(tilt / 2);
+  const z0 = Math.sin(tilt / 2);
+  if (sampleCandelaDirection(web, x0 * lum.cosTilt - z0 * lum.sinTilt, 0, x0 * lum.sinTilt + z0 * lum.cosTilt) > 1e-6) return true;
   for (let elevation = 1; elevation < 90; elevation += 2) {
     const up = Math.sin((elevation * Math.PI) / 180);
     const out = Math.cos((elevation * Math.PI) / 180);
@@ -240,18 +252,24 @@ function sendsLightUp(lum: PlacedLuminaire): boolean {
       if (candela > 1e-6) return true;
     }
   }
-  return false;
+  // The samples can miss a narrow lobe between adjacent angles.
+  return null;
 }
 
 function uplightOf(lums: readonly PlacedLuminaire[]): ExteriorUplight {
   const marks: string[] = [];
   const uncheckedMarks: string[] = [];
+  const inconclusiveMarks: string[] = [];
   for (const lum of lums) {
     if (lum.photo.inferredProfile || lum.photo.web.photometricType !== 1) uncheckedMarks.push(lum.mark);
-    else if (sendsLightUp(lum)) marks.push(lum.mark);
+    else {
+      const up = sendsLightUp(lum);
+      if (up === true) marks.push(lum.mark);
+      else if (up === null) inconclusiveMarks.push(lum.mark);
+    }
   }
-  const status = marks.length > 0 ? "present" : lums.length === 0 || uncheckedMarks.length > 0 ? "not_checked" : "none";
-  return { status, marks, uncheckedMarks };
+  const status = marks.length > 0 ? "present" : lums.length === 0 || uncheckedMarks.length > 0 || inconclusiveMarks.length > 0 ? "not_checked" : "none";
+  return { status, marks, uncheckedMarks, ...(inconclusiveMarks.length ? { inconclusiveMarks } : {}) };
 }
 
 /** Determine whether a placed luminaire is an exterior site fixture (pole, bollard, wall pack, or placed outside building slabs). */

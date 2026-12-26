@@ -153,10 +153,10 @@ export const EXTERIOR_LUMINAIRE_SCHEDULE_TEMPLATE: FormTemplate = {
  * Schedules saved before these two notes were read from the model carry them as
  * fixed text that claimed a result. They print the model's result instead.
  */
-const FIXED_EXTERIOR_NOTES: Readonly<Record<string, string>> = {
-  "Full-cutoff Dark-Sky exterior LED luminaires (0% uplight above 90°, IES LM-63 Type C).": "{uplight}",
-  "Property-line spill light verified <= 0.50 fc per IES/IDA MLO LZ-2/LZ-3.": "{spill_light}",
-};
+const FIXED_EXTERIOR_NOTES = new Map([
+  ["Full-cutoff Dark-Sky exterior LED luminaires (0% uplight above 90°, IES LM-63 Type C).", "{uplight}"],
+  ["Property-line spill light verified <= 0.50 fc per IES/IDA MLO LZ-2/LZ-3.", "{spill_light}"],
+]);
 
 /** "LP-1, LP-2 and 3 more": short enough for one line of notes. */
 function marksText(marks: readonly string[]): string {
@@ -169,6 +169,9 @@ function marksText(marks: readonly string[]): string {
 function uplightNote({ uplight, totalExteriorLuminaires }: ExteriorSitePhotometricsResult): string {
   if (uplight.status === "present") return `Uplight: above horizontal from ${marksText(uplight.marks)} as mounted.`;
   if (uplight.status === "none") return "Uplight: none above horizontal, by each fixture's assigned IES distribution and tilt.";
+  if (uplight.inconclusiveMarks?.length) {
+    return `Uplight uncertain: check the aiming and IES distribution for ${marksText([...uplight.inconclusiveMarks, ...uplight.uncheckedMarks])}.`;
+  }
   return totalExteriorLuminaires === 0
     ? "Uplight not checked: the model has no exterior fixtures."
     : uplight.uncheckedMarks.length === 0
@@ -220,7 +223,7 @@ export function evaluateExteriorLuminaireSchedule(
   const form = {
     ...listed,
     notes: def.template.notes.map((n) => {
-      const text = (FIXED_EXTERIOR_NOTES[n.text] ?? n.text)
+      const text = (FIXED_EXTERIOR_NOTES.get(n.text) ?? n.text)
         .replace("{uplight}", () => uplightNote(result))
         .replace("{spill_light}", () => spillLightNote(result));
       return `[${n.mark}] ${text}`;

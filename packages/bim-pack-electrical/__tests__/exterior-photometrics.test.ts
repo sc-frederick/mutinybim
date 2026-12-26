@@ -297,6 +297,15 @@ describe("Phase 3 (#318) Exterior Site Photometrics (Electrical Pack)", () => {
       expect(notesOf(noParcel)[1]).toBe("[2] Property-line spill light not checked: draw the parcel boundary to calculate it.");
     });
 
+    test("an axial pole tilted half a degree sends light above horizontal below the first sampled angle", () => {
+      const pole = exteriorLightingModel(80, 30, "site_area_pole_type5_led");
+      expect(notesOf(pole)[0]).toBe(UPLIGHT_NONE);
+      // A ray 0.25° above horizontal maps to 89.75° on this web.
+      // Linear interpolation between 55 cd at 85° and 0 cd at 90° gives 2.75 cd.
+      const tilted = runCmds(pole, [{ type: "set_element_values", elementIds: ["lp-1"], values: { "electrical.tilt_deg": 0.5 } }]);
+      expect(notesOf(tilted)[0]).toBe("[1] Uplight: above horizontal from LP-1 as mounted.");
+    });
+
     test("uplight comes from the assigned distribution and tilt, and a guessed one is not checked", () => {
       expect(notesOf(exteriorLightingModel(80, 30))[0]).toBe(UPLIGHT_NONE);
       // Tilted, a distribution that stops at horizontal throws some of its light up.
@@ -319,6 +328,12 @@ describe("Phase 3 (#318) Exterior Site Photometrics (Electrical Pack)", () => {
       };
       const over = exteriorLightingModel(80, 2);
       expect(notesOf(over, template)).toEqual([...notesOf(over), "[3] Finish to match the bollards."]);
+    });
+
+    test("keeps custom note text that matches an inherited property", () => {
+      const notes = ["constructor", "toString", "__proto__"].map((text, i) => ({ mark: String(i + 1), text }));
+      const template = { ...builtinFormTemplate(kind), notes };
+      expect(notesOf(exteriorLightingModel(80, 30), template)).toEqual(["[1] constructor", "[2] toString", "[3] __proto__"]);
     });
 
     test("the summary prints the lowest spill it calculated", () => {
