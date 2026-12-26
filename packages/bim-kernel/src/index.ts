@@ -4,7 +4,7 @@ export * from "./geometry";
 export * from "./display-units";
 export { lengthLabelText, type LengthLabel } from "./length-label";
 export * from "./model";
-export { readModelSnapshot } from "./model-snapshot";
+export { modelEnvelopeSchema, readModelSnapshot } from "./model-snapshot";
 export type { StoryRead } from "./story-reads";
 export * from "./topology";
 export * from "./derived";

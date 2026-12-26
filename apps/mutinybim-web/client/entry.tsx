@@ -11,6 +11,7 @@ import { Toaster } from 'sonner'
 import { Badge, Button, Card, CardDescription, CardTitle, MutinyThemeProvider, Spinner, Textarea, isMutinyColorScheme, useMutinyPortalContainer, type ColorSchemeAdapter, type MutinyColorScheme } from '@permitzip/bim-ui'
 import { Ellipsis, Sparkles } from 'lucide-react'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@permitzip/bim-editor/ui/dropdown-menu'
+import { listDrawingFiles } from './drawing-files'
 import { hostedReferences } from './ifc-references'
 import { modelPictures } from './model-pictures'
 import { uploadFile } from './upload'
@@ -106,17 +107,7 @@ const uploadPorts: Partial<EditorDataHost> = data.uploads ? {
     await uploadFile(data.modelId, file, signal)
   },
   drawingFiles: {
-    async list(_project, signal) {
-      // An older upload is still a valid sheet source after the first 100 files.
-      const drawings = new Map<string, { id: string; name: string }>()
-      for (let page = 0; ; page++) {
-        const reply = await fetch(filesBase.slice(0, -1) + '?page=' + page, { signal })
-        if (!reply.ok) throw new Error('Unable to list model drawings.')
-        const { files, more } = await reply.json() as { more: boolean; files: { id: string; name: string; category: string; sizeBytes: number }[] }
-        for (const file of files) if (file.category === 'drawing' && file.sizeBytes <= 150 * 1024 ** 2) drawings.set(file.id, file)
-        if (!more) return [...drawings.values()]
-      }
-    },
+    list: (_project, signal) => listDrawingFiles(filesBase.slice(0, -1), signal),
     async read(_project, id) {
       if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error('Invalid file.')
       const reply = await fetch(filesBase + id)

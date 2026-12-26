@@ -466,9 +466,8 @@ function ProjectHub(props: Pick<SurfaceRailProps, 'store' | 'projectId' | 'open'
         .list({ projectId: props.projectId }, {})
         .then((r) => r.json())
         .then((body) => {
-          if (!active || typeof body !== 'object' || body === null) return
-          const rows = (body as { readonly orders?: readonly unknown[] }).orders
-          if (Array.isArray(rows)) setChangeOrderCount(rows.length)
+          if (!active || typeof body !== 'object' || body === null || !('orders' in body)) return
+          if (Array.isArray(body.orders)) setChangeOrderCount(body.orders.length)
         })
         .catch(() => {})
     }
@@ -478,9 +477,8 @@ function ProjectHub(props: Pick<SurfaceRailProps, 'store' | 'projectId' | 'open'
         .list({ projectId: props.projectId })
         .then((r) => r.json())
         .then((body) => {
-          if (!active || typeof body !== 'object' || body === null) return
-          const rows = (body as { readonly books?: readonly unknown[] }).books
-          if (Array.isArray(rows)) setCostBookCount(rows.length)
+          if (!active || typeof body !== 'object' || body === null || !('books' in body)) return
+          if (Array.isArray(body.books)) setCostBookCount(body.books.length)
         })
         .catch(() => {})
     }

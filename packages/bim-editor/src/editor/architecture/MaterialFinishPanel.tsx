@@ -370,8 +370,8 @@ export function MaterialFinishPanel({
       const res = await fetch(`${libraryApiBase}/materials`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
       if (res.ok) notify(`Saved ${mat.name} to your library.${picturesLeftWords(mat.textures?.paint ? paintPictures(mat.textures.paint).length : 0)}`)
       else {
-        const answer = (await res.json().catch(() => null)) as { readonly error?: string } | null
-        notify(answer?.error ?? `The library didn't take ${mat.name} (${res.status}).`, 'error')
+        const answer = (await res.json().catch(() => null)) as { readonly error?: unknown } | null
+        notify(typeof answer?.error === 'string' && answer.error ? answer.error : `The library didn't take ${mat.name} (${res.status}).`, 'error')
       }
     } catch {
       notify('The material library could not be reached.', 'error')

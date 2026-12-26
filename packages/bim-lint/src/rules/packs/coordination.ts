@@ -9,6 +9,7 @@ import type { BodyRecord } from "../../index-state";
 import { clashSize, boreEntries, convexHull2, isHollowBody, isHollowPart, partApproximation, levelElevation, roofOpeningPieces, wallHeightsAt } from "../../shapes";
 import { FIT_SLACK_MM, fitInStudSpace, studOverrunWords, withinWallHeights, type StudOverrun } from "../../stud-space";
 import { clip, feet } from "../format";
+import { emitNotChecked } from "../not-checked";
 import type { RuleContext, RuleDef } from "../registry";
 import { finish, type Steps } from "../../turns";
 import { linkedDrawingRules } from "./linked-drawings";
@@ -1034,6 +1035,7 @@ export const coordinationRules: readonly RuleDef[] = [
     kinds: ["run_segment", "run_fitting", "part", "duct_segment", "equipment", "slab", "component", "beam"],
     pairObstacles: { kinds: ["slab", "component", "beam"] },
     prepare: pairSteps,
+    onUnreadBody: (ctx, el, err) => emitNotChecked(ctx, "clash-hard", el.id, `${clip(ctx.name(el.id), 60)} not checked for clashes`, err),
     run: (ctx, el) => {
       hardOrSelf(ctx, el, false);
       framingThroughShell(ctx, el, solidInWallOpening);

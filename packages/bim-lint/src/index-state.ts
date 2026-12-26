@@ -226,6 +226,8 @@ export class IndexState {
   private elementKindOf = new Uint16Array(1024);
   private readonly kindNames: string[] = [""];
   private readonly kindCodes = new Map<string, number>();
+  /** Elements whose body couldn't be read, and why. They hold no slot, so no pair check can speak for them. */
+  readonly unread = new Map<string, unknown>();
   private readonly slotOf = new Map<string, number>();
   private readonly free: number[] = [];
   private linkedModels: readonly LinkedModelIndex[] = [];
@@ -747,7 +749,8 @@ export class IndexState {
     else this.ceilings.delete(id);
     if (isCeiling(el) && !isOpenToStructure(el)) this.ceilingPanels.add(id);
     else this.ceilingPanels.delete(id);
-    const shape = elementShape(this.elements, el, (n) => this.elevationOfLevel(n));
+    this.unread.delete(id);
+    const shape = elementShape(this.elements, el, (n) => this.elevationOfLevel(n), (err) => this.unread.set(id, err));
     if (!shape) {
       this.dropBody(id);
       return;
@@ -770,6 +773,7 @@ export class IndexState {
 
   private drop(id: string): void {
     this.dropReach(id);
+    this.unread.delete(id);
     this.dropBody(id);
     this.dropSurface(id);
     this.ceilings.delete(id);

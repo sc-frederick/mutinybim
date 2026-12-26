@@ -54,6 +54,8 @@ export interface FootingOutlineBlock {
 }
 export type FootingOutlineRead = { readonly block: FootingOutlineBlock } | { readonly reason: string };
 
+const isCorners = (v: unknown): v is readonly (readonly [number, number])[] => Array.isArray(v) && v.every((c) => Array.isArray(c) && c.length === 2 && Number.isFinite(c[0]) && Number.isFinite(c[1]));
+
 /**
  * A footing that states its own polygon outline, accepted only when the file's drawn shape reproduces it. The statement
  * alone is not trusted and the shape alone is not trusted: a footing from another tool has no statement and stays
@@ -67,10 +69,10 @@ export function statedOutlineBlock(p: ImportProduct, stated: unknown, upright: (
   } catch {
     return { reason: "the outline it states is not valid JSON" };
   }
-  if (!Array.isArray(parsed) || parsed.length < 3 || parsed.length > OUTLINE_MAX_VERTICES || !parsed.every((c) => Array.isArray(c) && c.length === 2 && Number.isFinite(c[0]) && Number.isFinite(c[1]))) {
+  if (!isCorners(parsed) || parsed.length < 3 || parsed.length > OUTLINE_MAX_VERTICES) {
     return { reason: "the outline it states is not a list of 3 to 200 [x, y] corners" };
   }
-  const want = (parsed as [number, number][]).map(([x, y]) => ({ x, y }));
+  const want = parsed.map(([x, y]) => ({ x, y }));
   const problem = outlineProblem(want);
   if (problem) return { reason: `the outline it states is invalid: ${problem}` };
   if (p.features?.length) return { reason: "its separate cuts or projections cannot be kept as one plain polygon" };

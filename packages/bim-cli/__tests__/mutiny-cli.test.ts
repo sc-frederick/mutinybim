@@ -152,6 +152,16 @@ describe("mutiny new, info, query and examples", () => {
     expect(JSON.parse(result.stdout).rows).toHaveLength(500);
   }, 60_000);
 
+  it("variants prepare names the field that is wrong in the selections", async () => {
+    await mutiny("new", at("variants.model.json"));
+    const pin = JSON.parse((await mutiny("variants", "pin", at("variants.model.json"))).out) as { snapshot: string };
+    const pick = (id: string) => ({ id, name: id, projectLabel: "Sample", monochrome: false, sheets: [{ sheetId: "s", number: "G-1", title: "Plan", views: [null], noteIds: [] }] });
+    writeFileSync(at("variants.json"), JSON.stringify([pick("owner"), pick("submission")]));
+    const r = await mutiny("variants", "prepare", at("variants.model.json"), "--spec", at("variants.json"), "--snapshot", pin.snapshot, "--out", at("variants-out"));
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/variants\.json can't be used: 0\.sheets\.0\.views\.0: /);
+  });
+
   it("examples lists the kit's examples", async () => {
     const r = await mutiny("examples", "--json");
     expect((JSON.parse(r.out) as { name: string }[]).map((e) => e.name)).toEqual(KIT_EXAMPLES.map((e) => e.name));

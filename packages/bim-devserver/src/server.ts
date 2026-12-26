@@ -515,8 +515,8 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
       try {
         const probe = await fetch("http://127.0.0.1:8090/health", { signal: AbortSignal.timeout(300) });
         if (probe.ok) {
-          const info = (await probe.json()) as { energyPlusAvailable?: boolean };
-          if (info.energyPlusAvailable) remoteUrl = "http://127.0.0.1:8090";
+          const info = (await probe.json()) as { energyPlusAvailable?: unknown } | null;
+          if (info?.energyPlusAvailable === true) remoteUrl = "http://127.0.0.1:8090";
         }
       } catch {
         // No local thermal worker running on :8090 — fall back to built-in quick estimate.

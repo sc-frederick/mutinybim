@@ -45,6 +45,11 @@ export const boundsOf = (p: readonly Pt[]) => {
   return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
 };
 
+type Corner = readonly [number, number];
+const isCorners = (v: unknown): v is readonly Corner[] => Array.isArray(v) && v.every((c) => Array.isArray(c) && c.length === 2 && typeof c[0] === "number" && typeof c[1] === "number");
+const isStoredStep = (s: unknown): s is { readonly thicknessMm: number; readonly outlines: readonly (readonly Corner[])[] } =>
+  typeof s === "object" && s !== null && "thicknessMm" in s && typeof s.thicknessMm === "number" && "outlines" in s && Array.isArray(s.outlines) && s.outlines.every(isCorners);
+
 /** The stored outline of a footing's values: none, valid corners, or why the stored text can't be used. */
 export function readFootingOutline(values: unknown): OutlineRead {
   const raw = values && typeof values === "object" ? (values as Record<string, unknown>)[FOOTING_OUTLINE_KEY] : undefined;
@@ -55,8 +60,8 @@ export function readFootingOutline(values: unknown): OutlineRead {
   } catch {
     return { kind: "invalid", reason: "the stored outline is not valid JSON" };
   }
-  if (!Array.isArray(parsed) || !parsed.every((c) => Array.isArray(c) && c.length === 2 && typeof c[0] === "number" && typeof c[1] === "number")) return { kind: "invalid", reason: "the stored outline is not a list of [x, y] corners" };
-  const points = (parsed as [number, number][]).map(([x, y]) => ({ x, y }));
+  if (!isCorners(parsed)) return { kind: "invalid", reason: "the stored outline is not a list of [x, y] corners" };
+  const points = parsed.map(([x, y]) => ({ x, y }));
   const problem = outlineProblem(points);
   return problem ? { kind: "invalid", reason: problem } : { kind: "ok", points };
 }
@@ -157,11 +162,10 @@ export function readFootingSteps(values: unknown): StepsRead {
   } catch {
     return { kind: "invalid", reason: "the stored steps are not valid JSON" };
   }
-  const corner = (c: unknown): c is [number, number] => Array.isArray(c) && c.length === 2 && typeof c[0] === "number" && typeof c[1] === "number";
-  if (!Array.isArray(parsed) || !parsed.every((s) => s && typeof s === "object" && typeof (s as { thicknessMm?: unknown }).thicknessMm === "number" && Array.isArray((s as { outlines?: unknown }).outlines) && (s as { outlines: unknown[] }).outlines.every((o) => Array.isArray(o) && o.every(corner)))) {
+  if (!Array.isArray(parsed) || !parsed.every(isStoredStep)) {
     return { kind: "invalid", reason: "the stored steps are not a list of { thicknessMm, outlines }" };
   }
-  const steps: FootingStep[] = (parsed as { thicknessMm: number; outlines: [number, number][][] }[]).map((s) => ({ thicknessMm: s.thicknessMm, outlines: s.outlines.map((o) => o.map(([x, y]) => ({ x, y }))) }));
+  const steps: FootingStep[] = parsed.map((s) => ({ thicknessMm: s.thicknessMm, outlines: s.outlines.map((o) => o.map(([x, y]) => ({ x, y }))) }));
   const problem = stepsProblem(steps);
   return problem ? { kind: "invalid", reason: problem } : { kind: "ok", steps };
 }
