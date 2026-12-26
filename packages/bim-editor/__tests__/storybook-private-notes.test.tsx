@@ -125,3 +125,57 @@ test('the Checklist shows notes saved for a party, with who each is for', () => 
   expect(notes).toEqual([`Private (firm:mep-eor)${EOR.text}`, 'Private (Project team)Team reminder.'])
   expect(screen.getByTestId('storybook-private-count')).toHaveTextContent('1 internal note')
 })
+
+test('hosted editors lose private drafts and can still save the public rationale', () => {
+  const host = createLocalEditorHost({ authorityUrl: 'http://localhost:3100', token: 't', displayName: 'Ana Reyes' })
+  const submit = jest.fn((_command: Command) => null)
+  const model = modelWith({ privateNotes: [EOR], privateNote: 'Team only' })
+  const hub = (visible: boolean) => (
+    <EditorHostProvider host={host}><TooltipProvider>
+      <ProjectHubSurface projectId="p" projectName="P" model={model} section="storybook" onSectionChange={jest.fn()}
+        canEdit privateNotesVisible={visible} blockedReason="" submit={submit} selectedIds={[]}
+        onShowInModel={jest.fn()} onOpenSheet={jest.fn()} onOpenView={jest.fn()} onOpenDialog={jest.fn()} />
+    </TooltipProvider></EditorHostProvider>
+  )
+  const { rerender } = render(hub(true))
+  fireEvent.click(screen.getByRole('button', { name: /notes/i }))
+  type(/Private note/, 'Owner draft')
+  rerender(hub(false))
+  expect(screen.queryByTestId('hub-privacy-perspective-select')).toBeNull()
+  expect(screen.getByText(/Only the model owner can see private notes/)).toBeVisible()
+  expect(screen.queryByText(EOR.text)).toBeNull()
+  expect(screen.queryByText('Team only')).toBeNull()
+  expect(screen.queryByDisplayValue('Owner draft')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: /notes/i }))
+  expect(screen.queryByLabelText(/Private note/)).toBeNull()
+  expect(screen.getByTestId('private-note-needs-party')).toHaveTextContent(/hidden for this account/)
+  type(/Public Rationale/, 'Amended public note')
+  fireEvent.click(screen.getByRole('button', { name: 'Save Notes' }))
+  expect(submit.mock.calls[0]?.[0]).toEqual({ type: 'set_record_notes', recordId: DECISION, publicNote: 'Amended public note' })
+  rerender(hub(true))
+  fireEvent.click(screen.getByRole('button', { name: /notes/i }))
+  expect(screen.getByLabelText('Private note (Project team)')).toHaveValue('Team only')
+})
+
+test('a withheld Checklist never counts or searches private text, even with a cached owner model', () => {
+  const model = modelWith({ privateNotes: [GC] })
+  const { rerender } = render(<ProvenanceStorybook model={model} />)
+  fireEvent.click(screen.getByTestId('storybook-filter-private'))
+  rerender(<ProvenanceStorybook model={model} privateNotesVisible={false} />)
+  expect(screen.getByText(/Private notes are hidden/)).toBeVisible()
+  expect(screen.queryByTestId('storybook-filter-private')).toBeNull()
+  expect(screen.queryByTestId('storybook-private-count')).toBeNull()
+  expect(screen.queryByText(GC.text)).toBeNull()
+  expect(screen.getByText('Busway height')).toBeVisible()
+  fireEvent.change(screen.getByPlaceholderText(/Search decisions/), { target: { value: 'hanger kits' } })
+  expect(screen.queryByText('Busway height')).toBeNull()
+})
+
+test('a legacy team note is not copied into a different firm', () => {
+  const { decision } = saveAs(GC.partyId, modelWith({ privateNote: 'Team only' }), () => {
+    expect(screen.getByLabelText(/Private note/)).toHaveValue('')
+    type(/Private note/, 'For the GC')
+  })
+  expect(decision.privateNote).toBe('Team only')
+  expect(decision.privateNotes).toEqual([expect.objectContaining({ partyId: GC.partyId, text: 'For the GC' })])
+})

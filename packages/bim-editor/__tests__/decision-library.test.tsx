@@ -96,3 +96,13 @@ test('an empty evidence file cannot produce a digest', () => {
   fireEvent.change(screen.getByLabelText('Evidence'), { target: { files: [new File([], 'example.pdf')] } })
   expect(screen.getByText('Choose a nonempty file.')).toBeVisible()
 })
+
+test('stamping on a hosted copy that withholds private notes only sends public fields', () => {
+  const template = { ...BUILTIN_FIRM_DECISION_TEMPLATES[0], name: 'Public template', firmPrivateNote: 'Confidential' }
+  localStorage.setItem('mutinybim.firm-decision-library.v2.' + JSON.stringify([false, props.userId, props.projectId, null]), JSON.stringify([template]))
+  const submit = jest.fn(() => null)
+  render(<UnifiedStorybookBoard {...props} readerPartyId="*" privateNotesVisible={false} submit={submit} />)
+  fireEvent.click(library().getByText('Stamp into Project'))
+  expect(screen.queryByText(/Confidential/)).toBeNull()
+  expect(submit).toHaveBeenCalledWith(expect.not.objectContaining({ privateNotes: expect.anything() }), expect.anything())
+})

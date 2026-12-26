@@ -70,6 +70,7 @@ interface Props extends PullRequestActions {
   readonly projectName: string
   readonly model: ModelState | null
   readonly section: ProjectHubSection
+  readonly privateNotesVisible?: boolean
   readonly onSectionChange: (section: ProjectHubSection) => void
   readonly canEdit: boolean
   readonly blockedReason: string
@@ -169,6 +170,7 @@ function ProjectRecords({
   projectName,
   model,
   section,
+  privateNotesVisible = true,
   onSectionChange,
   canEdit,
   blockedReason,
@@ -225,10 +227,10 @@ function ProjectRecords({
   const g901 = sheetByNumber('G-901')
   const g902 = sheetByNumber('G-902')
   const [privacyParty, setPrivacyParty] = useState<string>('*')
-  const noteParties = useMemo(() => (model ? privateNotePartiesOf(model.elements) : []), [model])
+  const noteParties = useMemo(() => (model && privateNotesVisible ? privateNotePartiesOf(model.elements) : []), [model, privateNotesVisible])
   const [localFocusId, setLocalFocusId] = useState<string | null>(null)
   const effectiveFocusRecordId = localFocusId ?? focusRecordId ?? null
-  const readerPartyId = privacyParty === '__public__' ? null : privacyParty
+  const readerPartyId = !privateNotesVisible || privacyParty === '__public__' ? null : privacyParty
 
   const handleFocusRecord = (nextSection: ProjectHubSection, recordId: string) => {
     setLocalFocusId(recordId)
@@ -255,7 +257,7 @@ function ProjectRecords({
               {projectName} · Commercial firewall active (prices &amp; Change Orders stay separate from engineering records)
             </span>
           </div>
-          <div className="flex items-center gap-2">
+          {privateNotesVisible ? <div className="flex items-center gap-2">
             <span className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
               {readerPartyId ? <Lock className="size-3" aria-hidden /> : <Globe className="size-3" aria-hidden />}
               Privacy View:
@@ -272,7 +274,11 @@ function ProjectRecords({
                 <SelectItem value="__public__">Public (no private notes)</SelectItem>
               </SelectContent>
             </Select>
-          </div>
+          </div> : (
+            <span className="flex items-center gap-1 text-muted-foreground">
+              <Lock className="size-3" aria-hidden /> Only the model owner can see private notes.
+            </span>
+          )}
         </div>
         {section === 'schedule' && (
           <section className="flex flex-col gap-5" data-testid="hub-section-schedule">
@@ -370,6 +376,7 @@ function ProjectRecords({
               lineageId={currentBranch?.branchId ?? 'main'}
               model={model}
               readerPartyId={readerPartyId}
+              privateNotesVisible={privateNotesVisible}
               canEdit={canEdit}
               blockedReason={blockedReason}
               submit={submit}

@@ -54,6 +54,7 @@ export interface UnifiedStorybookBoardProps {
   readonly lineageId: string
   readonly model: ModelState | null
   readonly readerPartyId: string | null
+  readonly privateNotesVisible?: boolean
   readonly canEdit: boolean
   readonly blockedReason: string
   readonly submit: SubmitCommand
@@ -135,8 +136,11 @@ function defaultRelationFor(sourceKind: RecordKind, targetKind: RecordKind): str
 }
 
 export function UnifiedStorybookBoard(props: UnifiedStorybookBoardProps) {
-  const storageKey = libraryKey(props)
-  return <ScopedStorybook key={storageKey} {...props} storageKey={storageKey} savedTemplates={() => (props.userId ? savedTemplatesFor(props, storageKey) : [])} />
+  // Scope the library and the note draft together. Losing access must drop
+  // the previous party's draft and prevent stamping its private QA text.
+  const scoped = props.privateNotesVisible === false ? { ...props, readerPartyId: null } : props
+  const storageKey = libraryKey(scoped)
+  return <ScopedStorybook key={storageKey} {...scoped} storageKey={storageKey} savedTemplates={() => (scoped.userId ? savedTemplatesFor(scoped, storageKey) : [])} />
 }
 
 function ScopedStorybook({
@@ -148,6 +152,7 @@ function ScopedStorybook({
   lineageId,
   model,
   readerPartyId,
+  privateNotesVisible = true,
   canEdit,
   blockedReason,
   submit,
@@ -192,7 +197,7 @@ function ScopedStorybook({
     if (!model) return null
     return unifiedStorybook(model, {
       readerPartyId,
-      includeLegacyUnownedPrivateNotes: Boolean(readerPartyId),
+      includeLegacyUnownedPrivateNotes: readerPartyId === PROJECT_TEAM_PARTY,
       includeSuperseded: true,
       limit: 120,
     })
@@ -780,7 +785,9 @@ function ScopedStorybook({
                       </div>
                     ) : (
                       <p className="self-end text-xs text-muted-foreground" data-testid="private-note-needs-party">
-                        To read or change a private note, choose another Privacy View. Saving here leaves private notes as they are.
+                        {privateNotesVisible
+                          ? 'To read or change a private note, choose another Privacy View. Saving here leaves private notes as they are.'
+                          : 'Private notes are hidden for this account. Saving the public rationale leaves them unchanged.'}
                       </p>
                     )}
                     <div className="flex items-center gap-2 md:col-span-2">

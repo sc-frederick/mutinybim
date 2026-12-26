@@ -1470,6 +1470,14 @@ export class ModelSession {
     return this.copyCanManage === false ? MANAGER_ONLY : null
   }
 
+  /** Hosted models send private notes to the owner, even on a view-only
+   * copy. Hosts with no role distinction keep local access. During a new
+   * connection wait for the welcome before displaying a previous copy. */
+  privateNotesVisible(): boolean {
+    if (this.copyCanManage !== undefined) return this.copyCanManage === true
+    return !this.authority || (this.status !== 'connecting' && !this.capabilities?.requireWriteGrant)
+  }
+
   /** Require an explicit host grant. A host that says nothing about roles cannot offer this choice. */
   canSetBranchApprovals(): boolean {
     const head = this.confirmedModel()

@@ -34,6 +34,7 @@ import { partyLabel } from '../hub/party-label'
  */
 
 export interface ProvenanceStorybookProps {
+  readonly privateNotesVisible?: boolean
   readonly model: ModelState | null
   readonly onSelect?: (ids: readonly string[]) => void
   readonly onOpenSheet?: (sheetId: string) => void
@@ -89,7 +90,7 @@ function formatTimestamp(iso: string | null): string | null {
   return d.toISOString().replace('T', ' ').slice(0, 16) + ' UTC'
 }
 
-function buildStorybookEntries(model: ModelState | null): readonly StorybookEntry[] {
+function buildStorybookEntries(model: ModelState | null, privateNotesVisible: boolean): readonly StorybookEntry[] {
   if (!model) return []
   const all = elementValues(model.elements).filter((el) => !('deleted' in el && el.deleted))
 
@@ -113,7 +114,7 @@ function buildStorybookEntries(model: ModelState | null): readonly StorybookEntr
       const supersededByIds = supersededByMap.get(el.id) ?? []
       const isSuperseded = det.status === 'superseded' || supersededByIds.length > 0
       const publicNote = (det.publicNote ?? det.reasoning ?? '').trim() || null
-      const privateNotes = privateNotesFor(det, '*')
+      const privateNotes = privateNotesFor(det, privateNotesVisible ? '*' : null)
       const valueText = `${String(det.value)}${det.unit ? ` ${det.unit}` : ''}`
       const sortTimeMs = det.decidedAt && Number.isFinite(Date.parse(det.decidedAt)) ? Date.parse(det.decidedAt) : 0
       const evidence = (det.inputs ?? []).flatMap((source) => {
@@ -148,7 +149,7 @@ function buildStorybookEntries(model: ModelState | null): readonly StorybookEntr
       const targetIds = anchorId && anchorId !== 'model' && model.elements[anchorId] ? [anchorId] : []
       const targetLabels = targetIds.map((id) => ({ id, label: elementDisplayLabel(model, id) }))
       const publicNote = (st.publicNote ?? st.reason ?? '').trim() || null
-      const privateNotes = privateNotesFor(st, '*')
+      const privateNotes = privateNotesFor(st, privateNotesVisible ? '*' : null)
       const sortTimeMs = st.at && Number.isFinite(Date.parse(st.at)) ? Date.parse(st.at) : 0
       const reqParts = st.requirementId.split(':')
       const key = reqParts.length >= 3 ? reqParts[2]! : st.requirementId
@@ -223,12 +224,13 @@ function buildStorybookEntries(model: ModelState | null): readonly StorybookEntr
   return entries
 }
 
-export function ProvenanceStorybook({ model, onSelect, onOpenSheet, focusRecordId = null }: ProvenanceStorybookProps) {
-  const [filter, setFilter] = useState<StorybookFilter>('all')
+export function ProvenanceStorybook({ model, privateNotesVisible = true, onSelect, onOpenSheet, focusRecordId = null }: ProvenanceStorybookProps) {
+  const [requested, setFilter] = useState<StorybookFilter>('all')
+  const filter = requested === 'private' && !privateNotesVisible ? 'all' : requested
   const [query, setQuery] = useState('')
 
   const strictActive = model?.settings.strictProvenance === true
-  const entries = useMemo(() => buildStorybookEntries(model), [model])
+  const entries = useMemo(() => buildStorybookEntries(model, privateNotesVisible), [model, privateNotesVisible])
 
   const activeCount = entries.filter((e) => !e.isSuperseded && e.status !== 'draft').length
   const supersededCount = entries.filter((e) => e.isSuperseded).length
@@ -283,6 +285,7 @@ export function ProvenanceStorybook({ model, onSelect, onOpenSheet, focusRecordI
         <Badge variant="secondary">{entries.length} recorded</Badge>
         <Badge variant="outline">{activeCount} active</Badge>
         {supersededCount > 0 ? <Badge variant="outline">{supersededCount} superseded</Badge> : null}
+        {!privateNotesVisible && <span className="text-muted-foreground">Private notes are hidden for this account.</span>}
         {privateCount > 0 ? (
           <Badge variant="secondary" data-testid="storybook-private-count">
             <Lock className="mr-1 size-3" aria-hidden />
@@ -310,9 +313,9 @@ export function ProvenanceStorybook({ model, onSelect, onOpenSheet, focusRecordI
         <ToggleGroupItem value="superseded" data-testid="storybook-filter-superseded">
           Superseded {supersededCount}
         </ToggleGroupItem>
-        <ToggleGroupItem value="private" data-testid="storybook-filter-private">
+        {privateNotesVisible && <ToggleGroupItem value="private" data-testid="storybook-filter-private">
           Private {privateCount}
-        </ToggleGroupItem>
+        </ToggleGroupItem>}
         {pendingCount ? <ToggleGroupItem value="pending-evidence" data-testid="storybook-filter-pending-evidence">OCR to review {pendingCount}</ToggleGroupItem> : null}
       </ToggleGroup>
 
