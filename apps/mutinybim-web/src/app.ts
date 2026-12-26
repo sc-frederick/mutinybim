@@ -3020,6 +3020,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     onJoined?: () => void,
   ): ReturnType<AttachModel> {
     let entry: LiveModelConnection | null = null;
+    const seesPrivateNotes = () => entry?.access === "owner";
     let conn: HubConnection = {
       id: randomUUID(),
       send(data: string) {
@@ -3027,7 +3028,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
         // Existing view and edit grants do not distinguish internal staff from
         // outside reviewers. Until a grant explicitly names an internal team,
         // only the model owner receives private note fields on this transport.
-        endpoint.send(timedWork("hold back private notes", undefined, () => withoutInternalNotesOnWire(data, entry?.access === "owner")));
+        endpoint.send(timedWork("hold back private notes", undefined, () => withoutInternalNotesOnWire(data, seesPrivateNotes())));
       },
       waitingBytes: () => endpoint.waitingBytes?.() ?? 0,
     };
@@ -3138,6 +3139,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
             ...(canonicalActor ? { canonicalActor } : {}),
             canWrite: admitted.canWrite,
             canManage: found.access === "owner",
+            ...(seesPrivateNotes() ? {} : { privateNotesHidden: true }),
             reportWriteAccess: true,
             lineage: admitted.lineage,
             ...(verifiedNoteAccountId ? { verifiedNoteAccountId } : {}),

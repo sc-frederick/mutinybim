@@ -1,3 +1,4 @@
+import { canonicalJson } from "../canonical";
 import { isReadonlyArray } from "../is-readonly-array";
 import { z } from "zod";
 import type { SignatureEnvelope } from "../authorship/types";
@@ -234,6 +235,15 @@ function payloadOf(el: BimElement): RawRecord | null {
   if (key === "") return el as unknown as RawRecord;
   const body = (el as unknown as RawRecord)[key];
   return body && typeof body === "object" && !Array.isArray(body) ? (body as RawRecord) : null;
+}
+
+/** Compare the stored fields, including legacy notes and party attribution, without projecting the rest of either record. */
+export function privateRecordNotesDiffer(before: BimElement | undefined, after: BimElement | undefined): boolean {
+  const prior = before && payloadOf(before);
+  const next = after && payloadOf(after);
+  if (prior?.privateNote !== next?.privateNote) return true;
+  const a = prior?.privateNotes, b = next?.privateNotes;
+  return a !== b && canonicalJson(a ?? []) !== canonicalJson(b ?? []);
 }
 
 /** Reads `publicNote` uniformly from any supported record element. */

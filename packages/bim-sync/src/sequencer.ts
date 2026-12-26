@@ -1,4 +1,4 @@
-import { branchApprovalsOf, canonicalJson, managedRecordsChanged, PARTS_DATUM_FRAMES_FEATURE, PARTS_SAVED_SLIDER_FEATURE, planCommit, type BranchWrite, type Changeset, type ManagedRecordChange, type CommandRequest, type CommitDecision, type ModelState, type ServerCommandContext, type UpgradePolicy } from "@permitzip/bim-kernel";
+import { branchApprovalsOf, canonicalJson, managedRecordsChanged, privateRecordNotesDiffer, PARTS_DATUM_FRAMES_FEATURE, PARTS_SAVED_SLIDER_FEATURE, planCommit, type BranchWrite, type Changeset, type ManagedRecordChange, type CommandRequest, type CommitDecision, type ModelState, type ServerCommandContext, type UpgradePolicy } from "@permitzip/bim-kernel";
 import { decideWithUpgrades } from "./upgrade-policy";
 import { isPipelinedStore, type DecidedCommit, type PipelinedCommitStore } from "./group-commit";
 import { PipelineBrokenError, StaleLeaseError, keyReusedOutcome, mergeHistory, withoutCommandDigest, type CommitOutcome, type CommitStore, type StoreHeadSnapshot } from "./store";
@@ -41,7 +41,26 @@ type SubmissionContext = ServerCommandContext & {
   readonly reviewedMerge?: true;
   /** The person does not hold the manager role: an edit touching a manager-only record is refused, whatever command made it. */
   readonly managerRequired?: true;
+  /** The host projects notes out of this editor's reads. Never accept blind replacements. */
+  readonly privateNotesHidden?: true;
 };
+
+const privateNoteRefusal = (): CommitDecision => ({
+  ok: false, error: { code: "forbidden", message: "Only the model owner can change private notes.", elementIds: [] },
+});
+
+/** Inspect just the records this save would write, including undo, replacement, deletion and merge. */
+function changesHiddenNotes(head: ModelState, change: Changeset): boolean {
+  const created = change.privateNoteOrigin && new Set(change.privateNoteOrigin.ids);
+  for (const next of change.elements) {
+    const prior = head.elements[next.id];
+    // The hosted publishing workflow records a verified author's own original
+    // determination note. This exception never applies to an existing record.
+    if (!prior && created?.has(next.id) && next.kind === "determination" && !next.determination.privateNotes?.length) continue;
+    if (privateRecordNotesDiffer(prior, next)) return true;
+  }
+  return change.removedIds?.some(id => privateRecordNotesDiffer(head.elements[id], undefined)) ?? false;
+}
 
 /** Why a person who is not a model manager can't change the branch approval rule. */
 export const BRANCH_APPROVALS_MANAGER_ONLY = "Only the model's owner (a model manager) can change whether branches ask for approval at each step. Ask them to change it on Main.";
@@ -264,6 +283,11 @@ export class Sequencer {
         : server.reviewedMerge && server.mergeLanding && server.recheck ? "reviewed_merge" : "unreviewed_merge";
       const refusal = server.readOnlyReason ?? this.writeGate(write);
       if (refusal !== null) return { ok: false, error: { code: "forbidden", message: refusal, elementIds: [] } };
+      if (server.privateNotesHidden) {
+        // Refuse even a no-op clear. The response must not disclose whether that party has a note.
+        const steps = request.command.type === "batch_edits" ? request.command.commands : [request.command];
+        if (steps.some(step => step.type === "set_record_notes" && step.privateNote !== undefined)) return privateNoteRefusal();
+      }
       const decision = decideWithUpgrades(request.command, this._upgradePolicy, () =>
         planCommit(head, sinceBase, request, undefined, earlier ? mergeHistory(earlier, sinceBase) : sinceBase, server),
       );
@@ -294,6 +318,7 @@ export class Sequencer {
         }
       }
       // Decided against what the edit actually changes, so an undo, a batch or a merge is held to the same rule as a save.
+      if (decision.ok && server.privateNotesHidden && changesHiddenNotes(head, decision.changeset)) return privateNoteRefusal();
       if (decision.ok && server.managerRequired) {
         const managed = managedRecordsChanged(decision.changeset);
         if (managed.length > 0) return { ok: false, error: { code: "forbidden", message: managerOnlyRefusal(managed), elementIds: managed.map((r) => r.id) } };
