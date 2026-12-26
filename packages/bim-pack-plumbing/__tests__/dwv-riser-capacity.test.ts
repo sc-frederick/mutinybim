@@ -23,16 +23,16 @@ const node = (id: string, role: NonNullable<DiagramNode["role"]>, level: number,
 });
 
 /** Levels 1..n, one fixture on each, on one building drain. */
-function riser(o: { floors?: number; drain?: string; slope?: ReturnType<typeof at>; branch?: string }): readonly string[] {
+function riser(o: { floors?: number; drain?: string; slope?: ReturnType<typeof at>; branch?: string; verticalFirst?: boolean }): readonly string[] {
   const n = o.floors ?? 1;
   const levels: RiserLevel[] = Array.from({ length: n }, (_, i) => ({ id: asElementId(`L${n - i}`), name: `Level ${n - i}`, elevationMm: (n - 1 - i) * 12 * FT }));
   const fixture = (level: number) => node(`wc-${level}`, "terminal", level, { feed: edge(`br-${level}`, level === 1 ? '3"' : (o.branch ?? '3"'), 4, at(0.25)) });
   // The stack is a chain of tees: each floor's tee feeds that floor's fixture and the tee above.
   let above: DiagramNode[] = [];
   for (let level = n; level > 1; level--) {
-    above = [node(`tee-${level}`, "branch", level, { feed: edge(`st-${level}`, '4"', 4 * (n - level + 1)), children: [fixture(level), ...above] })];
+    above = [node(`tee-${level}`, "branch", level, { feed: edge(`st-${level}`, '4"', 4 * (n - level + 1)), children: o.verticalFirst ? [...above, fixture(level)] : [fixture(level), ...above] })];
   }
-  const drain = node("bd", "branch", 1, { feed: edge("bd", o.drain ?? '4"', 4 * n, o.slope), children: [fixture(1), ...above] });
+  const drain = node("bd", "branch", 1, { feed: edge("bd", o.drain ?? '4"', 4 * n, o.slope), children: o.verticalFirst ? [...above, fixture(1)] : [fixture(1), ...above] });
   const root = node("root", "source", 1, { children: [drain] });
   return texts(layoutDwvRiser([root], levels, { labels: ["size", "load", "slope"], showCapacity: true }).items).filter((t) => t.includes("DFU"));
 }
@@ -65,4 +65,14 @@ describe("drain capacity on the DWV riser", () => {
   it.each([[2, 4, 240], [5, 16, 240], [6, 20, 500]])("a 4 in. stack in a %s-storey building reads %s DFU against the stack limit of %s", (floors, load, max) => {
     expect(riser({ floors, branch: '4"', slope: at(0.25) })).toContainEqual(expect.stringMatching(new RegExp(`^(STACK )?${load} / ${max} DFU`)));
   });
+});
+
+it.each([true, false])("uses the actual 4-inch stack and 3-inch branch regardless of outlet order (stack first %s)", (verticalFirst) => {
+  const lines = riser({ floors: 3, verticalFirst, slope: at(0.25) });
+  expect(lines).toContainEqual(expect.stringMatching(/^(STACK )?8 \/ 240 DFU/));
+  expect(lines.filter((t) => t.includes('3"') && t.includes('4 / 20 DFU'))).toHaveLength(2);
+});
+
+it.each(['3.9"', 'DN105'])("does not round an unlisted %s pipe up to the 4-inch limit", (drain) => {
+  expect(riser({ drain, slope: at(0.25) }).join()).not.toMatch(/\/ 216 DFU/);
 });

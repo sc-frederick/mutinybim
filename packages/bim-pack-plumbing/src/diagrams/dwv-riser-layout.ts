@@ -1,4 +1,3 @@
-import { ipcTables } from "@permitzip/bim-calc";
 import { drainSystemKinds, inchesOfDn, nominalDnText, oneLineItemsExtent, oneLineTextHeight } from "@permitzip/bim-kernel";
 import type { DiagramEdge, DiagramNode, ElementId, OneLineItem, OneLineTextLine, Pen, RiserLevel, Vec2 } from "@permitzip/bim-kernel";
 import {
@@ -11,8 +10,7 @@ import {
   tightTextWidth,
   type RectBox,
 } from "./crossing-breaks";
-import { IPC_BUILDING_DRAIN_CAPACITY } from "../calc/plumbing/drainage-checks";
-import { gravityDrainCapacity } from "../drainage/gravity";
+import { branchIntervals, drainCapacityDfu, type DrainRole } from "../calc/plumbing/drain-capacity";
 import { classifyPlumbingDevice, classifyPlumbingFixture, type PlumbingFixtureClass } from "./plumbing-topology";
 import type { PipeRef, PipingLayout, PipingLayoutOptions } from "./piping-layout";
 
@@ -78,57 +76,17 @@ function parseNominalIn(sizeLabel: string | undefined): number {
  * without one, by an older add-on) read from the printed label.
  */
 function nominalInOfEdge(edge: DiagramEdge | undefined, label?: string): number {
-  if (edge?.nominalMm !== undefined && (label === undefined || label === edge.label)) return edge.nominalMm / 25.4;
+  if (edge?.nominalMm !== undefined && (label === undefined || label === edge.label)) return inchesOfDn(edge.nominalMm) ?? edge.nominalMm / 25.4;
   return parseNominalIn(label ?? edge?.label);
 }
 
 /** A drain's slope, in/ft: the number its edge carries, else read from the printed label. Null when it isn't known. */
 function slopeInPerFtOfEdge(edge: DiagramEdge | undefined, slopeLabel?: string): number | null {
   if (edge?.slopeInPerFt !== undefined && (slopeLabel === undefined || slopeLabel === edge.slope)) return edge.slopeInPerFt;
-  const m = /(\d+(?:\.\d+)?)(?:\/(\d+))?\s*(["″%])/.exec(slopeLabel ?? edge?.slope ?? "");
+  const m = /^\s*(\d+(?:\.\d+)?|\.\d+)(?:\/(\d+))?\s*(["″%])(?:\s*\/\s*(?:FT|'|′))?\s*$/i.exec(slopeLabel ?? edge?.slope ?? "");
   if (!m) return null;
   const v = Number(m[1]) / Number(m[2] ?? 1);
   return m[3] === "%" ? (v / 100) * 12 : v;
-}
-
-/** What a drawn drain is: the building drain, a floor's horizontal branch, or a stack of so many branch intervals. */
-type DrainRole = { readonly kind: "building_drain" } | { readonly kind: "branch" } | { readonly kind: "stack"; readonly intervals: number };
-
-/** IPC 202: a branch interval is 8 ft (2438 mm) or more of stack between horizontal branch connections, measured down from the highest. */
-const BRANCH_INTERVAL_MM = 2438;
-
-function branchIntervals(branchHeightsMm: readonly number[]): number {
-  let intervals = 0;
-  let from: number | null = null;
-  for (const z of [...branchHeightsMm].sort((a, b) => b - a)) {
-    if (from !== null && from - z < BRANCH_INTERVAL_MM - 1) continue;
-    if (from !== null) intervals += 1;
-    from = z;
-  }
-  return intervals;
-}
-
-/** The table row for a drawn size. A metric size's inches are rounded (DN 65 is 2.56 in.), so the match allows 6%. */
-function rowOfSize<R extends { readonly nominalIn: number }>(rows: readonly R[], nominalIn: number): R | undefined {
-  return rows.find((r) => Math.abs(r.nominalIn - nominalIn) <= r.nominalIn * 0.06);
-}
-
-/**
- * The most fixture units a drain of this size may carry (IPC 2021 Tables 710.1(1) and 710.1(2)).
- * `too_flat`: the table allows this size only at a steeper slope. Null: the size isn't in the
- * table or the slope isn't known, so there is nothing to print.
- */
-function drainCapacityDfu(nominalIn: number, slopeInPerFt: number | null, role: DrainRole): number | "too_flat" | null {
-  if (!(nominalIn > 0)) return null;
-  if (role.kind === "building_drain") {
-    const row = rowOfSize(ipcTables.TABLE_710_1_1, nominalIn);
-    if (!row || slopeInPerFt === null) return null;
-    return gravityDrainCapacity(IPC_BUILDING_DRAIN_CAPACITY, row.nominalIn, slopeInPerFt).maxDfu ?? "too_flat";
-  }
-  const row = rowOfSize(ipcTables.TABLE_710_1_2, nominalIn);
-  if (!row) return null;
-  if (role.kind === "branch") return row.branch;
-  return role.intervals > 3 ? row.stackOver3 : row.stackUpTo3;
 }
 
 function formatLoadOrCapacity(n: number, service: string, showCapacity: boolean, edge: DiagramEdge | undefined, sizeLabel: string | undefined, slopeLabel: string | undefined, role: DrainRole): string {
@@ -650,6 +608,9 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
       return n.children.some((c) => subtreeHasUpperFixture(c));
     };
 
+    // The base segment carries the combined load. An outlet on the same floor
+    // describes the horizontal branch, regardless of the order of the tees.
+    const stackBase = new Map<number, DiagramEdge>();
     const rawFloorInfoByStack = new Map<number, Map<number, FloorSanInfo>>();
     const ensureStackFloor = (stackIdx: number, b: number): FloorSanInfo => {
       let map = rawFloorInfoByStack.get(stackIdx);
@@ -760,10 +721,13 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
             stackOrderMap.set(branchStack, stackOrderMap.size);
           }
 
-          const firstKid = s.children[0]!;
-          const tb = band(firstKid);
-          if (firstKid.feed) {
-            const info = ensureStackFloor(Math.max(0, branchStack), tb);
+          if (branchStack >= 0 && !stackBase.has(branchStack)) {
+            const up = s.children.find((c) => c.service !== "vent" && band(c) < b && c.role === "branch");
+            if (up?.feed) stackBase.set(branchStack, up.feed);
+          }
+          const firstKid = s.children.find((c) => c.service !== "vent" && band(c) === b && c.feed);
+          if (firstKid?.feed) {
+            const info = ensureStackFloor(Math.max(0, branchStack), b);
             if (!info.edge) info.edge = firstKid.feed;
             if (!info.size && firstKid.feed.label) info.size = firstKid.feed.label;
             if (!info.slope && firstKid.feed.slope) info.slope = firstKid.feed.slope;
@@ -1306,19 +1270,19 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
       if (sanStackX !== null && wing.upperBands.length > 0) {
         const topSanBand = wing.upperBands[wing.upperBands.length - 1]!;
         const yTop = sanBranchY(topSanBand);
-        const stackInfo = wing.sanFloorInfo.get(topSanBand);
+        const stackEdge = stackBase.get(wing.stackIndex);
         const stackLoad = wing.upperBands.reduce((acc, b) => acc + (wing.sanFloorInfo.get(b)?.loadNum ?? 0), 0);
         const intervals = branchIntervals(wing.upperBands.flatMap((b) => effectiveLevels[b]?.elevationMm ?? []));
         const stackId = isMultiStack ? `${drainRoot.id}:stack:${wi + 1}` : `${drainRoot.id}:stack`;
-        const stackSeg = pipeSeg(stackId, wing.label ? `Soil Stack ${wing.label}` : "Soil Stack", stackInfo?.edge, { x: sanStackX, y: yTop }, { x: sanStackX, y: mainY }, dm.dashed, dm.weight, dm.code);
+        const stackSeg = pipeSeg(stackId, wing.label ? `Soil Stack ${wing.label}` : "Soil Stack", stackEdge, { x: sanStackX, y: yTop }, { x: sanStackX, y: mainY }, dm.dashed, dm.weight, dm.code);
         if (!dm.dashed) drawWyeSweep(items, sanStackX, mainY, 1, stackId);
         const stackLbl = [
           wing.label ? wing.label : "",
-          showSize && stackInfo?.size ? `${stackInfo.size} ${dm.code}` : "",
+          showSize && stackEdge?.label ? `${stackEdge.label} ${dm.code}` : "",
           // Name it a stack, as the vent stack is ("3\" V STACK"), so the soil stack reads as one on the riser.
           "STACK",
           (showLoad || showCapacity) && stackLoad > 0
-            ? formatLoadOrCapacity(stackLoad, drainRoot.service, showCapacity, stackInfo?.edge, stackInfo?.size, stackInfo?.slope, { kind: "stack", intervals })
+            ? formatLoadOrCapacity(stackLoad, drainRoot.service, showCapacity, stackEdge, stackEdge?.label, stackEdge?.slope, { kind: "stack", intervals })
             : "",
         ].filter(Boolean);
         if (stackLbl.length > 0) {
