@@ -248,6 +248,21 @@ describe("examples: every showcase script runs through the core tools", () => {
     ]) }]);
   }, 120_000);
 
+  it("after-hours-walk adds both hall views beside the existing reception walks on G-450", async () => {
+    const start = freshShowcase();
+    const { model } = await runExample(KIT_EXAMPLE_SOURCES["after-hours-walk"] ?? "", { repoRoot: REPO_ROOT, start });
+    for (const id of ["view-g450-walk-day", "view-g450-walk-after-hours"]) {
+      expect(start.elements[id]?.kind).toBe("view");
+      expect(model.elements[id]).toEqual(start.elements[id]);
+    }
+    const added = ofKind(model, "view").filter((v) => !start.elements[v.id]);
+    const walk = (name: string) => added.find((v) => v.kind === "view" && v.name === name);
+    expect(walk("Hall walk, daytime")).toMatchObject({ props: { atmosphere: { lightingPreset: "afternoon", localTimeHours: 15.5 } } });
+    expect(walk("Hall walk, after hours")).toMatchObject({ props: {
+      atmosphere: { lightingPreset: "night", darkness: 0.9, fog: { visibilityMm: 9000 }, flashlight: { on: true } },
+    } });
+  }, 120_000);
+
   it("room-heat-gains with showcase states the heat of two rooms, and load-assumptions reads it back", async () => {
     const example = (name: string, start: ModelState) => runExample(KIT_EXAMPLE_SOURCES[name] ?? "", { repoRoot: REPO_ROOT, start });
     const set = await example("room-heat-gains", freshShowcase());
@@ -1077,7 +1092,7 @@ describe("examples: every showcase script runs through the core tools", () => {
     const result = await runExample(KIT_EXAMPLE_SOURCES["school-ventilation"] ?? "", {
       repoRoot: REPO_ROOT, start: freshShowcase(),
     });
-    const [uses, asDrawn, raised, balance] = result.report as readonly { label: string; value: unknown }[];
+    const [uses, asDrawn, raised, oneAirflow, withHeating, balance] = result.report as readonly { label: string; value: unknown }[];
     expect(uses).toMatchObject({ label: "Education space uses" });
     expect(uses?.value).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: "classroom_5_8", peoplePer1000Ft2: 25, outdoorAirCfmPerPerson: 10, outdoorAirCfmPerFt2: 0.12, exhaustCfmPerFt2: null, recirculationLimit: null }),
@@ -1087,6 +1102,9 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(asDrawn).toMatchObject({ label: "Recirculation as drawn", value: { status: "over", groups: [{ suppliedCfm: 1500, exhaustCfm: 700, returnedCfm: 800, within: false }] } });
     expect((asDrawn?.value as { warnings: string[] }).warnings.join(" ")).toContain("up to 10.8% of its supply air can be air recirculated from S102 ART ROOM; the limit is 10%");
     expect(raised).toMatchObject({ label: "Recirculation with the fan raised", value: { status: "within", groups: [{ exhaustCfm: 900, returnedCfm: 600, within: true }], warnings: [] } });
+    // 2,500 cfm covers the gym's need with cool supply air only. A heating airflow of its own settles the other.
+    expect(oneAirflow?.value).toMatchObject({ verdict: "unknown", heating: null });
+    expect(withHeating?.value).toMatchObject({ verdict: "meets", heating: { outdoorAirCfm: 3000, comparison: "meets" } });
     expect(balance).toMatchObject({ label: "Art room air balance", value: { zones: [{ zoneId: "zone-m306-art" }] } });
     expect(result.model.elements["m306-ef-s1"]).toMatchObject({ values: { exhaust_cfm: 900 } });
     expect(result.model.elements["sp-m306-art"]).toMatchObject({ kind: "space", number: "S102", use: { useId: "art_classroom" } });
@@ -2576,7 +2594,7 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     type Out = { findings?: { severity: string; elements: string[]; message: string }[]; ibc?: string[]; landing60in?: string[]; linkedDoors?: number; parameters?: { name: string; value: unknown }[] };
     const r = await run("door-clearance-mep");
     const out = (r.report?.find((x) => x.label === "Door clearance")?.value ?? {}) as Out;
-    expect(r.label).toMatch(/^Door DC-1: [1-9]\d* clearance finding\(s\) on the drain stack and one on the low beam\. Overhead pipe and sink clear$/);
+    expect(r.label).toMatch(/^Door DC-1: [1-9]\d* clearance finding\(s\) on the drain stack and one on the low beam\. Overhead pipe, sink and the door's own hardware clear$/);
     const beam = ofKind(r.model, "beam").find((b) => b.kind === "beam" && b.values?.mark === "DC-B1");
     expect(beam).toBeDefined();
     expect(out.findings?.some(f => f.elements.includes(beam!.id))).toBe(true);
@@ -2913,17 +2931,19 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
 
   it("hvac-zone-map: the ducted split is one air loop with a terminal per room, the PTAC and the VPAK follow their stated heating, and the roof takes a roof type", async () => {
     const r = await run("hvac-zone-map");
-    type Row = { unit: string; object: string; zones: string[]; controlZone?: string; controlZoneBasis?: string; heating?: string; capacity?: string; airflow?: string; efficiency?: string; terminals?: string[] };
+    type Row = { unit: string; object: string; zones: string[]; controlZone?: string; controlZoneBasis?: string; controlZoneDetail?: string; heating?: string; capacity?: string; airflow?: string; efficiency?: string; terminals?: string[] };
     const rows = r.report?.find((x) => x.label === "HVAC units in the energy model")?.value as Row[];
     const zoneOf = (number: string) => expect.stringMatching(new RegExp(`_${ofKind(r.model, "space").find((sp) => field<string>(sp, "number") === number)?.id ?? "none"}$`));
     const byUnit = Object.fromEntries(rows.map((row) => [row.unit, row]));
     expect(Object.keys(byUnit).sort()).toEqual(["AHU-1", "PTAC-1", "VPAK-1"]);
-    // AHU-1: one unitary system for Living and Bedroom, controlled from the larger room, hard-sized from its ratings.
+    // AHU-1: one unitary system for Living and Bedroom, hard-sized from its ratings.
     expect(byUnit["AHU-1"]).toMatchObject({
       object: "AirLoopHVAC:UnitarySystem",
       zones: [zoneOf("101"), zoneOf("102")],
-      controlZone: zoneOf("101"),
-      controlZoneBasis: "largest_floor_area",
+      // The bedroom's sensor is linked to it. The larger living room's thermostat runs a radiant panel.
+      controlZone: zoneOf("102"),
+      controlZoneBasis: "thermostat",
+      controlZoneDetail: "room temperature sensor TS-1 is linked to it",
       heating: "heat_pump",
       capacity: "product_data",
       airflow: "product_data",

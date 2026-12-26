@@ -4,7 +4,7 @@ import { cappedElementIds, stringifyToolJson } from "../answers";
 import { createHash, randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { withTypeInstances, DEFAULT_SETTINGS, DISCARD_ON_MAIN, branchApprovalsOf, MAIN_LINE_ID, MAX_EDIT_BATCH_STEPS, assistantSelectionContextSchema, branchAcceptsEdits, commandSchema, parseBranchModelId, modelSetupHostPacks, canonicalJson, checkAssistantSelection, draftElements, elementCount, elementLevel, elementValues, executeCommand, gatedRecordFeatures, HOST_VOID_POINT, hostedIds, inInterest, isDeterminationRecord, orphanedMarkups, markupOwnerWarning, elementsOfKind, partitionOf, recordsOfKinds, renameLevelReferences, slabCutKinds, summarizeMergeConflicts, surfaceBoundPlacement, timedWork, withUpgradePolicy, type AssistantSelectionContext, type BimElement, type BranchBase, type BranchRef, type Command, type LinkedSurfaceSource, type MergeConflict, type ModelState } from "@permitzip/bim-kernel";
+import { withTypeInstances, DEFAULT_SETTINGS, DISCARD_ON_MAIN, branchApprovalsOf, MAIN_LINE_ID, MAX_EDIT_BATCH_STEPS, assistantSelectionContextSchema, branchAcceptsEdits, commandSchema, parseBranchModelId, modelSetupHostPacks, canonicalJson, checkAssistantSelection, draftElements, elementCount, elementLevel, elementValues, executeCommand, gatedRecordFeatures, HOST_VOID_POINT, hostedIds, inInterest, isDeterminationRecord, orphanedMarkups, markupOwnerWarning, elementsOfKind, partitionOf, partWithoutPictures, picturesLeftWords, recordsOfKinds, renameLevelReferences, slabCutKinds, summarizeMergeConflicts, surfaceBoundPlacement, timedWork, withUpgradePolicy, type AssistantSelectionContext, type BimElement, type BranchBase, type BranchRef, type Command, type LinkedSurfaceSource, type MergeConflict, type ModelState } from "@permitzip/bim-kernel";
 import { renderNeedsLinked3d } from "./render-images";
 import { contentHashOf, makeItem, scriptItemSchema, scriptReadsSchema, type ScriptItem, type ScriptReads } from "@permitzip/bim-library";
 import { installedFirstPartyPacks, activePackSet, PackSet, withModelStatePacks, withPackSet } from "@permitzip/bim-kernel/packs";
@@ -65,6 +65,7 @@ import {
   kitTopic,
   consequencePreview,
   discoveryTopic,
+  hitTypes,
   searchHits,
   runFailureWords,
   scriptAddOnReads,
@@ -1003,8 +1004,8 @@ async function scriptReadSlice(
 const MAX_SLICE_LINKED_SOURCES = 32;
 const MAX_SLICE_LINKED_ELEMENTS = 20_000;
 // A render option such as { linkedModels: false } does not read ctx.model.linkedModels().
-const LINKED_SCRIPT_USAGE_RE = /\b(?:linkedModels(?!\s*:)|linkedWalls|linkedOpenings|linkedSpaces|linkedElements|snapToLinkedWall|surfacesAt|thermalShellFromLink)\b|\bchecks\s*\.\s*(?:clashes|clashReport|doorClearance)\b/;
-const NO_LINKED_GEOMETRY = "This host does not provide linked geometry to scripts. Linked obstacles were not checked. Verify references in the editor.";
+const LINKED_SCRIPT_USAGE_RE = /\b(?:linkedModels(?!\s*:)|linkedWalls|linkedOpenings|linkedSpaces|linkedElements|snapToLinkedWall|surfacesAt|thermalShellFromLink)\b|\bchecks\s*\.\s*(?:clashes|clashReport|doorClearance|buildingCode)\b/;
+const NO_LINKED_GEOMETRY = "This host does not provide linked geometry to scripts. Linked objects were not checked. Verify references in the editor.";
 /** A script that reads `branches.list` / `branches.current` (or a `proposal`) sees each branch's open merge proposal and its checks. */
 const PROPOSALS_SCRIPT_USAGE_RE = /\b(?:branches|proposal)\b/;
 const PRIORITY_LINKED_KINDS: ReadonlySet<string> = new Set([
@@ -1023,6 +1024,9 @@ const PRIORITY_LINKED_KINDS: ReadonlySet<string> = new Set([
   "opening",
 ]);
 
+/** Few, and a check that says they weren't checked has to see them, so they are never cut for walls. */
+const LINKED_STAIR_RE = /^IFCSTAIR(?:FLIGHT)?$/i;
+
 export function boundLinkedSources(sources: readonly LinkedSurfaceSource[]): readonly LinkedSurfaceSource[] {
   const limited = sources.slice(0, MAX_SLICE_LINKED_SOURCES);
   let total = 0;
@@ -1030,16 +1034,18 @@ export function boundLinkedSources(sources: readonly LinkedSurfaceSource[]): rea
   if (total <= MAX_SLICE_LINKED_ELEMENTS) return limited;
   // Partition in one scan. Allocate priority obstacles before low-priority elements.
   const buckets = limited.map((s) => {
+    const stairs: LinkedSurfaceSource["elements"][number][] = [];
     const primary: LinkedSurfaceSource["elements"][number][] = [];
     const rest: LinkedSurfaceSource["elements"][number][] = [];
     for (const e of s.elements) {
-      if (PRIORITY_LINKED_KINDS.has(e.kind.trim().toLowerCase())) primary.push(e);
+      if (LINKED_STAIR_RE.test(e.ifcClass)) stairs.push(e);
+      else if (PRIORITY_LINKED_KINDS.has(e.kind.trim().toLowerCase())) primary.push(e);
       else rest.push(e);
     }
-    return { source: s, primary, rest, kept: [] as LinkedSurfaceSource["elements"][number][] };
+    return { source: s, stairs, primary, rest, kept: [] as LinkedSurfaceSource["elements"][number][] };
   });
   let remaining = MAX_SLICE_LINKED_ELEMENTS;
-  for (const tier of ["primary", "rest"] as const) {
+  for (const tier of ["stairs", "primary", "rest"] as const) {
     if (remaining <= 0) break;
     // Assign smaller models first so their unused shares are redistributed.
     // Sort a copy of at most 32 buckets, keeping the output in source order.
@@ -2243,7 +2249,7 @@ function referenceDetailBody(args: ReferenceLookup, programmable: boolean, reser
   }
   if (args.search) {
     const hits = searchHits(args.search, programmable, reservedBytes);
-    return { search: args.search, hits, ...(hits.length === 0 ? { message: "Nothing on that topic. Try a shorter word (wall, run, part, sheet) or ask for the index (no arguments)." } : {}) };
+    return { search: args.search, hits, ...(programmable ? {} : hitTypes(hits)), ...(hits.length === 0 ? { message: "Nothing on that topic. Try a shorter word (wall, run, part, sheet) or ask for the index (no arguments)." } : {}) };
   }
   return null;
 }
@@ -3695,7 +3701,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
           const coverage = linkedSliceCoverage(run);
           const linkedNote = [
             run.linkedNote ?? got.linkedNote,
-            coverage ? "The in-script linked model slice is partial. Linked queries and in-script clash checks may miss obstacles." : undefined,
+            coverage ? "The in-script linked model slice is partial. Linked queries and in-script clash checks may miss obstacles, and building code checks may miss stairs." : undefined,
           ].filter(Boolean).join(" ");
           const extraMeta: Record<string, unknown> = {
             ...(renderedImages.length > 0
@@ -4801,12 +4807,13 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
           values, saveAs: resolved.script.saved ? null : args.save_as,
         });
         const advisoryWarnings = got.check.kind === "part_types" ? got.check.types.flatMap((t) => t.warnings.map((w) => `${t.typeId}: ${w}`)) : [];
+        const picturesLeft = picturesLeftWords(got.output.types.reduce((n, t) => n + partWithoutPictures(t.definition).pictures, 0));
         const warningSuffix = advisoryWarnings.length > 0 ? ` (${advisoryWarnings.length} advisory connector warning${advisoryWarnings.length === 1 ? "" : "s"})` : "";
         const declined = await gate(helpers, server, extra, {
           tool: SCRIPT_SAVE_PART_TYPE_TOOL,
           projectId: args.project_id,
           ...(partTarget.model_id ? { modelId: partTarget.model_id } : {}),
-          summary: `save ${parts.length} part type${parts.length === 1 ? "" : "s"} (${parts.map((p) => p.name).join(", ")}) and the script version to the library${warningSuffix}${requestedExports.length ? ` and export ${requestedExports.length} file(s)` : ""}`,
+          summary: `save ${parts.length} part type${parts.length === 1 ? "" : "s"} (${parts.map((p) => p.name).join(", ")}) and the script version to the library${warningSuffix}${requestedExports.length ? ` and export ${requestedExports.length} file(s)` : ""}${picturesLeft && `.${picturesLeft}`}`,
           outputEvidence: { baseRevision: run.slice.revision, previewHash, outputHash: got.hash },
           ...(requestedExports.length ? { exportDetails: describeScriptExports(requestedExports) } : {}),
           ...(advisoryWarnings.length > 0 ? { reasons: advisoryWarnings.slice(0, MAX_FINDINGS) } : {}),
@@ -4874,7 +4881,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
           parts: saved.map((s, i) => ({ type_id: items[i]?.key, result: s.status, ...(s.status === "saved" ? { revision: s.summary.revision, because: s.because } : s.status === "refused" ? { message: s.message } : { revision: s.revision }) })),
           ...(advisoryWarnings.length > 0 ? { warnings: advisoryWarnings.slice(0, MAX_FINDINGS) } : {}),
           ...files,
-          message: `${saved.filter((s) => s.status === "saved").length} part type(s) saved to the firm library, ${saved.filter((s) => s.status === "up_to_date").length} already up to date.${scriptSave ? " Other agents can run the script only after a person approves this version." : ""}`,
+          message: `${saved.filter((s) => s.status === "saved").length} part type(s) saved to the firm library, ${saved.filter((s) => s.status === "up_to_date").length} already up to date.${scriptSave ? " Other agents can run the script only after a person approves this version." : ""}${picturesLeft}`,
         });
       } catch (err) {
         if (err instanceof ScriptToolRefusal || err instanceof ScriptOutputError) return json({ status: "refused", message: err.message, nothing_changed: true });

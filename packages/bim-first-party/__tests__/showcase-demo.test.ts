@@ -20,7 +20,7 @@ import { COLUMN_RESECTION_IDS } from "../src/seed/showcase-column-resection";
 import { OWN_SECTION_IDS } from "../src/seed/showcase-own-sections";
 import { SHELL_CROSSINGS_IDS } from "../src/seed/showcase-shell-crossings";
 import { STUD_SPACE_IDS } from "../src/seed/showcase-stud-space";
-import { buildSheetSceneFor, builtinFormTemplate, evaluateFormSchedule, hostedPipeLayout, hostedSlidePlan, straightPiece, openEndsOf, projectIssueVariant, sheetProof, buildViewScene, calloutHead, ceilingGridCellCenter, checkDetailView, clipSegment, columnVerticalSpan, documentIndex, elementValues, frameForViewport, openingCutOf, openingKeepOutZones, hostVoidsOf, evaluateDiagram, orphanedFittingReason, paperTextWidth, planAutoPartMarks, pointInPolygon, resolveElementMaterial, resolveSymbol, resolveViewProps, sceneToSvg, scheduleV2Paper, sheetPaper, sheetViewports, tagLines, TILE_2FT_MM, TILE_4FT_MM, unitSystemOf, validateModel, visiblePlanParts, visibleViewLevelElements } from "@permitzip/bim-kernel";
+import { asElementId, buildSheetSceneFor, builtinFormTemplate, evaluateFormSchedule, hostedPipeLayout, hostedSlidePlan, straightPiece, openEndsOf, projectIssueVariant, sheetProof, buildViewScene, calloutHead, ceilingGridCellCenter, checkDetailView, clipSegment, columnVerticalSpan, documentIndex, elementValues, frameForViewport, openingCutOf, openingKeepOutZones, hostVoidsOf, evaluateDiagram, orphanedFittingReason, paperTextWidth, planAutoPartMarks, pointInPolygon, resolveElementMaterial, resolveSymbol, resolveViewProps, sceneToSvg, scheduleV2Paper, sheetPaper, sheetViewports, sliceModel, tagLines, TILE_2FT_MM, TILE_4FT_MM, unitSystemOf, validateModel, visiblePlanParts, visibleViewLevelElements } from "@permitzip/bim-kernel";
 import { asRailing, asStair, railingCompliance, railingSpec, stairGeometry, stairLayout } from "@permitzip/bim-pack-architecture";
 import { activeLintRules, DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { decodeFeatureLineRecord } from "@permitzip/bim-pack-civil";
@@ -55,16 +55,26 @@ import { SEQUENCE_PART_IDS } from "../src/seed/showcase-sequence";
 import { FABRIC_DUCT_PART } from "../src/seed/showcase-fabric-duct";
 import { LINED_RETURN_GRILLES } from "../src/seed/showcase-lined-return-sound";
 import { PART_LEVEL_GRILLES } from "../src/seed/showcase-part-level";
+import { POWERED_ROOM } from "../src/seed/showcase-powered-room";
 import { SMALL_AIR_TERMINALS_PART_IDS } from "../src/seed/showcase-small-air-terminals";
 import { AIRFLOW_GRILLES, AIRFLOW_SYSTEM } from "../src/seed/showcase-air-terminal-airflow";
 import { NECK_SWAP_GRILLES } from "../src/seed/showcase-terminal-neck-swap";
 import { codeOfRecordCalcBasis, supportedCodeOfRecordEditionOf } from "@permitzip/bim-calc";
-import { avatarOf, codesOfRecord, driveOf, playInteractions, projectJurisdiction, commandSchema, highestRoofTopAt, technicalRoomFitSchedule } from "@permitzip/bim-kernel";
+import { avatarOf, codesOfRecord, driveOf, effectLinksOf, EffectRun, PartPlay, partTypeDefinitionSchema, playInteractions, projectJurisdiction, commandSchema, highestRoofTopAt, simulateWalkGame, technicalRoomFitSchedule, view3dShownElements } from "@permitzip/bim-kernel";
 import { SHOWCASE_TECHNICAL_ROOM_FIT } from "../src/seed/showcase-technical-room";
 
 describe("createShowcaseDemoModel", () => {
   const model = createShowcaseDemoModel("showcase-test");
   const active = elementValues(model.elements).filter((el) => !("deleted" in el && el.deleted));
+
+  it("holds only part types that a script or a command could save", () => {
+    const refused = active.flatMap((el) => {
+      if (el.kind !== "part_type") return [];
+      const saved = partTypeDefinitionSchema.safeParse(el.definition);
+      return saved.success ? [] : [`${el.id}: ${saved.error.issues.map((issue) => `${issue.path.join(".")} ${issue.message}`).join("; ")}`];
+    });
+    expect(refused).toEqual([]);
+  });
 
   it("lists the recorded electrical, plumbing and fuel gas editions and resolves their tables at the project location", () => {
     const place = projectJurisdiction(model.elements);
@@ -789,6 +799,34 @@ describe("createShowcaseDemoModel", () => {
     ]);
   });
 
+  it("checks a visible run against the stored return link when the imported type is on another floor", () => {
+    const floor = sliceModel(model, { areas: [{ level: "Level 1" }] });
+    const part = Object.values(floor.elements).find(el => el.kind === "part" && Object.values(el.links ?? {}).some(link => floor.elements[link.elementId]?.kind === "run_segment"));
+    if (part?.kind !== "part") throw new Error("Missing routed part");
+    const type = model.elements[part.typeId];
+    if (type?.kind !== "part_type") throw new Error("Missing connector type");
+    const typeId = asElementId("imported-upstairs");
+    const imported = { ...part, typeId, provenance: { source: "import" } } as const;
+    const complete = { ...model, elements: { ...model.elements, [part.id]: imported,
+      [typeId]: { ...type, id: typeId, partition: { level: "Level 2", zone: "West", discipline: "architecture" } as const } } };
+    expect(validateModel(complete)).toEqual([]);
+    const slice = sliceModel(complete, { areas: [{ level: "Level 1" }] });
+    expect(slice.elements[typeId]).toBeUndefined();
+    expect(validateModel(slice, "visible-slice")).toEqual([]);
+    expect(validateModel(slice)).toContainEqual(expect.objectContaining({ code: "element_not_found", elementIds: [part.id] }));
+    const broken = { ...slice, elements: { ...slice.elements, [part.id]: { ...imported, links: {} } } };
+    expect(validateModel(broken, "visible-slice")).toContainEqual(expect.objectContaining({ code: "disconnected" }));
+  });
+
+  it.each(["Level 1", "Level 2"])("checks %s without losing links to equipment on the other floor", (level) => {
+    const slice = sliceModel(model, { areas: [{ level }] });
+    // Both floors see the circuit. Only one has the equipment at the other end of the supply duct.
+    expect(slice.elements["ckt-hp-rtu"]).toBeDefined();
+    expect(slice.elements["rtu-1"] !== undefined).toBe(level === "Level 2");
+    expect(slice.elements["sa-main-s1"] !== undefined).toBe(level === "Level 1");
+    expect(validateModel(slice, "visible-slice")).toEqual([]);
+  });
+
   it("passes model validation cleanly with coordinated architecture and MEP elements", () => {
     expect(model.modelId).toBe("showcase-test");
     expect(validateModel(model)).toEqual([]);
@@ -800,8 +838,9 @@ describe("createShowcaseDemoModel", () => {
     expect(count("space")).toBe(22); // 19 parent spaces, the two sub-rooms in 219, and M-309's return plenum.
     expect(count("grid")).toBe(30); // 17, plus S-520's five anchored-footing grid lines and S-530's eight grid-head demonstration lines
     // Three building roofs plus the P-001 vent detail, M-212 wing, A-202 partition,
-    // A-501 cool roof, A-1097 gable roof, A-1110 clay barrel tile gable, the M-307 stand-in roof, A-203's five bays, the one A-204's sloped wall follows and A-205's three.
-    expect(count("architecture.roof")).toBe(19);
+    // A-501 cool roof, A-1097 gable roof, A-1110 clay barrel tile gable, the M-307 stand-in roof, A-203's five bays, the one A-204's
+    // sloped wall follows, A-205's three and the A-1109 gable roof with openings.
+    expect(count("architecture.roof")).toBe(20);
     expect(count("architecture.stair")).toBe(1);
     expect(count("part")).toBeGreaterThanOrEqual(70);
     expect(count("run_segment")).toBeGreaterThanOrEqual(45);
@@ -1183,6 +1222,7 @@ describe("createShowcaseDemoModel", () => {
       "A-1103",
       "A-1104",
       "A-1105",
+      "A-1109",
       "A-1110",
       "A-151",
       "A-201",
@@ -1246,7 +1286,12 @@ describe("createShowcaseDemoModel", () => {
       "G-440",
       "G-441",
       "G-442",
+      "G-443",
       "G-444",
+      "G-445",
+      "G-446",
+      "G-447",
+      "G-450",
       "G-700",
       "G-704",
       "G-705",
@@ -1277,6 +1322,7 @@ describe("createShowcaseDemoModel", () => {
       "G-921",
       "G-922",
       "G-923",
+      "G-924",
       "M-101",
       "M-152",
       "M-201",
@@ -1476,12 +1522,72 @@ describe("createShowcaseDemoModel", () => {
           const type = part?.kind === "part" ? model.elements[part.typeId] : undefined;
           expect(type?.kind === "part_type" ? avatarOf(type.definition)?.motions?.map((m) => m.when) : []).toEqual(["still", "walk", "crouch", "air", ...(id === "dragon" ? [] : ["use"])]);
         }
-      } else if (sh.number === "G-444") {
-        // The warehouse, in 3D and in plan. The forklift can be driven while walking, and works its forks and mast. The ladder can be climbed.
+      } else if (sh.number === "G-443") {
+        // The dinner service: everything it names is in the model, NPCs get dinner out on time, and its rules work.
         const svg = sceneToSvg(scene);
-        for (const mark of ["TRUCK-1", "RACK-1", "RACK-6", "LOAD-1", "DECK-1", "LADDER-1"]) expect(svg).toContain(mark);
+        for (const mark of ["RANGE-1", "PASS-1", "TABLE-2"]) expect(svg).toContain(mark);
+        const view = model.elements["view-g443-walk-game"];
+        const game = view?.kind === "view" ? view.props?.walkGame : undefined;
+        if (!game || view?.kind !== "view") throw new Error("G-443 should hold a game");
+        // The restaurant is far from the building, so the view needs its own crop to print anything: a floor, a wall with its door, and ten parts.
+        expect(view3dShownElements(model, view)).toHaveLength(13);
+        const played = simulateWalkGame(game, model.elements);
+        expect(played).toMatchObject({ phase: "complete", missing: [], objectives: (game.objectives ?? []).map(({ id }) => ({ id, state: "done", late: false })), penalties: [{ times: 0 }, { times: 0 }] });
+        expect(played.log.filter((e) => e.type === "say").map((e) => e.text)).toEqual(expect.arrayContaining(["Welcome in", "Order up!"]));
+        // The cabinet and the ordinary back door open only for whoever carries the key.
+        const open = (["wine", "back-door"] as const).map((part) => ({ kind: "use", part, interaction: "door", state: "Open" }) as const);
+        const tries = [open, [{ kind: "pick", part: "key" } as const, ...open]].map((server) => simulateWalkGame(game, model.elements, { maxSeconds: 60, people: { server } }));
+        expect(tries.map((t) => [t.counters[0]?.value, t.log.some((e) => e.type === "say" && e.text === "The bread is here")])).toEqual([[0, false], [1, true]]);
+      } else if (sh.number === "G-444") {
+        // The warehouse, in 3D and in plan. The forklift can be driven while walking, and works its forks and mast. The ladder, the wall and the pole can be climbed.
+        const svg = sceneToSvg(scene);
+        for (const mark of ["TRUCK-1", "RACK-1", "RACK-6", "LOAD-1", "DECK-1", "LADDER-1", "WALL-1", "POLE-1"]) expect(svg).toContain(mark);
         const type = model.elements["showcase-drive-truck-type"];
-        expect(type?.kind === "part_type" ? driveOf(type.definition)?.controls?.map((c) => c.param) : null).toEqual(["lift", "tilt"]);
+        expect(type?.kind === "part_type" ? driveOf(type.definition) : null).toMatchObject({ controls: [{ param: "lift" }, { param: "tilt" }], steered: "steer", grips: { left: { body: "steering" }, right: { body: "steering" } } });
+      } else if (sh.number === "G-446") {
+        // The yard, in 3D and in plan. The lift's driver stands on its deck and holds its controls, and its wheels turn and steer.
+        const svg = sceneToSvg(scene);
+        for (const mark of ["LIFT-1", "LIFT-2", "MEZZ-1", "CALL-1", "DOCK-1"]) expect(svg).toContain(mark);
+        const type = model.elements["showcase-vehicle-lift-type"];
+        const drive = type?.kind === "part_type" ? driveOf(type.definition) : null;
+        expect(drive?.controls?.map((c) => c.param)).toEqual(["raise", "extend"]);
+        expect(drive).toMatchObject({ rolled: "rolled", steered: "steer", seatBody: "deck", standing: true, grips: { left: { kind: "bar" }, right: { kind: "bar" } } });
+      } else if (sh.number === "G-447") {
+        // A room that works as it is wired: its switch, its breakers and its thermostat, read from the model's own links.
+        const svg = sceneToSvg(scene);
+        for (const mark of ["PWR-P1", "PWR-S1", "PWR-D1", "PWR-F1", "PWR-I1"]) expect(svg).toContain(mark);
+        const { uses, graph } = effectLinksOf(model.elements);
+        const run = new EffectRun(graph);
+        const play = new PartPlay((id) => {
+          const el = model.elements[id];
+          const type = el?.kind === "part" ? model.elements[el.typeId] : undefined;
+          return el?.kind === "part" && type?.kind === "part_type" ? { definition: type.definition, values: el.values, uses: uses.usesOf(id) } : null;
+        }, () => uses.ids());
+        play.connect(run);
+        const { panel, wallSwitch, thermostat, door, flag, fan, lights, nightLight } = POWERED_ROOM;
+        const lit = () => [lights[0], nightLight].map((id) => run.isRunning(id));
+        play.use(wallSwitch, "toggle");
+        expect(lit()).toEqual([false, true]);
+        play.use(wallSwitch, "toggle");
+        play.use(thermostat, "thermostat");
+        expect(run.isRunning(fan)).toBe(true);
+        // The flag follows the door, which moves only with its circuit on.
+        play.use(panel, "ckt_3");
+        expect([play.use(door, "slide"), run.without(door), run.isRunning(fan), run.isRunning(flag)]).toEqual([false, "No power", true, false]);
+        play.use(panel, "ckt_3");
+        play.use(door, "slide");
+        expect(run.isRunning(flag)).toBe(true);
+        play.use(panel, "main");
+        expect([...lit(), run.isRunning(fan)]).toEqual([false, false, false]);
+      } else if (sh.number === "G-450") {
+        // One spot with two looks. Each is on its view, and the sheet says what it is set to.
+        const lookOf = (id: string) => { const view = model.elements[id]; return view?.kind === "view" ? view.props?.atmosphere : undefined; };
+        expect(lookOf("view-g450-walk-day")).toMatchObject({ lightingPreset: "afternoon", localTimeHours: 15.5 });
+        expect(lookOf("view-g450-walk-after-hours")).toMatchObject({ darkness: 0.9, emitterColorTempK: 2700, fog: { visibilityMm: 9000 }, flashlight: { on: true } });
+        const labels = sceneToSvg(scene).replace(/\u00a0/g, " ");
+        expect(labels).toContain("Fog: see 9 m");
+        // W only moves the camera. The flashlight needs the first-person Walk control.
+        expect(labels).toContain("choose Walk");
       } else if (sh.number === "A-1076") {
         const voids = hostVoidsOf(model.elements, "showcase-sill-wall");
         const verticalExtents = (id: string) => {
@@ -1646,6 +1752,12 @@ describe("createShowcaseDemoModel", () => {
         const text = sceneToSvg(scene).replace(/\u00a0/g, " ");
         expect(text).toContain("NAME IN THE FILE");
         expect(text).toContain("Floor:Concrete 200:9000");
+      } else if (sh.number === "G-924") {
+        // Our stair passes at two of the three stages; the linked one is not checked at two of them, never passed.
+        expect(scene.primitives.length).toBeGreaterThan(30);
+        const text = sceneToSvg(scene).replace(/\u00a0/g, " ");
+        expect(text.match(/PASS: Stair landing 1/g)).toHaveLength(2);
+        expect(text.match(/UNVERIFIED: 2 linked stair/g)).toHaveLength(2);
       } else if (sh.number === "G-923") {
         // One table of what the advice for a linked element with no properties says, file by file, plus the note: no drawn views.
         expect(scene.primitives.length).toBeGreaterThan(50);

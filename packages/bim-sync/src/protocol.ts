@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { actorSchema, commandRequestSchema, interestSchema, type BimElement, type Connection, type Interest } from "@permitzip/bim-kernel";
+import { actorSchema, commandRequestSchema, driveControlValuesSchema, driveFloorSchema, drivePoseSchema, interestSchema, WALK_USE_MAX_CHARS, type BimElement, type Connection, type Interest } from "@permitzip/bim-kernel";
 import { protocolSchema, type Protocol } from "./protocol-version";
 import { scheduleClientMessageSchemas, type ScheduleServerMessage } from "./schedules/protocol";
 import { branchClientMessageSchemas, type BranchServerMessage } from "./branches/protocol";
@@ -11,10 +11,21 @@ import { meetingClientMessageSchema, type MeetingServerMessage } from "./meeting
 /** The names a walk action had before anything could be used by any add-on. A new reader still takes them, with the limits they had. */
 const OLD_WALK_KINDS = ["door", "thermostat", "part"] as const;
 
-const walkUse = { id: z.string().trim().min(1).max(200), use: z.string().min(1).max(200), value: z.number().finite() };
+const walkUse = { id: z.string().trim().min(1).max(200), use: z.string().min(1).max(WALK_USE_MAX_CHARS), value: z.number().finite() };
 
-/** Where one thing stands, for someone who joins a walk after it was used. */
-const walkStateSchema = z.object(walkUse);
+/**
+ * Where one thing stands: everything used so far, for someone who joins a walk
+ * later, and what a person drives, with each pose they send.
+ */
+const walkStateSchema = z.object({
+  ...walkUse,
+  /**
+   * A part to drive: where it is, measured from where the model has it, the
+   * floor its driver has under it there, and its controls. Its `value` is 1 while the sender is at the wheel, else 0.
+   * The hub lets one walker at a time be there (walk-leases.ts).
+   */
+  drive: z.object({ pose: drivePoseSchema, floor: driveFloorSchema, controls: driveControlValuesSchema.optional() }).optional(),
+});
 export type WalkState = z.infer<typeof walkStateSchema>;
 export const MAX_WALK_STATES = 256;
 
@@ -33,7 +44,7 @@ const walkInteractionSchema = z.object({
   value: walkUse.value,
   seq: z.number().int().nonnegative(),
   /** Where its signal left everything it reaches, so hearing of it twice moves nothing twice. Absent: it reaches nothing, or the sender didn't say. */
-  reached: z.array(walkStateSchema).max(MAX_WALK_STATES).optional(),
+  reached: z.array(z.object(walkUse)).max(MAX_WALK_STATES).optional(),
 }).refine(a => a.kind === undefined ? a.use !== undefined : saidBefore(a.kind, a.use, a.value));
 export type WalkInteraction = z.infer<typeof walkInteractionSchema>;
 
@@ -50,6 +61,31 @@ export function walkUseMessage(use: { readonly id: string; readonly use: string;
   return kind !== undefined && saidBefore(kind, use.use, use.value) ? { kind, ...use, ...told } : { ...use, ...told };
 }
 
+/** The spot a walking person points at, scene metres. `seq` only grows, so hearing of one twice shows it once. */
+const walkPointSchema = z.object({
+  x: z.number().min(-1e8).max(1e8), y: z.number().min(-1e8).max(1e8), z: z.number().min(-1e8).max(1e8),
+  seq: z.number().int().nonnegative(),
+});
+export type WalkPoint = z.infer<typeof walkPointSchema>;
+
+/** The most one update of a round may take, and the most someone who doesn't run it may say about it. */
+export const MAX_WALK_ROUND_CHARS = 32 * 1024;
+export const MAX_WALK_ROUND_ASK_CHARS = 2 * 1024;
+/**
+ * A round that everyone in the walk is in: a saved game being played. The
+ * server hands out who runs it, one person at a time (walk-leases.ts), and
+ * passes on what only they say as `runs`. What is `said` is between the pages:
+ * the server never reads it.
+ */
+const walkRoundSchema = z.object({
+  /** What is being played: the saved view's id. */
+  id: z.string().min(1).max(200),
+  /** The sender runs it, or asks to. Without it, the one who had it lets go. */
+  runs: z.literal(true).optional(),
+  said: z.string().max(MAX_WALK_ROUND_CHARS),
+}).refine((r) => r.runs || r.said.length <= MAX_WALK_ROUND_ASK_CHARS);
+export type WalkRoundMessage = z.infer<typeof walkRoundSchema>;
+
 /** Ephemeral activity: never persisted, never a model edit. */
 export const presenceSchema = z.object({
   actor: actorSchema,
@@ -65,7 +101,11 @@ export const presenceSchema = z.object({
       /** The part type this person wears, by id: never its shape. A reader whose model has no such type draws its own default. */
       avatar: z.string().min(1).max(200).optional().catch(undefined),
       action: walkInteractionSchema.optional(),
-      /** Where everything used so far stands, sent when someone joins. */
+      /** "Look at this", sent once. An older server or page drops it and shows nothing. */
+      point: walkPointSchema.optional().catch(undefined),
+      /** One that is too long or can't be read costs the round's update, never the position. */
+      round: walkRoundSchema.optional().catch(undefined),
+      /** Where everything used so far stands, sent when someone joins. A driver sends the one thing they drive each time. */
       states: z.array(walkStateSchema).max(MAX_WALK_STATES).optional(),
     }).optional() }),
     z.object({
@@ -199,7 +239,8 @@ export type ServerMessage =
       readonly elements: readonly BimElement[];
       readonly connections: readonly Connection[];
     }
-  | { readonly type: "presence"; readonly presence: Presence; readonly connectionId: string }
+  /** `guest`: let in by a link, under a name nobody checked. */
+  | { readonly type: "presence"; readonly presence: Presence; readonly connectionId: string; readonly guest?: true }
   | { readonly type: "left"; readonly connectionId: string }
   | { readonly type: "denied"; readonly reason: string }
   /**

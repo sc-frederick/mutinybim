@@ -73,7 +73,7 @@ check and apply (`bim_run_script` → check → `bim_apply_output`).
 | [`secondary-beam-girder-load-path.ts`](secondary-beam-girder-load-path.ts) | Builds an office deck on two secondary beams, explicitly names their girder supports, and reads transferred reactions and footing totals through `struct.gravity_load_path`. Results are unfactored simple-span gravity loads, not a design check. |
 | [`beam-concrete-volume.ts`](beam-concrete-volume.ts) | Cast-in-place beams, an inverted tee drawn as a plain beam that names its section, and an unsized beam, then a beam concrete schedule (`qto.volume` in cubic yards with a total) read back with `documents.scheduleRows`. The tee is measured by its section, not its box; the unsized beam has no volume. |
 | [`roof-drains.ts`](roof-drains.ts) | A low-slope roof made of four slope zones, each falling 2 percent to one drain. Reads the underside back at the drain and toward each edge. |
-| [`roof-opening.ts`](roof-opening.ts) | Retypes a sloping roof from assembly R1 to R2 with `building.roofType` and `building.setType`, keeping its courtyard opening open. |
+| [`roof-opening.ts`](roof-opening.ts) | Cuts a curb opening in a sloping roof with `building.roofOpening`, then retypes the roof from assembly R1 to R2 with `building.roofType` and `building.setType`. Its courtyard and curb opening stay open. |
 
 ## Run one with an assistant
 

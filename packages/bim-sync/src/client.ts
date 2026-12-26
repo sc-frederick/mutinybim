@@ -144,7 +144,8 @@ export interface SyncClientEvents {
   /** Fired whenever the view changes: confirmed head + local predictions. */
   onView?(view: ModelState, info: { confirmedRevision: number; pending: number }): void;
   onOutcome?(request: CommandRequest, outcome: CommitOutcome, recovered?: boolean): void;
-  onPresence?(connectionId: string, presence: Presence | null): void;
+  /** `guest`: let in by a link under a name nobody checked. */
+  onPresence?(connectionId: string, presence: Presence | null, guest?: boolean): void;
   /** The meeting on this model: how many are in, and (once joined) what happens in it. */
   onMeeting?(message: MeetingServerMessage): void;
   onStatus?(status: ConnectionStatus): void;
@@ -193,13 +194,22 @@ const QUANTITY_DELTA_SERVER_TYPES: readonly QuantityDeltaServerMessage["type"][]
 
 const SERVER_TYPES = new Set<string>(["welcome", "welcome_part", "model_access", "changeset", "outcome", "save_receipt", "head", "advance", "area", "presence", "left", "error", "denied", "unsaved", "unavailable", "branch_state", "meeting", "meeting_status", ...SCHEDULE_SERVER_TYPES, ...BRANCH_SERVER_TYPES, ...MERGE_SERVER_TYPES, ...QUANTITY_DELTA_SERVER_TYPES, ...LINEAGE_SERVER_TYPES]);
 
-/** What an older server can pass on. It refuses a whole message over an action it can't read, and the walker would vanish. */
-function withoutNewWalkUses(activity: Presence["activity"]): Presence["activity"] {
+/** What this server can pass on. An older one refuses a whole message over an action it can't read, and the walker would vanish. */
+function presenceFor(server: Protocol | undefined, activity: Presence["activity"]): Presence["activity"] {
   if (activity.kind !== "idle" || !activity.walk) return activity;
-  const { states: _states, action, ...walk } = activity.walk;
-  if (action?.kind === undefined) return { ...activity, walk };
-  const { reached: _reached, ...said } = action;
-  return { ...activity, walk: { ...walk, action: said } };
+  if (activity.walk.round && !peerHas(server, PROTOCOL_FEATURES.walkRound)) {
+    const { round: _round, ...alone } = activity.walk;
+    return presenceFor(server, { ...activity, walk: alone });
+  }
+  const { states, action, ...walk } = activity.walk;
+  if (!peerHas(server, PROTOCOL_FEATURES.walkUses)) {
+    if (action?.kind === undefined) return { ...activity, walk };
+    const { reached: _reached, ...said } = action;
+    return { ...activity, walk: { ...walk, action: said } };
+  }
+  if (!states || peerHas(server, PROTOCOL_FEATURES.walkDrive)) return activity;
+  const still = states.filter((state) => !state.drive);
+  return { ...activity, walk: { ...walk, ...(action ? { action } : {}), ...(still.length > 0 ? { states: still } : {}) } };
 }
 
 /** Every answer that carries the requestId of the request it answers. */
@@ -840,7 +850,7 @@ export class SyncClient implements SyncAdapter {
       }
       case "presence": {
         const parsed = presenceSchema.safeParse(msg.presence);
-        if (parsed.success && typeof msg.connectionId === "string") this.events.onPresence?.(msg.connectionId, parsed.data);
+        if (parsed.success && typeof msg.connectionId === "string") this.events.onPresence?.(msg.connectionId, parsed.data, msg.guest === true);
         return;
       }
       case "meeting":
@@ -1108,7 +1118,7 @@ export class SyncClient implements SyncAdapter {
   }
 
   publishPresence(activity: Presence["activity"]): void {
-    this.send({ type: "presence", presence: { actor: this.actor, activity: peerHas(this.serverProtocol, PROTOCOL_FEATURES.walkUses) ? activity : withoutNewWalkUses(activity) } });
+    this.send({ type: "presence", presence: { actor: this.actor, activity: presenceFor(this.serverProtocol, activity) } });
   }
 
   dispose(): void {

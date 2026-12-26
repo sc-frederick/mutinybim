@@ -181,9 +181,9 @@ describe("c6x-lint-order", () => {
     // Pin terminal demand, closed linked faces and the full dedicated footprint
     // without changing the historical fixture or relaxing the other fields.
     const expected = WITH_LOST_ANCHOR.map((row): Row => {
-      // A framing part through a roof or an exterior wall, and what stands in a wall's studs.
-      if (row[0] === "clash-hard") return [row[0], row[1], row[2], 6, row[4], row[5]];
-      if (row[0] === "clash-soft") return [row[0], row[1], row[2], 5, row[4], row[5]];
+      // A framing part through a roof or an exterior wall, any part through a roof, and what stands in a wall's studs.
+      if (row[0] === "clash-hard") return [row[0], row[1], row[2], 7, row[4], row[5]];
+      if (row[0] === "clash-soft") return [row[0], row[1], row[2], 6, row[4], row[5]];
       if (row[0] === "clearance-intrusion") return [row[0], row[1], row[2], 3, row[4], "Something inside a part's clearance or an opening's fixed keep-out zone"];
       if (row[0] === "outside-building") return [row[0], row[1], row[2], 6, ["wall", "room", "space"], row[5]];
       if (row[0] === "no-host") return [row[0], row[1], row[2], 3, ["ceiling", "organization"], "A device made for a ceiling, or an air terminal, that is above the ceiling or has no ceiling, slab or roof at its height"];
@@ -273,8 +273,8 @@ describe("c6x-lint-order", () => {
     const rules = activeLintRules();
     const door = rules.filter((r) => ADDED_DOOR_CLEARANCE.includes(r.id));
     expect(door.map((r) => [r.id, r.severity, r.pack, r.version, lintRuleRank(r)])).toEqual([
-      ["architecture.door_clearance", "warning", "architecture", 2, 1296],
-      ["architecture.exterior_door_landing", "error", "architecture", 2, 1296],
+      ["architecture.door_clearance", "warning", "architecture", 3, 1296],
+      ["architecture.exterior_door_landing", "error", "architecture", 3, 1296],
     ]);
     expect(rules.findIndex((r) => r.id === "architecture.stair_arrival")).toBeLessThan(rules.indexOf(door[0]!));
   });

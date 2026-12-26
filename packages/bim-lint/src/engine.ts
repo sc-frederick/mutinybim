@@ -375,6 +375,10 @@ export class LintEngine {
       if (opts.deadline !== undefined && performance.now() > opts.deadline) throw new LintDeadline();
     };
 
+    if (scope.all) {
+      for (const r of rules) r.runOnModel?.(ctx);
+      tick();
+    }
     const elementRules = rules.filter((r) => r.scope === "element");
     const systemRules = rules.filter((r) => r.scope === "system");
     const pairsFrom = ctx.pairsFrom;

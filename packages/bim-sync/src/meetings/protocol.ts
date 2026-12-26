@@ -8,6 +8,8 @@ export const MEETINGS_FEATURE = "presence:meetings";
  * person. Past eight, a home connection stops keeping up. More people needs a media server in between.
  */
 export const MEETING_MAX_PEOPLE = 8;
+/** Of those, the most who may be guests, so people with a link never fill the team's own meeting. The rest can still walk. */
+export const MEETING_MAX_GUESTS = 6;
 export const MEETING_CHAT_CHARS = 500;
 
 const generation = z.int().nonnegative().optional();
@@ -82,7 +84,8 @@ const meetingEventSchema = z.discriminatedUnion("kind", [
     /** Absent where this server has voice turned off. Everything else in the meeting works the same. */
     voiceKey: meetingKeySchema.optional() }),
   z.object({ kind: z.literal("key"), voiceKey: meetingKeySchema }),
-  z.object({ kind: z.literal("person"), person: personSchema }),
+  /** Someone new, or changed. `was` is their connection on the tab they moved from. */
+  z.object({ kind: z.literal("person"), person: personSchema, was: member.optional() }),
   z.object({ kind: z.literal("gone"), id: member }),
   z.object({ kind: z.literal("host"), id: member }),
   z.object({ kind: z.literal("signal"), from: member, data: meetingSignalSchema }),

@@ -24,6 +24,8 @@ import {
   type Zone,
 } from "@permitzip/bim-kernel";
 import { buildCoolingCapacityTables, compileModelToEpJson, readEnergyCodeUnitData, validateEpJsonDocument } from "../src";
+import { applyVentilation, VENTILATION_VARIABLES } from "../src/epjson/ventilation-export";
+import { readVentilationResult } from "../src/solver/ventilation-readback";
 import { readHvacProductData } from "../src/epjson/hvac-product-data";
 import { sectionEconomizer, sectionFanPosition, unitSections } from "../src/epjson/unit-sections";
 import { partTypeWith, syntheticSpec } from "./synthetic-unit-table";
@@ -374,6 +376,42 @@ describe("@permitzip/bim-pack-thermal Track A2: real EnergyPlus 26.1.0 HVAC topo
     const ahuSummary = resA.summary.airLoops.find((a) => a.kind === "vav_ahu");
     expect(doasSummary?.hasEnergyRecovery).toBe(true);
     expect(ahuSummary?.cascadeFromAirLoop).toBe(doasSummary?.name);
+    // The outdoor air unit and its downstream air handler both see these two occupied offices.
+    const offices = withAddedElements(model, zones.map(({ spaceId }) => {
+      const space = model.elements[spaceId];
+      if (space?.kind !== "space") throw new Error("Expected a room on the air loop");
+      return { ...space, occupants: 10, use: { libraryId: "builtin:space-uses", useId: "office_space", name: "Office" } };
+    }));
+    const People = Object.fromEntries(zones.map(({ zoneName }) => [zoneName, { zone_or_zonelist_or_space_or_spacelist_name: zoneName }]));
+    const { report } = applyVentilation({
+      doc: { ...resA.objects, People }, model: offices, topology: resA.summary,
+      options: { outdoorCo2Ppm: 420, units: { "DOAS-1": { control: "fixed" }, "AHU-1": { control: "fixed" } } },
+      zoneNameToSpaceId: new Map(zones.map((z) => [z.zoneName, z.spaceId])), weatherFileRun: false,
+    });
+    expect(report.units.map((u) => u.rooms.length)).toEqual([2, 2]);
+    const loopNames = resA.summary.airLoops.map((loop) => loop.name);
+    expect(report.rooms.map((r) => r.airLoopNames)).toEqual([loopNames, loopNames]);
+    // Mixed DOAS and recirculation do not determine a split by supply airflow.
+    for (const unit of report.units) expect(unit.rooms.map((r) => r.share)).toEqual([1, 1]);
+    const read = (missing: boolean) => readVentilationResult(report, {
+      timesteps: [{ environment: "SUMMER", at: "07/21 13:00", hours: 1 }],
+      get(key, variable) {
+        if (variable === VENTILATION_VARIABLES.people && missing && key === z0.zoneName) return { problem: "No occupant count" };
+        const value = variable === VENTILATION_VARIABLES.people ? 10 : variable === VENTILATION_VARIABLES.nodeAirflow ? 0 : key === z0.zoneName ? 900 : 700;
+        return { values: Float64Array.of(value) };
+      },
+    })?.units;
+    // One occupied hour without outdoor air is one hour short on both. A missing count withholds both verdicts.
+    const complete = read(false);
+    const incomplete = read(true);
+    for (const mark of ["DOAS-1", "AHU-1"]) {
+      expect(complete?.find((u) => u.equipmentMark === mark)).toMatchObject({
+        required: { hoursShort: 1 }, sensor: { worstRoomId: z0.spaceId, worstRoomPpm: 900 },
+      });
+      expect(incomplete?.find((u) => u.equipmentMark === mark)).toMatchObject({
+        required: null, reason: expect.stringContaining("no whole occupant count"),
+      });
+    }
     // A central air loop and outside ventilation are not evidence of an installed economizer.
     const controlTypes = (objects: typeof resA.objects) => Object.values(objects["Controller:OutdoorAir"] ?? {}).map((c) => c.economizer_control_type).sort();
     expect(controlTypes(resA.objects)).toEqual(["NoEconomizer", "NoEconomizer"]);
@@ -430,6 +468,14 @@ describe("@permitzip/bim-pack-thermal Track A2: real EnergyPlus 26.1.0 HVAC topo
     // Model-embedded schedule & curve compiled and bound
     expect(resA.summary.compiledScheduleNames).toContain("HVAC_Office_Hours");
     expect(resA.objects["Schedule:Compact"]?.["HVAC_Office_Hours"]).toBeDefined();
+    for (const loop of resA.summary.airLoops) {
+      const name = String(resA.objects.AirLoopHVAC?.[loop.name]?.availability_manager_list_name);
+      const list = resA.objects.AvailabilityManagerAssignmentList?.[name];
+      expect(list).toEqual({
+        managers: [{ availability_manager_object_type: "AvailabilityManager:Scheduled", availability_manager_name: `${loop.name}_AvailMgr` }],
+      });
+      expect(resA.objects["AvailabilityManager:Scheduled"]?.[`${loop.name}_AvailMgr`]?.schedule_name).toBe("HVAC_Office_Hours");
+    }
     const chiller = Object.values(resA.objects["Chiller:Electric:EIR"] ?? {})[0];
     const eirCurveName = String(
       chiller?.electric_input_to_cooling_output_ratio_function_of_part_load_ratio_curve_name ?? "",
@@ -438,6 +484,25 @@ describe("@permitzip/bim-pack-thermal Track A2: real EnergyPlus 26.1.0 HVAC topo
 
     // Multi-system zone inlet NodeList (DOAS + VAV Reheat)
     expect(resA.objects["NodeList"]?.[`${z0.zoneName}_InletNodeList`]).toBeDefined();
+  });
+
+  it("gives a packaged terminal unit its own outdoor airflow for heating, and says a fan coil's isn't used", () => {
+    const base = freshShowcase("hvac-heating-outdoor-test");
+    const { zones, levelId } = zoneInputsFromShowcase(base, 2);
+    const compile = (values: Record<string, number>, sections: PartTypeDefinition["sections"] = []) => compileHvacTopologyToEpJson(withAddedElements(withoutExistingHvac(base), [
+      makePartType("pt-fcu", { familyName: "Four-Pipe Fan Coil Unit", typeName: "FCU-4P-600", category: "mechanical_equipment" }),
+      makePartType("pt-pthp", { familyName: "Packaged Terminal Heat Pump", typeName: "PTHP-12K", category: "mechanical_equipment", sections }),
+      makePart("eq-fcu-1", "pt-fcu", levelId, "FCU-1", { x: 0, y: 0 }, { space_id: zones[0]!.spaceId, ...values }),
+      makePart("eq-pthp-1", "pt-pthp", levelId, "PTHP-1", { x: 1000, y: 0 }, { space_id: zones[1]!.spaceId, outdoor_cfm: 60, ...values }),
+    ]), zones);
+    const rates = (r: ReturnType<typeof compile>) => Object.values(r.objects["ZoneHVAC:PackagedTerminalHeatPump"] ?? {}).map((o) => [o.cooling_outdoor_air_flow_rate, o.heating_outdoor_air_flow_rate, o.no_load_outdoor_air_flow_rate]);
+    // 60 and 75 cfm in m³/s.
+    expect(rates(compile({}))).toEqual([[0.02832, 0.02832, 0]]);
+    const closed = [{ id: "oa", name: "Outdoor air", role: "damper", order: 0, params: { heating_outdoor_cfm: 0 } }];
+    expect(rates(compile({}, closed))).toEqual([[0.02832, 0, 0]]);
+    const stated = compile({ heating_outdoor_cfm: 75 }, closed);
+    expect(rates(stated)).toEqual([[0.02832, 0.0354, 0]]);
+    expect(stated.warnings.filter((w) => /outdoor airflow for heating/.test(w))).toEqual([expect.stringMatching(/^FCU-1: .*so the one sized from its rooms is used in heating too/)]);
   });
 
   it("compiles ZoneHVAC FourPipeFanCoil + PTHP and warns on IdealLoads fallback for unserved zones", () => {
@@ -1079,7 +1144,13 @@ describe("@permitzip/bim-pack-thermal HVAC systems from product data", () => {
     const objects = res.objects as EpObjects;
 
     // One loop, one unitary system, one fan; no packaged terminal unit and no per-zone copy.
-    const [loopName] = one(objects, "AirLoopHVAC");
+    const [loopName, airLoop] = one(objects, "AirLoopHVAC");
+    const [listName, assignment] = one(objects, "AvailabilityManagerAssignmentList");
+    const [managerName] = one(objects, "AvailabilityManager:Scheduled");
+    expect(airLoop.availability_manager_list_name).toBe(listName);
+    expect(assignment).toEqual({
+      managers: [{ availability_manager_object_type: "AvailabilityManager:Scheduled", availability_manager_name: managerName }],
+    });
     const [, us] = one(objects, "AirLoopHVAC:UnitarySystem");
     one(objects, "Fan:OnOff");
     expect(objects["ZoneHVAC:PackagedTerminalHeatPump"]).toBeUndefined();
