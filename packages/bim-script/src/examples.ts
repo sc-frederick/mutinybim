@@ -1269,6 +1269,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["civil.sweptPath", "vehicle swept path", "ramp grade", "terrain", "C-107", "C-108", "custom vehicle"],
   },
   {
+    name: "zoning-limit-sources",
+    title: "See which zoning limits are set and which are built-in",
+    builds: "Draws a lot and a shop, then runs the site statistics twice: first with no limits set, when built-in values stand in and a warning names them, then with two on the parcel and one given for that run.",
+    topics: ["civil.siteStatistics", "civil.setZoningRequirements", "zoning limits", "limit not set", "default FAR", "zoning defaults", "zoning assumptions", "impervious limit", "open space minimum", "parking ratio"],
+  },
+  {
     name: "civil-site-constraints",
     title: "Civil site constraints",
     builds: "Creates a synthetic terrain, parcel, phase limits, access and drainage lines, and a utility run. Checks exact native evidence against supplied criteria and reports missing external evidence separately.",

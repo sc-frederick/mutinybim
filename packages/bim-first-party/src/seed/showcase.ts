@@ -76,7 +76,7 @@ import { showcaseBudgetReview } from "./showcase-budget-review";
 import { sourceIntakeShowcaseCommands } from "./source-intake-showcase";
 import { showcaseDeliverableMatrix } from "./showcase-deliverable-matrix";
 import { showcaseSweptTerrain } from "./showcase-swept-terrain";
-import { showcaseSiteSummary } from "./showcase-site-summary";
+import { showcaseSiteSummary, SITE_SUMMARY_PARCEL } from "./showcase-site-summary";
 import { showcaseCivilTypes } from "./showcase-civil-parts";
 import { EXCLUDE_FRAMING_STUDIES, EXCLUDE_SHOWCASE_STUDIES, isShowcaseStudyGroup, showcaseTakeoffSchedule, WALL_DEVICE_TRIAL_GROUP } from "./showcase-takeoff";
 import { AVATAR_PART_TYPE_ID, sectionalDoorCommands, DOOR_SCHEDULE, encodeGlazingDividers, GLAZING_DIVIDERS_KEY, WALL_TYPES_SCHEDULE, WINDOW_SCHEDULE, evaluateExitWidth, sprinkleredDecision, sprinkleredEvidence } from "@permitzip/bim-pack-architecture";
@@ -357,6 +357,7 @@ import { VENT_HEADER_SLOPE_DRAIN_SYSTEM, VENT_HEADER_SLOPE_SYSTEM, showcaseVentH
 import { RISER_DATUM_SYSTEM, showcaseRiserDatumRuns, showcaseRiserDatumSheet } from "./showcase-riser-datum";
 import { EXCLUDE_GENERIC_IMPORT_STUDY, showcaseGenericImportCategoryCommands } from "./showcase-generic-import-category";
 import { showcaseStructural3dDisciplineCommands } from "./showcase-structural-3d-discipline";
+import { zoningLimitNote } from "./showcase-zoning-limits";
 
 /**
  * MutinyBIM flagship default showcase model:
@@ -6894,14 +6895,14 @@ function buildShowcase(modelId: string): ModelState {
     // Unified Two-Building Campus Parcel & Zoning Controls (300' × 140' = 42,000 ft² = 0.964 ac Parcel B-1)
     {
       type: "create_zone",
-      zoneId: "civil-parcel-1",
+      zoneId: SITE_SUMMARY_PARCEL,
       name: "Parcel B-1 Unified Campus Site (Buildings A & B)",
       purpose: SITE_LAYOUT_CLASS.parcel,
       outline: { levelId: "L1", outline: [pt(-44 * FT, -36 * FT), pt(256 * FT, -36 * FT), pt(256 * FT, 104 * FT), pt(-44 * FT, 104 * FT)] },
     },
     {
       type: "set_element_values",
-      elementIds: ["civil-parcel-1"],
+      elementIds: [SITE_SUMMARY_PARCEL],
       values: {
         [SITE_LAYOUT_PARAM.parcelNumber]: "PARCEL-B1",
         [SITE_LAYOUT_PARAM.zoningDistrict]: "C-2",
@@ -7477,11 +7478,14 @@ function buildShowcase(modelId: string): ModelState {
       viewId: "view-civil-site-plan",
       name: "Site Plan — Unified Campus Zoning, Parking & Easements",
       viewType: "floor_plan",
-      crop: { min: pt(-52 * FT, -44 * FT), max: pt(264 * FT, 112 * FT) },
+      // Keep the legend above the northern grid heads.
+      crop: { min: pt(-52 * FT, -44 * FT), max: pt(264 * FT, 132 * FT) },
       props: {
         level: "Level 1",
         discipline: "civil",
         scale: 240,
+        // Equipment access labels belong on the interior plans, under this view's footprint mask.
+        showClearanceLabels: false,
         visualStyle: "wireframe",
         phaseId: "phase-new",
         phaseFilterId: "pf-complete",
@@ -7518,6 +7522,7 @@ function buildShowcase(modelId: string): ModelState {
     { type: "place_viewport", viewportId: "vp-sched-civil-parking", sheetId: "sheet-c100", viewId: "view-sched-civil-parking", center: { x: 650, y: 120 } },
     { type: "place_viewport", viewportId: "vp-sched-civil-easements", sheetId: "sheet-c100", viewId: "view-sched-civil-easements", center: { x: 650, y: 245 } },
     { type: "place_viewport", viewportId: "vp-sched-civil-site-stats", sheetId: "sheet-c100", viewId: "view-sched-civil-site-stats", center: { x: 650, y: 420 } },
+    zoningLimitNote(m),
 
     // Sheet C-103: Phased Erosion & Sediment Control (E&SC) Plan — driven by real kernel phases (Phase 1 vs Phase 2)
     {
