@@ -66,7 +66,7 @@ Agent tool names can't hold dots: they are `<pack>_<verb>` (`struct_size_beam`).
 | `kernel.symbol` | `SYMBOL_POINT` | `SymbolDef` | |
 | `kernel.component_form` | `COMPONENT_FORM_POINT` | `ComponentFormDef` (`id` of a symbol row, `options: ComponentOptionDef[]`, `size?(options, given)`, `draw(options, size)` → `{ prims, labels? }`) | 1.14.0: a parametric detail component. A placement stores only the options set (`ComponentPlacement.options`, at most 16; a length in mm), checked by `add_drawing_item` / `update_drawing_item` with a refusal in words. The symbol row stays its default form: a reader without the pack, or a form that throws, draws that row. Storing options needs the `drafting:component_options` protocol feature. |
 | `kernel.walk_word` | `WALK_WORD_POINT` | `WalkWordRow` (`id` as `<pack>.<name>`, `use` and one function: `when` → `happens(word, event, now)`, `if` → `holds(word, now, event)`, `do` → `does(word, now, event)` returning the kernel's own `WalkDo` actions, eight at most) | 1.29.0: a word for the rules of a walk game. A row reads what the play knows and answers with yes, no or actions a rule already has, so it can't reach the model or the scene. A function that throws counts as no. A reader without the pack keeps the word and never fires it. |
-| `kernel.play_values` | `PLAY_VALUES_POINT` | `PlayValuesRow` (`id` as `<pack>.<name>`, `keys`, `read?(key, value)`, `unseenKinds?`) | 1.33.0: which of an add-on's `values` someone with a guest link gets, because what they walk in reads them. Name whole keys. `material.*` and `use.*` always go, and nothing else goes unless a row names it. `read` cuts down a value that says more than a walk needs. |
+| `kernel.play_values` | `PLAY_VALUES_POINT` | `PlayValuesRow` (`id` as `<pack>.<name>`, `keys`, `read?(key, value)`, `forClass?`, `unseenKinds?`) | 1.33.0: which of an add-on's `values` someone with a guest link gets, because what they walk in reads them. Name whole keys. `material.*` and `use.*` always go, and nothing else goes unless a row names it. `read` cuts down a value that says more than a walk needs. Optional `forClass` names a `classId` and separate `keys`. Its `read(el, elements)` returns only drawing values, validating references against the tracked records. These keys do not expose fields on unrelated instances or part types. |
 | `kernel.agent_tool` | `AGENT_TOOL_POINT` | `AgentToolDescriptor` | Data only: name, title, description, JSON Schema input, `read` or `write`, and the kernel command or read it maps to. The host may expose it within its tool budget. |
 | `lint.rule` | `LINT_RULE_POINT` | `RuleDef` | `pack` must be the pack's id; pack rules run in the default and issue checks. An element rule's `reads` (element kinds) re-runs it on every element it lints when an edit changes one of those kinds. |
 | `calc.calc` | `CALC_POINT` | `RegisteredCalc` (build with `defineCalc`) | `domain` is open (use the pack id). A value's `unit` is a calc unit or any bim-units code (`lbf`, `cfs`); a unit neither knows fails the run in words. |
@@ -110,7 +110,7 @@ are gone: what they installed is a contribution read per model.
 | `kernel.link_type_catalog` | `LINK_TYPE_CATALOG_POINT` | `LinkTypeCatalogRow` (`id`, `read`) | What a link-type mark means, from model data. The last row in set order is in force. |
 | `kernel.diagram_graph` | `DIAGRAM_GRAPH_POINT` | `DiagramGraphDef` (`kind`, `build`, `roots?`) | By stored diagram kind. The layouts (`layout/one-line.ts` and the piping layouts) stay generic kernel code. |
 | `kernel.block_hop` | `BLOCK_HOP_POINT` | `BlockHopDef` (`id`, `target`) | A token path's first word (`{service.name}`). |
-| `kernel.block_dependency` | `BLOCK_DEPENDENCY_POINT` | `BlockDependencyDef` (`id`, `collect`) | What else a block that read an element depends on. |
+| `kernel.block_dependency` | `BLOCK_DEPENDENCY_POINT` | `BlockDependencyDef` (`id`, `collect`, `couldRead?`) | What else a block that read an element depends on, and (1.34.0) which new elements it would read. |
 | `kernel.form_schedule` | `FORM_SCHEDULE_POINT` | `FormScheduleDef` (`kind`, `evaluate`) | By stored form kind. |
 | `kernel.system_label` | `SYSTEM_LABEL_POINT` | `SystemLabelDef` (`id`, `label(system)` → words or null) | What a system is, in words, beyond its kind's word (a gas system's fuel). `systemKindLabel` takes the first row that answers, else the kind's word. |
 | `kernel.pipe_run_check` | `PIPE_RUN_CHECK_POINT` | `PipeRunCheckDef` (`id`, `segment?`, `fitting?` → `RunIssue[]`) | A trade's checks on pipe runs (drainage slope and flow direction). Run with the shared pipe checks: segment issues before hosted-item spacing, fitting issues after the accessory check and before joints. |
@@ -1256,6 +1256,16 @@ own words. Every name is trade-neutral.
   one more kind. The built-in part behaviour `avatar` may say which points stay planted (`plants`),
   small movements on top of the others (`layers`), a parameter that turns the head first (`turn`),
   what its hands hold (`holds`) and a `sit` motion. A reader that doesn't know them keeps them.
+- 1.34.0 (Dec 24 2026), additive: the structural edition catalogue on `@permitzip/bim-pack/runtime`.
+  `resolveStructuralEdition(family, record)` turns a confirmed Code of Record into one edition, or a
+  reason (no confirmed record, another instrument, an edition outside the catalogue, no source).
+  `requireStructuralRule(resolved, rule, implemented)` lets a calc run a rule only for an edition it
+  lists as implemented, and refuses every other. Exported with `STRUCTURAL_CODE_EDITIONS` and
+  `STRUCTURAL_CODE_IDENTITIES`. No model record changes.
+  Also additive: a `kernel.block_dependency` row may say `couldRead`, which elements not in the model
+  yet its block would read (a second Code of Record), so adding one redraws a sheet that holds the
+  block. A row without it behaves as before. Anything new hosted on an element the block lists (an
+  opening in a framed wall) redraws it too.
 - 1.33.0 (Dec 24 2026), additive: what someone with a guest link gets of an add-on. They walk in a copy
   of the building that holds only what a walk reads. `ElementKindItem.play` says it for a kind: the
   `fields` that go as they are, `blank` for fields a reader expects, and `shape` for the rest. `false`

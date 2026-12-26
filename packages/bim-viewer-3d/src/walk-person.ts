@@ -41,6 +41,8 @@ const FOOT_STRETCH_M = 0.16;
 const SAME_M = 0.1;
 /** With nothing to say how far apart the rungs are, feet go this far at a time. */
 const STEP_M = 0.2;
+/** Where the round front and back edges of a sole are from its ankle: the middle of the rounding, up and forward (-z), and how round. */
+const SOLE_EDGE = { y: -0.066, z: [-0.188, 0.058], radius: 0.012 } as const;
 /** The ankle over whatever the ball of the foot stands on, and how far behind it. */
 const ANKLE = { up: 0.085, back: 0.1 } as const;
 
@@ -277,6 +279,7 @@ const LEVEL = new THREE.Quaternion();
 export class PersonFigure implements Figure {
   readonly root = new THREE.Group();
   readonly topM = 1.84;
+  readonly spread = { across: 0.58, along: 0.46, ahead: 0 } as const;
   private readonly hips = new THREE.Group();
   private readonly head: THREE.Group;
   private readonly torso: THREE.Group;
@@ -380,8 +383,23 @@ export class PersonFigure implements Figure {
       upperArm.rotation.x = THREE.MathUtils.lerp(upperArm.rotation.x, out, reach);
       foreArm.rotation.x = THREE.MathUtils.lerp(foreArm.rotation.x, 0.05, reach);
     }
+    // Whichever foot is lower stays on the ground.
+    this.hips.position.y += (this.standing() - this.hips.position.y) * (1 - air) * (1 - sit) * (1 - this.climbing);
     if (climb || this.climbing > 0) this.hang(seconds, climb, holds);
     if (holds || this.holding) this.hold(seconds, holds, pitch);
+  }
+
+  /** How high the hips are when the lower sole is on the ground. */
+  private standing(): number {
+    let lowest = 0;
+    for (const { thigh, shin, foot } of this.limbs) {
+      const upper = this.hips.rotation.x + thigh.rotation.x;
+      const lower = upper + shin.rotation.x;
+      const sole = lower + foot.rotation.x;
+      const ankle = -THIGH_M * Math.cos(upper) - SHIN_M * Math.cos(lower);
+      for (const z of SOLE_EDGE.z) lowest = Math.min(lowest, ankle + SOLE_EDGE.y * Math.cos(sole) - z * Math.sin(sole) - SOLE_EDGE.radius);
+    }
+    return -lowest;
   }
 
   /** Each hand on what it holds, over the pose of the moment. Only someone who holds something pays for it. */

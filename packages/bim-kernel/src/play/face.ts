@@ -39,6 +39,12 @@ export interface PlayValuesRow {
   readonly keys: readonly string[];
   /** What to send of a value that says more than a walk reads. Null: nothing. Values it isn't asked about go whole. */
   readonly read?: (key: string, value: ParamValue) => ParamValue | null;
+  /** Values for one class only. Resolve references through the tracked elements, never by sharing these keys globally. */
+  readonly forClass?: {
+    readonly classId: string;
+    readonly keys: readonly string[];
+    readonly read: (el: BimElement, elements: ModelState["elements"]) => Readonly<Record<string, ParamValue>>;
+  };
   /** Record kinds of this add-on that are never part of the building, so nobody is told they are missing. */
   readonly unseenKinds?: readonly string[];
 }
@@ -55,6 +61,6 @@ export const PLAY_VALUES_POINT = defineExtensionPoint<PlayValuesRow>({
 export function playValuesRowProblems(rows: readonly PlayValuesRow[]): string[] {
   return rows.flatMap((row) => [
     ...(row.keys.length === 0 && !row.unseenKinds?.length ? [`play values ${row.id} names no values`] : []),
-    ...row.keys.filter((key) => key.trim() === "" || key.endsWith("*")).map((key) => `play values ${row.id}: "${key}" must be one whole key`),
+    ...[...row.keys, ...(row.forClass?.keys ?? [])].filter((key) => key.trim() === "" || key.endsWith("*")).map((key) => `play values ${row.id}: "${key}" must be one whole key`),
   ]);
 }

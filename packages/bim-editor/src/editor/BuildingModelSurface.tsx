@@ -5001,7 +5001,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
           )}
           {showDrawing && model && (open.kind === 'sheet' || openView) && (
             <ModelFromStore store={modelStore}>
-              {(shownModel) =>
+              {(shownModel, shapes) =>
                 shownModel && (
             <div className="absolute inset-0">
               <DrawingCanvas
@@ -5010,6 +5010,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
                 key={open.kind === 'sheet' ? open.id : openView?.id}
                 target={open.kind === 'sheet' ? { kind: 'sheet', sheetId: open.id } : { kind: 'detail', viewId: openView?.id ?? '' }}
                 model={shownModel}
+                shapes={shapes}
                 modelCoverage={syncChannel && syncChannel.currentInterest() === undefined ? 'whole-model' : 'visible-slice'}
                 privatePartPositionPreview={drawingPositionPreview ?? undefined}
                 historyChannel={syncChannel}

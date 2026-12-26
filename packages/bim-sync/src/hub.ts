@@ -650,6 +650,11 @@ export class SyncHub {
     }
   }
 
+  /** The app's own approval was answered: a request in the meeting that waited for it goes with it. */
+  approvalAnswered(approvalId: string, saved: boolean): void {
+    this.asks.answered(approvalId, saved);
+  }
+
   /** The run of a person's assistant this connection is, and whose requests it hears: null for someone the server can't name. */
   private assistantRun(connectionId: string, principal: ConnectionPrincipal): { readonly id: string; readonly hearer: string | null } | null {
     const verified = principal.actorId !== "*";
@@ -991,6 +996,7 @@ export class SyncHub {
         return;
       }
       case "asks_listen":
+      case "ask_approval":
       case "ask_report": {
         const run = this.assistantRun(conn.id, principal);
         if (!run) this.sendTo(conn, { type: "request_refused", requestId: msg.requestId, reason: "Only a person's own assistant can hear what they ask for." });

@@ -3,7 +3,7 @@ import { SyncClient, type BranchRequest, type LineageRequest, type MergeRequest 
 import type { BranchServerMessage } from "./branches/protocol";
 import type { LineageServerMessage } from "./lineages/protocol";
 import type { MergeServerMessage } from "./merge/messages";
-import type { AskReport, HeardAsks } from "./meetings/ask-agent";
+import type { AskApproval, AskReport, HeardAsks } from "./meetings/ask-agent";
 import { peerHas, PROTOCOL_FEATURES } from "./protocol-version";
 import { decideWithUpgrades } from "./upgrade-policy";
 import type { CommitOutcome } from "./store";
@@ -323,6 +323,11 @@ export class AgentSession {
   /** Tell the meeting how a request is going. False when nobody is waiting for it any more. */
   async reportAsk(id: string | null, report: AskReport): Promise<boolean> {
     return !this.closedReason && this.client.servesAsks() && this.client.reportAsk(id, report);
+  }
+
+  /** Tell the person where the app waits for them to approve what this agent brought. False when no open request matches. */
+  async reportApproval(approval: AskApproval): Promise<boolean> {
+    return !this.closedReason && this.client.servesAsks() && this.client.reportApproval(approval);
   }
 
   /** The model server previews and lands merges of this branch (see SyncClient.mergeRequest). */

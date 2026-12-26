@@ -34,6 +34,7 @@ import { columnVerticalSpan } from "../placement/top-tie";
 import { beamSectionMesh, columnSectionHolePlan, columnSectionPlan, uprightSectionMesh } from "../elements/member-section";
 import { asCeiling } from "../ceilings/read";
 import { cleanRing2, mergeHolesIntoRing, signedArea2, triangulatePolygon2 } from "./cap-triangles";
+import { modelInForce, withModelInForce } from "../packs/scope";
 import { ceilingBody, slabBody, slabEdgeBodies, type LayerBody } from "./layer-bodies";
 
 /**
@@ -147,6 +148,8 @@ export function hull2(points: readonly Vec2[]): Vec2[] {
  * that view shows the element at, fine when nothing says (a clash, a route).
  */
 export function elementSolid(model: ModelState, el: BimElement, floorMm: number, purpose: ClassSolidPurpose = "display", standing?: PhaseStanding, detail?: DetailLevel): ElementSolid | null {
+  // A part may be drawn from a mesh file this host holds for its model.
+  if (el.kind === "part" && model.modelId && model.modelId !== modelInForce()) return withModelInForce(model.modelId, () => elementSolid(model, el, floorMm, purpose, standing, detail));
   const ctx: KindSolidContext = { elements: model.elements, floorMm, ...(standing ? { standing } : {}), ...(detail ? { detail } : {}) };
   const byClass = hasClassSolids() ? classSolidsOf(el, ctx, activeClassRegistry(), purpose) : null;
   if (byClass) return solidOfParts(el.id, byClass);

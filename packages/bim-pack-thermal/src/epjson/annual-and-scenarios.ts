@@ -163,6 +163,12 @@ function splitCsvLine(line: string): string[] {
   return cells;
 }
 
+// EnergyPlus reports district heating water in energy units alongside potable
+// water volume. Its demand table repeats the same names with power units.
+function isNonEnergyWaterColumn(header: string): boolean {
+  return /water\s*\[/i.test(header) && !/\[(?:J|Joules?|MJ|GJ|kWh|MWh|kBtu)\]/i.test(header);
+}
+
 function unitScaleToKwh(headerOrUnit: string): number {
   const u = headerOrUnit.toLowerCase();
   if (u.includes("[gj]") || u.includes("(gj)") || /\bgj\b/.test(u)) return GJ_TO_KWH;
@@ -384,7 +390,7 @@ export function parseAnnualEnergyResults(
         for (let c = 2; c < Math.min(cells.length, headers.length); c += 1) {
           const h = headers[c] ?? "";
           const hLower = h.toLowerCase();
-          if (hLower.includes("water [")) continue; // Ignore potable water volume column
+          if (isNonEnergyWaterColumn(h)) continue;
           const kwh = finiteNum(cells[c], 0) * unitScaleToKwh(h);
           if (hLower.includes("electricity")) rowElec += kwh;
           else if (hLower.includes("gas") || hLower.includes("fuel") || hLower.includes("propane") || hLower.includes("diesel")) rowFuel += kwh;
@@ -444,8 +450,7 @@ export function parseAnnualEnergyResults(
           let sumMonth = 0;
           for (let c = 2; c < Math.min(cells.length, headers.length); c += 1) {
             const h = headers[c] ?? "";
-            const hLower = h.toLowerCase();
-            if (hLower.includes("water [")) continue;
+            if (isNonEnergyWaterColumn(h)) continue;
             if (/peak|demand|time|date/i.test(h)) {
               if (/peak|demand/i.test(h) && /w|kw/i.test(h)) {
                 const kw = /\[w\]/i.test(h) ? finiteNum(cells[c], 0) / 1000 : finiteNum(cells[c], 0);
@@ -476,7 +481,13 @@ export function parseAnnualEnergyResults(
     if (!summaryJson && !tabularCsv) source = "energyplus_csv";
     const lines = meterCsv.split(/\r?\n/).filter((l) => l.trim().length > 0);
     if (lines.length >= 2) {
-      const headers = splitCsvLine(lines[0]!);
+      // Exclude power before selecting a column so a later energy reading
+      // for the same facility stays eligible and keeps its original CSV index.
+      const headers = splitCsvLine(lines[0]!).map((header) => {
+        if (!/:facility\s*\[\s*(?:k|m|g)?w\s*\]/i.test(header)) return header;
+        warnings.push(`Skipped ${header} because it reports power. Supply meter energy in J or kWh.`);
+        return "";
+      });
       const elecIdx = headers.findIndex((h) => /electricity:facility/i.test(h));
       const gasIdx = headers.findIndex((h) => /naturalgas:facility|gas:facility/i.test(h));
       const distCoolIdx = headers.findIndex((h) => /districtcooling:facility/i.test(h));
@@ -507,7 +518,7 @@ export function parseAnnualEnergyResults(
       }
 
       // Replace prior summary/tabular monthly bins with authoritative meter CSV values (no double-counting).
-      if (hasMeterMonthly) {
+      if (hasMeterMonthly && [elecIdx, gasIdx, distCoolIdx, distHeatIdx].some((i) => i >= 0)) {
         for (let i = 0; i < 12; i += 1) {
           monthly[i] = meterMonthly[i]!;
         }

@@ -1736,26 +1736,40 @@ export class ModelSession {
    * Fetch the mesh files the model names that this tab hasn't yet (an imported object's exact shape), each checked
    * against its digest; redraw once any arrive. One that can't be had is said once: its parts draw nothing, never a box.
    */
-  private loadMeshFiles(elements: ModelState['elements']) {
-    if (this.meshFilesFor === elements || !this.kernel) return
+  private loadMeshFiles(model: ModelState) {
+    const { elements, modelId } = model
+    if (!this.kernel || this.disposed || !modelId) return
+    if (this.meshFilesFor === elements && this.meshFilesOpen?.modelId === modelId) return
     this.meshFilesFor = elements
     const kernel = this.kernel
+    if (this.meshFilesOpen?.modelId !== modelId) {
+      // Main and its branches share files. Keep a holder throughout the switch.
+      const closeFiles = kernel.meshFileBodies.open(modelId)
+      this.meshFilesOpen?.close()
+      this.meshFilesTried.clear()
+      const closeModel = kernel.setOpenModel(modelId)
+      this.meshFilesOpen = { modelId, close: () => { closeFiles(); closeModel() } }
+    }
+    const opened = this.meshFilesOpen
+    const current = () => !this.disposed && this.meshFilesOpen === opened
     const port = this.references?.meshFile
-    const wanted = kernel.meshFileDigestsOf(elements).filter((d) => !kernel.meshFileBodies.has(d) && !this.meshFilesTried.has(d))
+    const wanted = kernel.meshFileDigestsOf(elements).filter((d) => !kernel.meshFileBodies.has(modelId, d) && !this.meshFilesTried.has(d))
     if (wanted.length === 0) return
     for (const d of wanted) this.meshFilesTried.add(d)
     const asking = new Set(wanted)
     const store = {
       get: async (digest: string): Promise<Uint8Array | null> => {
-        // One already asked for and not had isn't asked again until the tab reloads.
-        if (!port || !asking.has(digest)) return null
+        // Retry a missing file only on a new branch or a new session.
+        if (!current() || !port || !asking.has(digest)) return null
         const answer = await port({ digest })
-        return answer.ok ? new Uint8Array(await answer.arrayBuffer()) : null
+        const bytes = answer.ok ? new Uint8Array(await answer.arrayBuffer()) : null
+        // The page may have switched away and back while this file was on its way.
+        return current() ? bytes : null
       },
     }
-    void kernel.loadMeshFiles(elements, store).then(
+    void kernel.loadMeshFiles(model, store).then(
       ({ loaded, missing: all }) => {
-        if (this.disposed) return
+        if (!current()) return
         const missing = all.filter((m) => asking.has(m.digest))
         if (loaded > 0) this.redraw()
         if (missing.length > 0) {
@@ -1763,15 +1777,17 @@ export class ModelSession {
           this.events.onActivity(`${missing.length === 1 ? '1 imported shape' : `${missing.length} imported shapes`} couldn't be loaded (${missing[0]?.why ?? 'missing'}), so ${missing.length === 1 ? 'its parts are' : 'their parts are'} not drawn.`)
         }
       },
-      (err: unknown) => console.error('[model-session] mesh files failed to load', err),
+      (err: unknown) => { if (current()) console.error('[model-session] mesh files failed to load', err) },
     )
   }
 
   private readonly meshFilesTried = new Set<string>()
+  /** The model this session holds mesh files for, let go when the session ends. */
+  private meshFilesOpen: { readonly modelId: string; readonly close: () => void } | null = null
 
   private redraw() {
     if (!this.accepted || !this.view) return
-    this.loadMeshFiles(this.accepted.elements)
+    this.loadMeshFiles(this.accepted)
     const shown = this.preview ?? this.view
     if (!this.is2dDrawingActive) {
       this.viewer?.setAuthored(this.accepted, shown)
@@ -5707,6 +5723,8 @@ export class ModelSession {
     this.container.classList.remove(CLICK_TAKEN_CLASS)
     this.closeLine()
     this.viewer?.dispose()
+    this.meshFilesOpen?.close()
+    this.meshFilesOpen = null
   }
 }
 

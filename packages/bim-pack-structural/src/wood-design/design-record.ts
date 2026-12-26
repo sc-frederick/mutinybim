@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: Apache-2.0
+import { z } from "zod";
+import {
+  asElementId, canonicalBytes, draftElements, finish, guard, isLiveElement, recordsOfKinds, refuse, sha384Digest, TrackedReader,
+  type BimElement, type ElementKindItem, type ModelElementBase, type ModelState, type PackCommand, type UnitSystem,
+} from "@permitzip/bim-kernel";
+import type { PackCommandDef } from "@permitzip/bim-pack/runtime";
+import { wallFramingOf } from "../wood-framing/wall-framing-from-model";
+import { isWallFraming } from "../wood-framing/wall-framing-settings";
+import { designHeader, framingHeaderSize, WOOD_HEADER_DESIGN_CALC_ID, WOOD_HEADER_DESIGN_VERSION } from "./header-design";
+import { ndsCodeOfRecord, ndsCodeOfRecordIds, type NdsCodeOfRecord } from "./nds-edition";
+import { studPasses, WOOD_STUD_CALC_ID, WOOD_STUD_VERSION, woodStud } from "./stud-design";
+
+/**
+ * A stored wood design: one header design or one stud design for a wall
+ * framing set, as its own model element (as `struct.pad_calc_record` is for
+ * a footing), so it saves, merges and undoes with the model.
+ *
+ * The save command does not take the caller's word for the result: it runs
+ * the calculation again on the stored input and records what it finds, and it
+ * refuses a design whose geometry (span, bearing, room for the header, stud
+ * length and size) differs from what the framing gives now. Afterwards a
+ * reader compares the framing's geometry with the stored one: when they
+ * differ, the design is stale. Saving a design never changes the framing;
+ * applying a header size is a separate, explicit change.
+ *
+ * The NDS edition is the project's: the save refuses a model with no
+ * confirmed NDS Code of Record, and an input that names another edition or
+ * source than that record. The record keeps which Code of Record it ran
+ * under; when that record is superseded, or its edition or source changes,
+ * the design is stale.
+ */
+
+export const WOOD_DESIGN_RECORD = "struct.wood_design_record";
+export const SAVE_WOOD_DESIGN = "struct.save_wood_design";
+export const DELETE_WOOD_DESIGN = "struct.delete_wood_design";
+export const WOOD_DESIGN_RECORD_MAX_BYTES = 128 * 1024;
+
+const MM_PER_IN = 25.4;
+const r3 = (v: number) => Math.round(v * 1000) / 1000;
+const id = z.string().trim().min(1).max(200);
+const json = z.record(z.string(), z.unknown());
+
+const row = z.object({
+  size: z.string().max(80),
+  outcome: z.string().max(20),
+  reason: z.string().max(600),
+  utilisation: z.number().nullable(),
+}).strict();
+
+const stored = {
+  framingId: id,
+  /** The opening a header design is for; null for a stud design. */
+  openingId: id.nullable(),
+  member: z.enum(["header", "stud"]),
+  calcId: z.string().max(120),
+  calcVersion: z.string().max(40),
+  input: json,
+  inputFingerprint: z.string().max(200),
+  /** The part of the input that comes from the framing, and its digest. */
+  geometry: json,
+  geometryFingerprint: z.string().max(200),
+  /** Header: selected or none_passes. Stud: passes or fails. */
+  status: z.string().max(40),
+  /** The selected or checked size. */
+  selected: z.string().max(80).nullable(),
+  /** The size as the framing writes it ("2-2x10"), when it can: what applying the design sets. */
+  framingSize: z.string().max(40).nullable(),
+  governing: z.string().max(200).nullable(),
+  maxUtilisation: z.number().nullable(),
+  rows: z.array(row).max(200),
+  savedAt: z.string().max(40),
+  revision: z.string().max(40),
+  /** The NDS Code of Record the design ran under. */
+  codeOfRecord: z.object({ determinationId: id, version: z.number().int().min(0), edition: z.string().max(20), source: z.string().max(300) }).strict(),
+};
+const record = z.object({ kind: z.literal(WOOD_DESIGN_RECORD), ...stored });
+export type WoodDesignRecord = z.output<typeof record>;
+
+const saveCommand = z.object({
+  type: z.literal(SAVE_WOOD_DESIGN),
+  id,
+  framingId: id,
+  openingId: id.nullable(),
+  member: z.enum(["header", "stud"]),
+  input: json,
+  savedAt: z.string().max(40),
+  revision: z.string().max(40),
+}).strict();
+const deleteCommand = z.object({ type: z.literal(DELETE_WOOD_DESIGN), id }).strict();
+export type SaveWoodDesignCommand = z.input<typeof saveCommand>;
+
+export interface WoodDesignRecordElement extends ModelElementBase, WoodDesignRecord {
+  readonly kind: typeof WOOD_DESIGN_RECORD;
+}
+const storedElement = z.custom<BimElement>((v) => typeof v === "object" && v !== null && record.safeParse(v).success && typeof Reflect.get(v, "id") === "string", { message: "not a wood design record" });
+
+export function readWoodDesignRecord(el: object): (WoodDesignRecord & { readonly id: string }) | null {
+  const r = record.safeParse(el);
+  const recordId: unknown = Reflect.get(el, "id");
+  return r.success && typeof recordId === "string" ? { ...r.data, id: recordId } : null;
+}
+
+/** Every live wood design record for a framing set, or all of them. */
+export function woodDesignRecords(elements: Readonly<Record<string, BimElement>>, framingId?: string): (WoodDesignRecord & { readonly id: string })[] {
+  const out: (WoodDesignRecord & { readonly id: string })[] = [];
+  // The kind index, reused across revisions: the review rule asks on every edit, and a pass over every element is 50-160 ms at 250k.
+  for (const el of recordsOfKinds(elements, [WOOD_DESIGN_RECORD])) {
+    if (!isLiveElement(el)) continue;
+    const r = readWoodDesignRecord(el);
+    if (r && (framingId === undefined || r.framingId === framingId)) out.push(r);
+  }
+  return out.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** The record id of a framing set's header design for an opening, or its stud design. */
+export const woodDesignRecordId = (framingId: string, openingId: string | null): string => `${framingId}--${openingId ? `header-${openingId}` : "studs"}`;
+
+const isPlainRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * The struct.save_wood_design command for a header (`openingId` given) or the studs (`openingId` null). The input is
+ * copied as JSON, without undefined fields; the command works out the result itself. `savedAt` is the caller's, so
+ * scripts and tests pass a fixed time.
+ */
+export function saveWoodDesignCommand(spec: { readonly framingId: string; readonly openingId: string | null; readonly input: unknown; readonly savedAt: string; readonly revision: string }): PackCommand {
+  const copy: unknown = JSON.parse(JSON.stringify(spec.input ?? {}));
+  return {
+    type: SAVE_WOOD_DESIGN,
+    id: woodDesignRecordId(spec.framingId, spec.openingId),
+    framingId: spec.framingId,
+    openingId: spec.openingId,
+    member: spec.openingId ? "header" : "stud",
+    input: isPlainRecord(copy) ? copy : {},
+    savedAt: spec.savedAt,
+    revision: spec.revision,
+  };
+}
+
+// ---------------------------------------------------------------- geometry from the framing
+
+export interface HeaderGeometry {
+  readonly mark: string;
+  readonly clear_span_in: number;
+  readonly bearing_length_in: number;
+  readonly max_depth_in: number;
+  readonly max_breadth_in: number;
+}
+export interface StudGeometry {
+  readonly nominal: string;
+  readonly length_in: number;
+}
+export type Refused = { readonly refused: string };
+export const isRefused = (v: object): v is Refused => typeof Reflect.get(v, "refused") === "string";
+
+type Elements = Readonly<Record<string, BimElement>>;
+
+/** What the framing says about one opening's header: span, bearing on the jacks, room under the top plates, wall depth. Plus the header size it uses now. */
+export function headerGeometryOf(elements: Elements, framing: BimElement, openingId: string, units?: UnitSystem): { readonly geometry: HeaderGeometry; readonly currentSize: string | null; readonly jacksPerSide: number } | Refused {
+  const read = wallFramingOf(elements, framing, units);
+  if (!read) return { refused: `${framing.id} is not a wall framing set.` };
+  if (read.duplicateOf) return { refused: `${framing.id} duplicates framing set ${read.duplicateOf} on the same wall: design with that one.` };
+  const opening = elements[openingId];
+  if (opening?.kind !== "opening") return { refused: `There is no opening ${openingId}.` };
+  const mark = opening.mark ? opening.mark : openingId;
+  const jacks = read.members.filter((m) => m.role === "jack_stud" && m.openingId === openingId);
+  const stud = read.settings.settings.studSize;
+  if (read.settings.settings.openings[openingId]?.skip) return { refused: `${mark} is left unframed by its override: there is no header to design.` };
+  const left = jacks.filter((m) => m.key.includes("-jack-l"));
+  if (jacks.length === 0 || left.length === 0 || !stud) return { refused: `${mark} has no jack studs in the framing, so its header has no stated bearing. Set jacksPerSide on the framing first.` };
+  const head = Math.min(...jacks.map((m) => m.zTop));
+  const plates = read.members.filter((m) => m.role === "top_plate");
+  if (plates.length === 0) return { refused: `${framing.id} has no top plates in the framing.` };
+  const plateBottom = Math.min(...plates.map((m) => m.zBottom));
+  const header = read.members.find((m) => m.role === "header" && m.openingId === openingId);
+  return {
+    geometry: {
+      mark: `${mark} header`,
+      clear_span_in: r3(opening.width / MM_PER_IN),
+      bearing_length_in: r3((left.length * stud.thicknessMm) / MM_PER_IN),
+      max_depth_in: r3((plateBottom - head) / MM_PER_IN),
+      max_breadth_in: r3(stud.depthMm / MM_PER_IN),
+    },
+    currentSize: header ? header.assembly ?? header.size : null,
+    jacksPerSide: left.length,
+  };
+}
+
+/** What the framing says about its common studs: their size and length between the plates. */
+export function studGeometryOf(elements: Elements, framing: BimElement, units?: UnitSystem): { readonly geometry: StudGeometry; readonly spacingIn: number | null; readonly bearing: string | null } | Refused {
+  const read = wallFramingOf(elements, framing, units);
+  if (!read) return { refused: `${framing.id} is not a wall framing set.` };
+  if (read.duplicateOf) return { refused: `${framing.id} duplicates framing set ${read.duplicateOf} on the same wall: design with that one.` };
+  const studs = read.members.filter((m) => m.role === "stud");
+  const s = read.settings.settings;
+  if (studs.length === 0 || !s.studSize) return { refused: `${framing.id} has no common studs in the framing: state the stud size and spacing first.` };
+  return {
+    geometry: { nominal: s.studSize.label, length_in: r3(Math.max(...studs.map((m) => m.lengthMm)) / MM_PER_IN) },
+    spacingIn: s.studSpacingMm === null ? null : r3(s.studSpacingMm / MM_PER_IN),
+    bearing: s.bearing,
+  };
+}
+
+const digest = (v: unknown): string => sha384Digest(canonicalBytes(v));
+
+function geometryNow(elements: Elements, framing: BimElement, member: "header" | "stud", openingId: string | null, units?: UnitSystem): Record<string, unknown> | Refused {
+  if (member === "header") {
+    if (!openingId) return { refused: "A header design names its opening." };
+    const g = headerGeometryOf(elements, framing, openingId, units);
+    if (isRefused(g)) return g;
+    const { mark: _mark, ...rest } = g.geometry;
+    return rest;
+  }
+  const g = studGeometryOf(elements, framing, units);
+  return isRefused(g) ? g : { ...g.geometry };
+}
+
+/** The geometry fields a design input must carry, from the framing: a header's span, bearing, depth and breadth limits; a stud's size and length. */
+export const GEOMETRY_KEYS = { header: ["clear_span_in", "bearing_length_in", "max_depth_in", "max_breadth_in"], stud: ["nominal", "length_in"] } as const;
+
+export interface WoodDesignState {
+  /** The framing's geometry differs from the design's, the framing set is gone, or the calc has a newer version. */
+  readonly stale: boolean;
+  readonly reasons: readonly string[];
+  /** Header designs: whether the framing uses the selected size. Null for a stud design, or a header with no framing size. */
+  readonly applied: boolean | null;
+  readonly currentSize: string | null;
+}
+
+const codeLine = (c: NdsCodeOfRecord | WoodDesignRecord["codeOfRecord"]) => `NDS ${c.edition} (${c.source})`;
+
+/** How the project's NDS Code of Record differs from the one a design ran under, or null when it is the same. */
+export function codeOfRecordChange(elements: Elements, ranUnder: WoodDesignRecord["codeOfRecord"]): string | null {
+  const now = ndsCodeOfRecord(elements);
+  if (!now.ok) return `The design ran under ${codeLine(ranUnder)}, and now: ${now.reason}`;
+  const n = now.record;
+  if (n.determinationId === ranUnder.determinationId && n.version === ranUnder.version && n.edition === ranUnder.edition && n.source === ranUnder.source) return null;
+  if (n.edition !== ranUnder.edition) return `The NDS Code of Record changed since the design: NDS ${ranUnder.edition}, now NDS ${n.edition}.`;
+  if (n.source !== ranUnder.source) return `The NDS Code of Record's source changed since the design: now ${n.source} (was ${ranUnder.source}).`;
+  return `The NDS Code of Record was replaced since the design: ${ranUnder.determinationId} v${ranUnder.version}, now ${n.determinationId} v${n.version}.`;
+}
+
+/** Whether a stored design still describes the framing and the project's NDS Code of Record. */
+export function woodDesignState(elements: Elements, r: WoodDesignRecord, units?: UnitSystem): WoodDesignState {
+  const framing = elements[r.framingId];
+  if (!framing || !isWallFraming(framing)) return { stale: true, reasons: [`The framing set ${r.framingId} is gone.`], applied: null, currentSize: null };
+  const reasons: string[] = [];
+  const code = codeOfRecordChange(elements, r.codeOfRecord);
+  if (code) reasons.push(code);
+  const version = r.member === "header" ? WOOD_HEADER_DESIGN_VERSION : WOOD_STUD_VERSION;
+  if (r.calcVersion !== version) reasons.push(`The design was run with ${r.calcId} ${r.calcVersion}; this release is ${version}.`);
+  const now = geometryNow(elements, framing, r.member, r.openingId, units);
+  if (isRefused(now)) reasons.push(now.refused);
+  else if (digest(now) !== r.geometryFingerprint) {
+    const changed = Object.keys({ ...now, ...r.geometry }).filter((k) => JSON.stringify(now[k]) !== JSON.stringify(r.geometry[k]));
+    reasons.push(`The framing changed since the design: ${changed.map((k) => `${k} was ${JSON.stringify(r.geometry[k])}, now ${JSON.stringify(now[k])}`).join("; ")}.`);
+  }
+  let applied: boolean | null = null;
+  let currentSize: string | null = null;
+  if (r.member === "header" && r.openingId) {
+    const g = headerGeometryOf(elements, framing, r.openingId, units);
+    currentSize = isRefused(g) ? null : g.currentSize;
+    applied = r.framingSize ? currentSize === r.framingSize : null;
+  }
+  return { stale: reasons.length > 0, reasons, applied, currentSize };
+}
+
+// ---------------------------------------------------------------- commands
+
+export const WOOD_DESIGN_RECORD_ROW: ElementKindItem = {
+  kind: WOOD_DESIGN_RECORD,
+  label: "Wood header or stud design",
+  nature: "intent",
+  upgrade: { newForOlderPeers: true },
+  read: (el) => (readWoodDesignRecord(el) ? { ok: true } : { ok: false, reason: "Store the framing set, the member, the calc input and its result." }),
+};
+
+/** Run the design on the stored input: what the record keeps. Never trusts a result the caller sends. */
+function resultOf(member: "header" | "stud", input: Record<string, unknown>): Pick<WoodDesignRecord, "calcId" | "calcVersion" | "status" | "selected" | "framingSize" | "governing" | "maxUtilisation" | "rows"> | Refused {
+  if (member === "header") {
+    const r = designHeader(input);
+    if (r.status === "incomplete") return { refused: `The header design is incomplete, so it is not saved: ${r.missing.slice(0, 4).join("; ")}.` };
+    const sel = r.selected;
+    return {
+      calcId: WOOD_HEADER_DESIGN_CALC_ID, calcVersion: WOOD_HEADER_DESIGN_VERSION, status: r.status,
+      selected: sel?.size.label ?? null, framingSize: sel ? framingHeaderSize(sel) : null,
+      governing: sel?.governing ? sel.governing.label : null, maxUtilisation: sel?.governing ? r3(sel.governing.utilisation) : null,
+      rows: r.candidates.slice(0, 200).map((c) => ({ size: c.size.label.slice(0, 80), outcome: c.outcome, reason: c.reason.slice(0, 600), utilisation: c.governing ? r3(c.governing.utilisation) : null })),
+    };
+  }
+  const s = woodStud(input);
+  if (!s.ok) return { refused: `The stud design is incomplete, so it is not saved: ${s.missing.slice(0, 4).join("; ")}.` };
+  const worst = s.result.checks.reduce((a, c) => (c.utilisation > a.utilisation ? c : a));
+  const ok = studPasses(s.result);
+  return {
+    calcId: WOOD_STUD_CALC_ID, calcVersion: WOOD_STUD_VERSION, status: ok ? "passes" : "fails",
+    selected: s.result.size.label, framingSize: null, governing: worst.label, maxUtilisation: r3(worst.utilisation),
+    rows: s.result.checks.map((c) => ({ size: s.result.size.label, outcome: c.utilisation <= 1 + 1e-9 ? "within" : "over", reason: `${c.label}: ${c.words}`.slice(0, 600), utilisation: r3(c.utilisation) })),
+  };
+}
+
+export const SAVE_WOOD_DESIGN_COMMAND: PackCommandDef = {
+  type: SAVE_WOOD_DESIGN,
+  schema: saveCommand,
+  execute(model, raw) {
+    return guard(() => {
+      const parsed = saveCommand.safeParse(raw);
+      if (!parsed.success) refuse("invalid_value", `The wood design is not valid: ${parsed.error.issues.slice(0, 3).map((i) => `${i.path.join(".")} ${i.message}`).join("; ")}.`);
+      const c = parsed.data;
+      if (JSON.stringify(c.input).length > WOOD_DESIGN_RECORD_MAX_BYTES) refuse("invalid_value", `The wood design input is larger than ${WOOD_DESIGN_RECORD_MAX_BYTES / 1024} KiB.`);
+      if ((c.member === "header") !== (c.openingId !== null)) refuse("invalid_value", "A header design names its opening; a stud design names none.");
+      const reader = new TrackedReader(model);
+      const framing = reader.get(asElementId(c.framingId));
+      if (!isLiveElement(framing) || !isWallFraming(framing)) refuse("element_not_found", "Choose an existing wall framing set.", [asElementId(c.framingId)]);
+      const now = geometryNow(model.elements, framing, c.member, c.openingId);
+      if (isRefused(now)) return refuse("invalid_value", now.refused);
+      const geometry: Record<string, unknown> = { ...now };
+      const differs = GEOMETRY_KEYS[c.member].filter((k) => JSON.stringify(c.input[k]) !== JSON.stringify(geometry[k]));
+      if (differs.length > 0) refuse("invalid_value", `The design's ${differs.join(", ")} differ from the framing (${differs.map((k) => `${k} ${JSON.stringify(geometry[k])}`).join(", ")}). Design again from the framing as it is.`);
+      const code = ndsCodeOfRecord(model.elements);
+      if (!code.ok) return refuse("invalid_value", code.reason);
+      reader.get(asElementId(code.record.determinationId));
+      const named: unknown = c.input.nds;
+      const edition: unknown = isPlainRecord(named) ? named.edition : undefined;
+      const source: unknown = isPlainRecord(named) ? named.source_reference : undefined;
+      if (edition !== code.record.edition || source !== code.record.source) {
+        refuse("invalid_value", `The design names ${typeof edition === "string" ? `NDS ${edition}` : "no NDS edition"}${typeof source === "string" ? ` (${source})` : ""}, but the project's NDS Code of Record is ${codeLine(code.record)}. Design again under the project's record.`);
+      }
+      const result = resultOf(c.member, c.input);
+      if (isRefused(result)) return refuse("invalid_value", result.refused);
+      const key = asElementId(c.id);
+      const existing = reader.find(key);
+      const other = woodDesignRecords(model.elements, c.framingId).find((r) => r.member === c.member && r.openingId === c.openingId && r.id !== c.id);
+      if (other) refuse("already_exists", `This ${c.member} already has design record ${other.id}; save to that id.`, [asElementId(other.id)]);
+      if (existing && isLiveElement(existing) && String(existing.kind) !== WOOD_DESIGN_RECORD) refuse("already_exists", `${c.id} is another kind of element.`, [key]);
+      const working = draftElements(model.elements);
+      const base = existing && isLiveElement(existing) ? { id: existing.id, version: existing.version, authoredRev: existing.authoredRev } : { id: key, version: 0, authoredRev: {} };
+      const el: WoodDesignRecordElement = {
+        ...base,
+        kind: WOOD_DESIGN_RECORD,
+        framingId: c.framingId, openingId: c.openingId, member: c.member,
+        input: c.input, inputFingerprint: digest(c.input),
+        geometry, geometryFingerprint: digest(geometry),
+        ...result,
+        savedAt: c.savedAt, revision: c.revision,
+        codeOfRecord: { ...code.record },
+        ...(framing.partition && { partition: framing.partition }),
+      };
+      working[key] = storedElement.parse(el);
+      return finish(reader, working, [key], [], () => [], {
+        summary: [`${existing ? "Updated" : "Saved"} the ${c.member} design ${c.id} (${el.status}${el.selected ? `, ${el.selected}` : ""})`],
+      });
+    });
+  },
+};
+
+export const DELETE_WOOD_DESIGN_COMMAND: PackCommandDef = {
+  type: DELETE_WOOD_DESIGN,
+  schema: deleteCommand,
+  execute(model, raw) {
+    return guard(() => {
+      const parsed = deleteCommand.safeParse(raw);
+      if (!parsed.success) refuse("invalid_value", "Name the wood design record to remove.");
+      const reader = new TrackedReader(model);
+      const key = asElementId(parsed.data.id);
+      const el = reader.get(key);
+      if (!isLiveElement(el) || String(el.kind) !== WOOD_DESIGN_RECORD) refuse("element_not_found", "Choose an existing wood design record.", [key]);
+      const working = draftElements(model.elements);
+      delete working[key];
+      return finish(reader, working, [], [], () => [], { removedIds: [key], summary: [`Removed wood design record ${parsed.data.id}`] });
+    });
+  },
+};
+
+/** The ids a framing set's designs depend on beyond the framing: its records, the Code of Record each ran under and the project's now. For lint and calc blocks. */
+export function woodDesignDependencies(model: Pick<ModelState, "elements">, framingId: string): string[] {
+  const records = woodDesignRecords(model.elements, framingId);
+  const codes = new Set(records.map((r) => r.codeOfRecord.determinationId));
+  for (const id of ndsCodeOfRecordIds(model.elements)) codes.add(id);
+  return [...records.map((r) => r.id), ...[...codes].filter((id) => model.elements[id])];
+}

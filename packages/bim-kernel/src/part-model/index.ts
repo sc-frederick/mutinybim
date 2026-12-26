@@ -20,3 +20,4 @@ export { PART_VIEWS, partViewLinework, partViewProjector, partViewSvg, type Part
 export { partSymbolLines } from "./symbols";
 export { firstRigidContact, type RigidContactMotion, type RigidContactObstacle, type RigidContactResult } from "./rigid-contact";
 export { MESH_FILE_FORMAT, MESH_FILE_KIND, MESH_FILE_LIMITS, MESH_SEVERAL_PIECES, MeshFileBodies, checkMesh, decodeMeshFile, encodeMeshFile, faceTriangles, loadMeshFiles, memoryMeshFileStore, meshFileBodies, meshFileBodyOf, meshFileDigestsOf, meshFileExact, meshFileId, meshFileKey, meshFileIdsOf, meshFileInfoOf, meshFileLoaded, meshFileOf, meshFilePartModel, meshFileRecord, type CheckedMesh, type MeshFileBounds, type MeshFileInfo, type MeshFileMesh, type MeshFileRecord, type MeshFileStore, type MeshFilesLoaded } from "./mesh-file";
+export { modelInForce, setOpenModel, withModelInForce } from "../packs/scope";

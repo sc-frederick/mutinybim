@@ -820,12 +820,12 @@ export default defineScript({
 
 ## Read Structural Codes of Record
 
-Reads the independently recorded IBC, ASCE 7, AISC 360 and ACI 318 slots, including their saved source references. A missing recorded slot remains unresolved; the script supplies no defaults and makes no design check.
+Reads the independently recorded IBC, ASCE 7, AISC 360, ACI 318 and NDS slots, including their saved source references. A missing recorded slot remains unresolved; the script supplies no defaults and makes no design check.
 
 Run it: `npm run example -- structural-code-of-record --showcase`, or paste it to an assistant connected to the tool server on the Showcase model. Source: [`packages/bim-script/examples/structural-code-of-record.ts`](../../packages/bim-script/examples/structural-code-of-record.ts).
 
 ```ts
-/** Read the four independent Structural Code of Record slots without supplying defaults. */
+/** Read the five independent Structural Code of Record slots without supplying defaults. */
 import { defineScript } from "@permitzip/bim-script";
 
 const CODES = [
@@ -833,6 +833,7 @@ const CODES = [
   { key: "code_of_record.structural.asce7", label: "ASCE 7" },
   { key: "code_of_record.structural.aisc360", label: "AISC 360" },
   { key: "code_of_record.structural.aci318", label: "ACI 318" },
+  { key: "code_of_record.structural.nds", label: "NDS" },
 ] as const;
 
 export default defineScript({
@@ -9563,6 +9564,226 @@ export default defineScript({
     const lap = { kind: "patrol", places: ["alley", "north", "west", "south"] } as const;
     const run = games.simulate(ctx, race.id, { people: { driver: [lap, lap, lap] } });
     ctx.report("The race on foot", { phase: run.phase, laps: run.each?.["driver~1"]?.laps ?? 0, seconds: Math.round(run.elapsedSeconds), walkedM: Math.round((run.roles[0]?.walkedMm ?? 0) / 1000) });
+  },
+});
+```
+
+## Forklift that carries loads, with pallets, on any level
+
+A forklift whose forks lift and carry loads while people walk, and up to nine pallets of cartons for it, on the level you name and facing the way you say. Drive in under a pallet, hold R to lift it, take it anywhere and stack it. Says so if there is no floor there.
+
+Run it: `npm run example -- forklift-and-pallets`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/forklift-and-pallets.ts`](../../packages/bim-script/examples/forklift-and-pallets.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * A forklift that carries loads, and pallets of cartons for it, on any level.
+ *
+ * Give it a level's name, where the truck stands and which way it faces. The
+ * pallets stand in rows of three ahead of it. Then press W in 3D, walk up to
+ * the forklift and press E. W A S D drives, Space brakes, R and F work the
+ * forks, T and G tilt the mast. Drive the forks in under a pallet until the
+ * carriage meets it, hold R, and it comes along. F sets it down, on the floor
+ * or on another pallet. Others in the walk see it move, and leaving the walk
+ * puts everything back: none of it edits the model.
+ *
+ * Two lines do the lifting. `drive({ forks })` names the body that goes in
+ * under a load and the most it lifts, and `load({ massKg })` says a part can be
+ * lifted. Draw a load of your own with straight sides and room under it for the
+ * forks, 190 to 310 mm each side of its middle and up to 95 mm high.
+ *
+ * It needs about 6 x 9 m of clear floor, and says so when there is no floor
+ * there: the truck stops where a floor ends. In an empty model it makes one.
+ * Sizes are nominal, no maker's. Run it: `npm run example -- forklift-and-pallets`.
+ */
+import { building, defineScript, equipment, parts, units } from "@permitzip/bim-script";
+
+const mm = units.mm;
+type Point = readonly [number, number, number];
+const YELLOW = "#f2b01e", DARK = "#30353c", STEEL = "#9aa3ab", RUBBER = "#212327", WOOD = "#c79f68", CARTON = ["#c69563", "#bb8954"] as const;
+const SIDES = [["left", -1], ["right", 1]] as const;
+/** How far ahead of the truck's middle the first row stands, and the space from pallet to pallet. */
+const FIRST = 4500, ASIDE = 2100, BEHIND = 2600, ACROSS = 3;
+
+/** Its front is toward +y. The mast tilts, the inner rails rise half as far as the carriage, and the forks go with the carriage. */
+function forklift() {
+  const b = parts.part("Forklift", { type: "2 t, 3 m lift", category: "generic" });
+  /** A box by two of its corners. */
+  const box = (id: string, material: string, [x0, y0, z0]: Point, [x1, y1, z1]: Point) => {
+    b.box({ length: mm(x1 - x0), width: mm(y1 - y0), height: mm(z1 - z0) }, { x: mm((x0 + x1) / 2), y: mm((y0 + y1) / 2), base: mm(z0), id, material });
+    return id;
+  };
+  /** The same box on the left and on the right, `x0` to `x1` from the middle. */
+  const pair = (id: string, material: string, [x0, y0, z0]: Point, [x1, y1, z1]: Point) =>
+    SIDES.map(([side, s]) => box(`${id}_${side}`, material, [Math.min(s * x0, s * x1), y0, z0], [Math.max(s * x0, s * x1), y1, z1]));
+  b.instanceParam("lift", { label: "Forks raised", kind: "length", min: 0, max: 3000, default: 0 });
+  b.instanceParam("tilt", { label: "Mast tilted back", kind: "angle", min: -4, max: 8, default: 0 });
+  b.instanceParam("steer", { label: "Steered left", kind: "angle", min: -40, max: 40, default: 0 });
+  // Radii 31 to 23: after this far both sizes of wheel have gone round a whole number of times.
+  b.instanceParam("rolled", { label: "Distance rolled", kind: "length", min: 0, max: 2 * Math.PI * 10 * 31 * 23, default: 0 });
+
+  box("chassis", YELLOW, [-360, -1200, 150], [360, 700, 630]);
+  box("counterweight", DARK, [-520, -1200, 630], [520, -700, 1050]);
+  box("bumper", DARK, [-400, -1240, 260], [400, -1200, 560]);
+  box("seat", DARK, [-250, -660, 630], [250, -180, 930]);
+  box("backrest", DARK, [-250, -695, 930], [250, -605, 1410]);
+  box("dash", YELLOW, [-350, 440, 630], [350, 600, 1150]);
+  box("floor_plate", STEEL, [-340, -170, 630], [340, 430, 642]);
+  // The sides stop short of the wheels, so the rear ones have room to steer.
+  pair("skirt", YELLOW, [360, -570, 250], [540, 90, 630]);
+  pair("fender", YELLOW, [360, -1200, 490], [540, -570, 630]);
+  pair("tail_light", "#d3261f", [380, -1208, 800], [500, -1200, 900]);
+  pair("rear_post", DARK, [445, -1085, 630], [515, -1015, 2150]);
+  pair("front_post", DARK, [445, 525, 630], [515, 595, 2150]);
+  pair("headlight", "#fdf6da", [445, 595, 1880], [525, 640, 1980]);
+  // An open guard: the driver has to see up through it to a pallet on the forks.
+  pair("guard_side", DARK, [480, -1090, 2150], [540, 610, 2210]);
+  for (const [n, y] of [-1060, -780, -500, -220, 60, 340, 580].entries()) box(`guard_bar_${n}`, DARK, [-480, y - 30, 2150], [480, y + 30, 2200]);
+  b.cylinder({ diameter: mm(300), length: mm(760), axis: "x" }, { y: mm(-950), base: mm(1060), id: "gas_bottle", material: "#d9dde1" });
+  pair("bottle_strap", DARK, [180, -1106, 1050], [220, -794, 1364]);
+  // A wheel to steer by, lying flat on its column. Its rim is as thick as fingers close round.
+  box("column", DARK, [-30, 140, 630], [30, 200, 1172]);
+  box("spoke", DARK, [-145, 158, 1172], [145, 182, 1186]);
+  b.extrude(parts.circle(mm(330)).hole(parts.circle(mm(274))).at(mm(0), mm(170)), { on: "plan", from: mm(1166), to: mm(1194), id: "steering_wheel", material: RUBBER });
+
+  const wheels = SIDES.flatMap(([side, s]) => ([["front", 420, 310, 200, "ground"], ["rear", -880, 230, 180, `knuckle_${side}`]] as const).map(([end, y, radius, width, parent]) => {
+    const id = `${end}_wheel_${side}`, x = s * 480;
+    b.cylinder({ diameter: mm(2 * radius), length: mm(width), axis: "x" }, { x: mm(x), y: mm(y), base: mm(0), id: `${id}_tire`, material: RUBBER });
+    b.cylinder({ diameter: mm(1.1 * radius), length: mm(width + 10), axis: "x" }, { x: mm(x), y: mm(y), base: mm(0.45 * radius), id: `${id}_rim`, material: "#e8e6df" });
+    // Bars across the rim, so it shows that it turns.
+    box(`${id}_bar`, DARK, [x - width / 2 - 9, y - 30, 0.6 * radius], [x + width / 2 + 9, y + 30, 1.4 * radius]);
+    return { id, x, y, radius, parent, side };
+  }));
+
+  const mast = pair("outer", DARK, [285, 735, 100], [375, 865, 2150]);
+  mast.push(box("mast_tie", DARK, [-285, 735, 2060], [285, 765, 2150]));
+  const inner = pair("inner", STEEL, [209, 755, 110], [279, 845, 2110]);
+  const carriage = [
+    box("carriage_low", DARK, [-480, 880, 140], [480, 930, 260]), box("carriage_high", DARK, [-480, 880, 480], [480, 930, 600]),
+    box("load_guard", DARK, [-480, 890, 1180], [480, 930, 1240]),
+    ...[-450, -270, -90, 90, 270, 450].map((x, n) => box(`load_guard_bar_${n}`, DARK, [x - 15, 890, 260], [x + 15, 930, 1180])),
+  ];
+  const forks = pair("fork", STEEL, [190, 930, 50], [310, 2000, 95]);
+
+  const up = { at: { x: 0, y: 800, z: 0 }, along: "z" } as const;
+  b.mechanism({
+    bodies: [
+      { id: "steering", name: "Steering wheel", features: ["steering_wheel", "spoke"] },
+      ...SIDES.map(([side]) => ({ id: `knuckle_${side}`, name: `Steering knuckle, ${side}`, features: [] })),
+      ...wheels.map(({ id }) => ({ id, name: id.replaceAll("_", " "), features: [`${id}_tire`, `${id}_rim`, `${id}_bar`] })),
+      { id: "mast", name: "Mast", features: mast },
+      { id: "inner", name: "Inner rails", features: inner },
+      { id: "carriage", name: "Carriage", features: carriage },
+      // A body of their own, so they slide under a load that the carriage stops at.
+      { id: "forks", name: "Forks", features: forks },
+    ],
+    joints: [
+      // It steers from the back: to go left, the rear wheels point right, and the driver's wheel goes round further than they do.
+      { kind: "revolute", id: "steering", name: "Steering column", parent: "ground", child: "steering", axis: { at: { x: 0, y: 170, z: 0 }, along: "z" }, value: { formula: "1.5 * steer" } },
+      ...SIDES.map(([side, s]) => ({ kind: "revolute" as const, id: `steer_${side}`, name: `Kingpin, ${side}`, parent: "ground", child: `knuckle_${side}`, axis: { at: { x: s * 480, y: -880, z: 230 }, along: "z" as const }, value: { formula: "-steer" } })),
+      ...wheels.map(({ id, x, y, radius, parent }) => ({ kind: "revolute" as const, id: `${id}_axle`, name: "Axle", parent, child: id, axis: { at: { x, y, z: radius }, along: "x" as const }, value: { formula: `-rolled / ${radius} * 57.29577951` } })),
+      { kind: "revolute", id: "tilt", name: "Tilt cylinders", parent: "ground", child: "mast", axis: { at: { x: 0, y: 700, z: 300 }, along: "x" }, value: { param: "tilt" } },
+      { kind: "prismatic", id: "inner_lift", name: "Inner lift", parent: "mast", child: "inner", axis: up, value: { formula: "lift / 2" } },
+      { kind: "prismatic", id: "carriage_lift", name: "Carriage lift", parent: "mast", child: "carriage", axis: up, value: { param: "lift" } },
+      { kind: "prismatic", id: "fork_lift", name: "Fork lift", parent: "mast", child: "forks", axis: up, value: { param: "lift" } },
+    ],
+    closures: [],
+  });
+  const grip = (side: -1 | 1) => ({ kind: "bar", body: "steering", at: [mm(side * 107), mm(277), mm(1180)], out: [0, -0.45, 0.89], along: [0.71, side * -0.71, 0], thickness: mm(28) }) as const;
+  b.drive({
+    name: "Forklift", seat: { y: mm(-400), z: mm(930) }, topSpeed: mm(5000), acceleration: mm(2500), turnDegPerSec: 95, steered: "steer", rolled: "rolled",
+    controls: [{ name: "Forks", param: "lift", perSecond: mm(700) }, { name: "Mast", param: "tilt", perSecond: 8 }],
+    grips: { left: grip(-1), right: grip(1) },
+    forks: { body: "forks", capacityKg: 2000 },
+  });
+  return b.build();
+}
+
+/** A 1,200 x 1,000 pallet with three layers of cartons strapped to it. Straight sides all round, which the walk's exact check can read. */
+function cartons(massKg: number) {
+  const b = parts.part("Pallet of cartons", { type: `1200 x 1000, ${massKg} kg`, category: "generic" });
+  const box = (material: string, [x, y, base]: Point, [length, width, height]: Point) => b.box({ length: mm(length), width: mm(width), height: mm(height) }, { x: mm(x), y: mm(y), base: mm(base), material });
+  for (const y of [-450, 0, 450]) box(WOOD, [0, y, 0], [1200, 100, 22]);
+  for (const x of [-575, 0, 575]) box(WOOD, [x, 0, 22], [50, 1000, 100]);
+  for (const y of [-450, -270, -90, 90, 270, 450]) box(WOOD, [0, y, 122], [1200, 100, 22]);
+  for (const layer of [0, 1, 2]) {
+    for (const [i, x] of [-390, 0, 390].entries()) for (const [j, y] of [-242, 242].entries()) {
+      box(CARTON[(i + j + layer) % 2 ? 1 : 0], [x, y, 144 + 300 * layer], [386, 480, 297]);
+      // A shipping label on the side that faces out.
+      box("#f1efe9", [x + 90, y + Math.sign(y) * 240.5, 144 + 300 * layer + 90], [130, 1, 90]);
+    }
+  }
+  for (const x of [-390, 390]) {
+    box(DARK, [x, 0, 1041], [16, 970, 3]);
+    for (const y of [-483.5, 483.5]) box(DARK, [x, y, 144], [16, 3, 900]);
+  }
+  b.load({ massKg });
+  return b.build();
+}
+
+/** Whether a point is inside an outline. */
+const inside = (x: number, y: number, outline: readonly { readonly x: number; readonly y: number }[]) =>
+  outline.reduce((is, a, i) => {
+    const b = outline[(i + 1) % outline.length] ?? a;
+    return (a.y > y) !== (b.y > y) && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x ? !is : is;
+  }, false);
+
+export default defineScript({
+  kind: "layout",
+  notes: { publicNote: "Placed a forklift that carries loads while people walk, and pallets for it." },
+  reads: { levels: true, kinds: ["slab", "part"] },
+  parameters: {
+    level: { type: "text", label: "Level name (empty: the lowest one)", default: "", maxLength: 200 },
+    x: { type: "number", label: "Truck, x (mm)", default: 0 },
+    y: { type: "number", label: "Truck, y (mm)", default: 0 },
+    facing: { type: "number", label: "Way it faces, degrees from +x, counterclockwise", default: 90, min: -360, max: 360 },
+    pallets: { type: "number", integer: true, label: "Pallets", default: 3, min: 1, max: 9 },
+    kg: { type: "number", label: "What each pallet weighs, kg (the truck lifts 2,000)", default: 450, min: 1, max: 20000 },
+  },
+  run(ctx, { level: wanted, x, y, facing, pallets, kg }) {
+    const levels = [...ctx.model.ofKind("level")].sort((a, b) => a.elevationMm - b.elevationMm);
+    const name = wanted.trim().toLowerCase();
+    const found = name ? levels.find((l) => l.name.toLowerCase() === name) : levels[0];
+    if (!found && levels.length > 0) throw new Error(`There is no level "${wanted}". This model has ${levels.map((l) => l.name).join(", ")}.`);
+    const level = found?.id ?? building.level(ctx, { name: wanted.trim() || "Level 1", elevation: mm(0) });
+
+    const turn = (facing * Math.PI) / 180;
+    /** A place so far ahead of the truck and to its left. */
+    const from = (ahead: number, left: number) => ({ x: Math.round(x + ahead * Math.cos(turn) - left * Math.sin(turn)), y: Math.round(y + ahead * Math.sin(turn) + left * Math.cos(turn)) });
+    const spots = Array.from({ length: pallets }, (_, i) => {
+      const row = Math.floor(i / ACROSS), inRow = Math.min(ACROSS, pallets - row * ACROSS);
+      return from(FIRST + BEHIND * row, ((inRow - 1) / 2 - (i % ACROSS)) * ASIDE);
+    });
+    const plan = (p: { readonly x: number; readonly y: number }) => ({ x: mm(p.x), y: mm(p.y) });
+    if (!found) {
+      const far = FIRST + BEHIND * Math.ceil(pallets / ACROSS) + 2000;
+      building.floor(ctx, { level, points: [from(-4000, -6000), from(far, -6000), from(far, 6000), from(-4000, 6000)].map(plan), thickness: mm(150) });
+    } else {
+      const floors = ctx.model.ofKind("slab")
+        .filter((slab) => [found.id, found.name].includes(slab.placement?.levelId ?? slab.partition?.level ?? ""))
+        .map((slab) => building.planArea(ctx, slab.id));
+      const off = [{ x, y }, ...spots].filter((p) => !floors.some(({ outline, holes }) =>
+        inside(p.x, p.y, outline) && !holes.some((hole) => inside(p.x, p.y, hole)))).length;
+      if (off > 0) ctx.report("No floor there", `${off} of the ${spots.length + 1} places are not on a floor of ${found.name}. The truck stops where a floor ends, so check x and y.`);
+    }
+
+    const marks = new Set(ctx.model.ofKind("part").map((part) => part.mark));
+    const next = (prefix: string) => {
+      let n = 1;
+      while (marks.has(`${prefix}-${n}`)) n++;
+      marks.add(`${prefix}-${n}`);
+      return `${prefix}-${n}`;
+    };
+    // Both are drawn with their front toward +y.
+    const rotationDeg = facing - 90;
+    const truck = next("FL");
+    equipment.place(ctx, { level, type: "example.carrying-forklift", definition: forklift(), mark: truck, at: plan({ x, y }), rotationDeg });
+    // Mass belongs to the type. Reuse a matching type without changing pallets placed earlier.
+    const type = `example.pallet-of-cartons-${kg}kg`;
+    for (const [i, spot] of spots.entries()) {
+      equipment.place(ctx, { level, type, ...(i === 0 ? { definition: cartons(kg) } : {}), mark: next("PAL"), at: plan(spot), rotationDeg });
+    }
+    ctx.label(`Place ${truck}, a forklift that carries loads, and ${pallets === 1 ? "a pallet" : `${pallets} pallets`} for it: press W in 3D, walk up to it and press E`);
   },
 });
 ```
@@ -20726,14 +20947,14 @@ export default defineScript({
 
 ## Truck terrain on C-107 and C-108
 
-Reads six SU-30 paths and checks a custom yard truck on ramp B, without saving a vehicle to the feature line. Reports first conflicts for grade, cross slope, crest and overhangs.
+Reads seven SU-30 paths, compares default and requested 5 ft terrain sampling across a trench, and checks a custom yard truck on ramp B. Reports first conflicts for grade, cross slope, crest and overhangs.
 
 Run it: `npm run example -- civil-swept-terrain --showcase`, or paste it to an assistant connected to the tool server on the Showcase model. Source: [`packages/bim-script/examples/civil-swept-terrain.ts`](../../packages/bim-script/examples/civil-swept-terrain.ts).
 
 ```ts
 // Run with npm run example -- civil-swept-terrain --showcase.
-// C-107 compares ramp grades. C-108 isolates cross slope, crest clearance
-// and both overhangs. Each route checks one synthetic limit at sampled points.
+// C-107 compares ramp grades. C-108 isolates cross slope, crest clearance,
+// a trench and both overhangs. Each route checks one synthetic limit at sampled points.
 import { civil, defineScript } from "@permitzip/bim-script";
 
 export default defineScript({
@@ -20786,6 +21007,24 @@ export default defineScript({
         firstConflictMm: value("terrain_first_conflict_mm"),
         findings: result.run.issues.filter(issue => issue.severity === "error").map(issue => issue.message),
       });
+    }
+
+    // The 880 mm trench lies between the 10 ft and 15 ft stations.
+    const featureLineId = "fl-c108-trench";
+    if (ctx.model.find(featureLineId)) {
+      const terrain = { surfaceId: "gs-c108-trench", maxGradePct: 6 };
+      const compare = (options: { stepFt?: number; terrain?: typeof terrain }) => {
+        const result = civil.sweptPath(ctx, { vehicle: "su_30", featureLineId, ...options });
+        if (!result.ok) throw new Error(result.reason);
+        const value = (key: string) => result.run.values.find(row => row.key === key)?.value ?? null;
+        return { status: value("status"), firstConflictMm: value("terrain_first_conflict_mm") };
+      };
+      ctx.report("C-108 trench · 5 ft request", {
+        ...terrain, planOnly: compare({ stepFt: 5 }), defaultTerrain: compare({ terrain }),
+        coarseTerrain: compare({ terrain, stepFt: 5 }),
+      });
+    } else {
+      ctx.report(featureLineId, "Route missing. Open Showcase C-108 to compare terrain sampling.");
     }
   },
 });
@@ -21090,6 +21329,228 @@ export default defineScript({
       column,
       allPass: [...footings, wall, column].every((c) => c.passes),
     });
+  },
+});
+```
+
+## Wood wall framing with a cut list
+
+Frames a 16 ft x 12 ft room's four 2x6 walls with a door and a window from the engineer's stated sizes: studs at 16 in., double top plates, kings, jacks, two-ply headers, a sill and cripples, with corner and tee assemblies. Reports each wall's cut list, the header geometry struct.wood_beam needs, and anything it could not frame. The framing is derived from the walls and is not saved; nothing is sized or checked for strength.
+
+Run it: `npm run example -- wood-wall-framing`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/wood-wall-framing.ts`](../../packages/bim-script/examples/wood-wall-framing.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Wood wall framing for a small room: four 2x6 walls with a door and a
+ * window, framed from the sizes an engineer states, with the cut list and
+ * the header geometry struct.wood_beam needs.
+ *
+ * structural.frameWall stores only the settings: stud size and spacing, top
+ * plates, the bearing classification, the header size and jack studs, and
+ * any per-opening overrides. The studs, plates, kings, jacks, headers, sills
+ * and cripples are worked out from each wall every time the model is read, so
+ * moving the window moves its framing. They stay derived (drawn, scheduled
+ * and checked against services, but not stored) until a person saves them as
+ * parts with structural.saveWallFraming. This script saves nothing.
+ *
+ * Nothing here sizes a member or checks strength. The sizes are the
+ * engineer's; the header inputs below still need loads, design values and
+ * deflection limits before struct.wood_beam can check them. Compare the
+ * header spans and sizes with the framing plans before using those inputs.
+ *
+ * Run it: `npm run example -- wood-wall-framing`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "opening", "component", "part"] },
+  parameters: {},
+  notes: { publicNote: "Frame a 16 ft x 12 ft room's 2x6 walls with a door and a window, and report the cut list and header inputs. Geometry only; nothing is sized." },
+  run(ctx) {
+    // Away from anything else, so it also runs on a model that already has a building (the Showcase).
+    const X = 900, Y = -300;
+    const at = (x: number, y: number) => ({ x: ft(X + x), y: ft(Y + y) });
+    const level = building.level(ctx, { name: "WF Level 1", elevation: ft(0) });
+    const wall = (from: [number, number], to: [number, number]) =>
+      building.wall(ctx, { level, from: at(...from), to: at(...to), thickness: inch(5.5), height: ft(9) });
+    const south = wall([0, 0], [16, 0]);
+    const east = wall([16, 0], [16, 12]);
+    const north = wall([16, 12], [0, 12]);
+    const west = wall([0, 12], [0, 0]);
+    building.wallOpening(ctx, { wall: south, along: ft(4), sill: ft(0), width: ft(3), height: inch(82), mark: "D1" });
+    const window = building.wallOpening(ctx, { wall: north, along: ft(8), sill: inch(36), width: ft(5), height: ft(4), mark: "W1" });
+
+    // The engineer's sizes. The window's wider opening gets a deeper header and doubled jacks.
+    const settings = { studSize: "2x6", studSpacing: inch(16), topPlates: 2, bearing: "bearing", headerSize: "2-2x10", jacksPerSide: 1 } as const;
+    for (const w of [south, east, west]) structural.frameWall(ctx, { wall: w, ...settings });
+    structural.frameWall(ctx, { wall: north, ...settings, openings: { [window]: { headerSize: "2-2x12", jacksPerSide: 2 } } });
+
+    for (const [name, w] of [["South", south], ["East", east], ["North", north], ["West", west]] as const) {
+      const framing = structural.wallFraming(ctx, w);
+      ctx.report(`${name} wall framing`, {
+        complete: framing.complete,
+        members: framing.members.length,
+        cutList: framing.cutList.map((r) => `${r.count} x ${r.size} ${r.role.replace(/_/g, " ")} @ ${Math.round(units.in_(r.length, "mm"))} mm`),
+        headers: framing.headers.map((h) => ({ opening: h.mark, size: h.size, woodBeamInputs: h.woodBeamInputs })),
+        findings: framing.findings.map((f) => `${f.severity}: ${f.message}`),
+      });
+    }
+    ctx.label("Wood wall framing: a 16 ft x 12 ft room, derived and not saved");
+  },
+});
+```
+
+## Residential header and stud design from wall framing (NDS 2018)
+
+Frames a 2x6 bearing wall with a 5 ft window, then designs the window header from the framing (struct.wood_header_design: span, bearing and room for the header from the framing; floor loads, CD, own weight, bracing, deflection limits and design values from the engineer), selects the shallowest two-ply size within bending, shear, bearing and deflection and reports why each shallower size failed. Saves the design, applies the selected size to the framing's header override, checks the common studs in compression with column stability and plate bearing (struct.wood_stud), and lists both saved designs with whether each is stale. Sample design values; not for construction.
+
+Run it: `npm run example -- wood-header-stud-design`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/wood-header-stud-design.ts`](../../packages/bim-script/examples/wood-header-stud-design.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Residential header and stud design from wall framing (2018 NDS ASD).
+ *
+ * A 2x6 bearing wall, 9 ft tall, with a 5 ft window. The framing comes from
+ * structural.frameWall. The window header is then designed from it: the
+ * framing gives the clear span, the bearing on the jacks, the room under the
+ * top plates and the wall depth. The engineer gives the rest: the floor load on
+ * the header, the load duration factor, its own weight, the bracing, the
+ * deflection limits, the ply count and the design values.
+ *
+ * 0. Read the project's NDS Code of Record (structural.ndsCodeOfRecord). The
+ *    designs run under its confirmed edition and source, and only for NDS 2018:
+ *    a 2024 project is refused, not run with 2018 provisions. On a model with
+ *    no NDS record at all, this example records a SAMPLE NDS 2018 record so it
+ *    can run; on a real project the engineer confirms the edition and its
+ *    adoption source in Codes of Record instead.
+ * 1. Design the header (structural.designWallHeader). Every size the values
+ *    are given for is checked with struct.wood_beam, shallowest first, and the
+ *    first one within every check is selected. The report shows why each
+ *    shallower size was rejected.
+ * 2. Save the design (structural.saveWoodDesign). The save command runs the
+ *    calc again and keeps what it finds, beside the framing.
+ * 3. Apply it (structural.applyHeaderDesign): the selected size becomes the
+ *    window's header override. Nothing changes in the framing until this
+ *    step, and the header keeps its member ids.
+ * 4. Check the common studs in compression (structural.designWallStud) with
+ *    the load per stud, and save that too. Bending in the studs (wind on the
+ *    wall) is outside this check: struct.wood_stud refuses it.
+ * 5. List the designs with whether each is stale (structural.woodDesigns).
+ *
+ * The design values below are SAMPLE numbers, not a real species and grade,
+ * and the loads are the engineer's to state. Replace them with values from the
+ * NDS Supplement (or a manufacturer's report for LVL or PSL), with their
+ * source. Compare every result with the project's own calculations.
+ *
+ * Run it: `npm run example -- wood-header-stud-design`.
+ */
+import { building, defineScript, structural, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+
+/** SAMPLE design values, with their reference size factors. Not a real species or grade. */
+const SAMPLE_VALUES = {
+  id: "sample-sawn",
+  family: "sawn_lumber",
+  species: "SAMPLE species",
+  grade: "SAMPLE grade",
+  fb_psi: 900, fv_psi: 180, fc_psi: 1350, fc_perp_psi: 625, e_psi: 1_600_000, emin_psi: 580_000,
+  size_factors: { "2x6": { fb: 1.3, fc: 1.1 }, "2x8": { fb: 1.2, fc: 1.05 }, "2x10": { fb: 1.1, fc: 1 }, "2x12": { fb: 1, fc: 1 } },
+  source: { document: "SAMPLE numbers for the worked example", edition: "none", table: "none", note: "not a real species or grade" },
+} as const;
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "opening", "component", "part", "struct.wood_design_record", "determination"] },
+  parameters: {},
+  notes: { publicNote: "Design a residential window header and check the wall studs from a framed 2x6 wall, save both designs and apply the header size. Sample design values; not for construction." },
+  run(ctx) {
+    // 0. The NDS edition. Only a model with no NDS record gets the SAMPLE one; a draft, 2024 or doubled record is left as it is.
+    const before = structural.ndsCodeOfRecord(ctx);
+    if (!before.ok && before.state === "missing") {
+      ctx.edit({
+        type: "record_determination", determinationId: "det-code-structural-nds-sample", subject: { kind: "model" }, key: "code_of_record.structural.nds",
+        title: "Structural Code of Record — NDS 2018 (SAMPLE)", value: "NDS 2018",
+        inputs: [{ key: "instrument", value: "NDS" }, { key: "edition", value: "2018" }, { key: "source_reference", value: "SAMPLE record for the wood design example; replace with the project's adoption record" }],
+        reasoning: "SAMPLE record so the example runs on a model with no NDS Code of Record. Not an adoption finding.",
+        decidedBy: "Example script", decidedAt: "2026-12-23T00:00:00Z", edition: "2018", confidence: "low",
+      });
+    }
+    const code = structural.ndsCodeOfRecord(ctx);
+    ctx.report("0. NDS Code of Record", code);
+    if (!code.ok || !code.designed) {
+      ctx.label(`Wood design not run: ${code.reason ?? "the NDS Code of Record does not allow it"}`);
+      return;
+    }
+
+    // Away from anything else, so it also runs on a model that already has a building (the Showcase).
+    const at = (x: number) => ({ x: ft(950 + x), y: ft(-340) });
+    const level = building.level(ctx, { name: "WD Level 1", elevation: ft(0) });
+    const wall = building.wall(ctx, { level, from: at(0), to: at(16), thickness: inch(5.5), height: ft(9) });
+    const window = building.wallOpening(ctx, { wall, along: ft(8), sill: inch(36), width: ft(5), height: ft(4), mark: "W1" });
+    const framing = structural.frameWall(ctx, { wall, studSize: "2x6", studSpacing: inch(16), topPlates: 2, bearing: "bearing", headerSize: "2-2x12", jacksPerSide: 1 });
+
+    // 1. The header: floor dead 15 psf and live 40 psf over a 12 ft tributary width, plus the wall above.
+    const header = structural.designWallHeader(ctx, {
+      framing, opening: window,
+      plies: [2],
+      value_sets: [SAMPLE_VALUES],
+      support: "simply_supported",
+      dead_plf: 15 * 12 + 60,
+      live_plf: 40 * 12,
+      load_duration_factor: 1.0,
+      self_weight: { density_pcf: 35 },
+      compression_edge: "continuously_braced",
+      live_deflection_limit: 360,
+      total_deflection_limit: 240,
+    });
+    ctx.report("1. Header design", {
+      status: header.status,
+      selected: header.selected,
+      governing: header.governing,
+      maxUtilisation: header.maxUtilisation,
+      reactionOnJacksLbf: header.reactionLbf,
+      framingUsesNow: header.currentSize,
+      candidates: header.candidates.map((c) => `${c.size}: ${c.outcome} (${c.reason})`),
+      fromTheFraming: { clearSpanIn: header.input.clear_span_in, bearingIn: header.input.bearing_length_in, roomIn: header.input.max_depth_in, wallDepthIn: header.input.max_breadth_in },
+    });
+
+    // 2 and 3. Save the design, then apply the selected size to the framing.
+    const headerRecord = structural.saveWoodDesign(ctx, header, { revision: "A", savedAt: "2026-12-23" });
+    const applied = structural.applyHeaderDesign(ctx, framing, window);
+    ctx.report("2-3. Saved and applied", { record: headerRecord, ...applied });
+
+    // 4. The common studs: the floor load on 16 in. of wall, dead 15 psf and live 40 psf over 12 ft, plus 60 plf of wall above.
+    const tributaryFt = 16 / 12;
+    const stud = structural.designWallStud(ctx, {
+      framing,
+      values: SAMPLE_VALUES,
+      ke: 1,
+      weak_axis: "braced_by_sheathing",
+      dead_lbf: Math.round((15 * 12 + 60) * tributaryFt),
+      live_lbf: Math.round(40 * 12 * tributaryFt),
+      load_duration_factor: 1.0,
+      bending: "none",
+      plate_values: "same_as_stud",
+      bearing_clear_of_plate_end: true,
+    });
+    ctx.report("4. Stud check", {
+      status: stud.status,
+      size: stud.size,
+      governing: stud.governing,
+      checks: stud.checks.map((c) => `${c.label}: ${c.utilisation} (${c.words})`),
+      fromTheFraming: { nominal: stud.input.nominal, lengthIn: stud.input.length_in, spacingIn: stud.spacingIn },
+    });
+    structural.saveWoodDesign(ctx, stud, { revision: "A", savedAt: "2026-12-23" });
+
+    // 5. The saved designs, and whether the framing still matches them.
+    ctx.report("5. Saved designs", structural.woodDesigns(ctx, framing).map((d) => ({ id: d.id, member: d.member, status: d.status, selected: d.selected, codeOfRecord: d.codeOfRecord, stale: d.stale, applied: d.applied })));
+    ctx.label(`Header ${header.selected ?? "none passes"} applied to W1; studs ${stud.status}. Sample values, not for construction.`);
   },
 });
 ```

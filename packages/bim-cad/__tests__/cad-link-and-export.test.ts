@@ -541,6 +541,19 @@ describe("@permitzip/bim-cad: DWG/DXF export, 3D plane CAD/PDF linking, and alig
         offCampus.push(wall.id);
       }
     }
+    // The wood framing studies (S-607 on) sit east of the campus DWG too, one to a line so each phase adds its own.
+    for (const [groupId, count] of [
+      ["group-s607-wall-framing", 4],
+      ["group-s608-wood-design", 1],
+    ] as const) {
+      const studyWalls = Object.values(showcase.elements).filter((el) => el.kind === "wall" && el.groupId === groupId);
+      expect(studyWalls).toHaveLength(count);
+      for (const wall of studyWalls) {
+        if (wall.kind !== "wall") throw new Error(`Missing wall in ${groupId}`);
+        expect(Math.min(wall.start.x, wall.end.x) - wall.thickness / 2).toBeGreaterThan(extents.max.x + searchRadiusMm);
+        offCampus.push(wall.id);
+      }
+    }
     // G-443's walk game and G-448's chase are each played in a shell north of the plan, and G-447's powered room stands further north.
     for (const [groupId, count] of [["group-g443-walk-game", 1], ["group-g447-powered-room", 4], ["group-g448-chase-game", 2]] as const) {
       const northWalls = Object.values(showcase.elements).filter((el) => el.kind === "wall" && el.groupId === groupId);

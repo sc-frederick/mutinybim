@@ -507,6 +507,30 @@ export interface EditorGuestLinkPort {
   end(branch: string | null): Promise<void>
 }
 
+/** A change that waits for the signed-in person. */
+export interface EditorWaitingApproval {
+  readonly id: string
+  /** What it approves, in the app's own words. */
+  readonly title: string
+  /** Its own page, with all of it. */
+  readonly href: string
+  /** Whether they may approve it from the editor. If not, only on its own page. */
+  readonly here: boolean
+  /** Why it can't be approved any more, in words. */
+  readonly outdated?: string | undefined
+}
+
+/** The person's own waiting approvals. An answer goes to the app, which checks who gives it as it does on its own page. */
+export interface EditorApprovalsPort {
+  subscribe(listener: () => void): () => void
+  /** Those known now. The same list until one changes. */
+  waiting(): readonly EditorWaitingApproval[]
+  /** Look again now. */
+  refresh(): void
+  /** What happened, in words. `ok` false: it wasn't taken, and they can try again. */
+  answer(id: string, answer: 'approve' | 'decline'): Promise<{ readonly ok: boolean; readonly words: string }>
+}
+
 /** Everything the editor asks of a host's server. Every port is optional. */
 export interface EditorDataHost {
   /** Explicit showcase fixture switch. Absent on real projects, including external models. */
@@ -528,6 +552,8 @@ export interface EditorDataHost {
   readonly saveRender?: (file: File, signal: AbortSignal) => Promise<void>
   /** Short-lived relay access for voice in a meeting on this model. Absent: browsers connect directly where they can. */
   readonly meetingRelay?: (signal: AbortSignal) => Promise<{ readonly iceServers: RTCIceServer[]; readonly expiresAt: number }>
+  /** What this person's assistants wait for them to approve, where the app itself asks. Absent: they approve in their assistant. */
+  readonly approvals?: EditorApprovalsPort
   /** A fresh worker running `@permitzip/bim-meetings/voice-worker`, which encrypts meeting voice. Absent: meetings here have no voice. */
   readonly meetingVoiceWorker?: () => Worker
   /** Only for someone who may let guests into this project. */

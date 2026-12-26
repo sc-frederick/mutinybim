@@ -1249,6 +1249,18 @@ export function compileHvacTopologyToEpJson(
     return undefined;
   };
 
+  const hasSupply = (rp: ResolvedPart): boolean =>
+    rp.def.connectors.some((c) => c.systemKind?.toLowerCase() === "supply_air");
+  // A shared link or duct can also reach the return path and outdoor intake.
+  // An outdoor-air diffuser can serve a room, but a hood feeding the duct cannot.
+  // Keep legacy terminals of unknown stream and mixed terminals with a supply.
+  const nonSupplyTerminal = (rp: ResolvedPart): boolean =>
+    rp.kind === "air_terminal" && !hasSupply(rp) && rp.def.connectors.some((c) => {
+      const stream = c.systemKind?.toLowerCase();
+      return stream === "return_air" || stream === "exhaust_air" || stream === "relief_air" ||
+        (stream === "outside_air" && (c.role === "source" || c.endType === "mechanical.atmosphere"));
+    });
+
   /** The supply diffusers each unit reaches, by space. */
   const diffusersOf = new Map<ElementId, Map<ElementId, Set<ElementId>>>();
   // Keep evidence of authored service even when its targets are missing or
@@ -1262,7 +1274,7 @@ export function compileHvacTopologyToEpJson(
     diffusersOf.set(rp.part.id, diffusers);
     // Supply diffusers only: a return grille's airflow is not supply.
     const noteTerminal = (childRp: ResolvedPart, sp: ElementId): void => {
-      if (childRp.kind !== "air_terminal" || !childRp.def.connectors.some((c) => String(c.systemKind ?? "").toLowerCase() === "supply_air")) return;
+      if (childRp.kind !== "air_terminal" || !hasSupply(childRp)) return;
       diffusers.set(sp, (diffusers.get(sp) ?? new Set<ElementId>()).add(childRp.part.id));
       const cfm = readNum(childRp.part.values.airflow) ?? readNum(paramValue(childRp.def, childRp.part.values, "airflow"));
       if (cfm !== undefined && cfm > 0) terminalCfm.set(sp, (terminalCfm.get(sp) ?? 0) + cfm);
@@ -1295,7 +1307,7 @@ export function compileHvacTopologyToEpJson(
           }
         } else if (el.kind === "part") {
           const childRp = resolvedParts.get(el.id);
-          if (childRp && !PLANT_EQUIP_KINDS.has(childRp.kind)) {
+          if (childRp && !PLANT_EQUIP_KINDS.has(childRp.kind) && !nonSupplyTerminal(childRp)) {
             const sp = directSpaceOfPart(childRp);
             if (sp) {
               result.add(sp);
@@ -1321,6 +1333,7 @@ export function compileHvacTopologyToEpJson(
       if (!childRp) continue;
       if (childRp.kind === "air_terminal" || childRp.kind === "vav_box") {
         linked = true;
+        if (nonSupplyTerminal(childRp)) continue;
         const sp = directSpaceOfPart(childRp);
         if (sp) {
           result.add(sp);

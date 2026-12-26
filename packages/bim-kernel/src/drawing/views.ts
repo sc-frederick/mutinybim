@@ -5,7 +5,7 @@ import { organizationDisplay, organizationStanding, levelElements, viewFloor, ow
 export { leftOutOfDisciplineView, viewLevelElements, visibleViewLevelElements, planHeightRange, planViewRangeExcludes, planCutLeavesOut, planAutoTopLimitForLevels, planReachRange, otherLevelElementsInRange, planTagDrawn } from "./view-visibility";
 import { elevationText, lengthText, paperSizeText, unitSystemOf, type UnitSystem } from "../display-units";
 import { activeCategoryRegistry, isRepetitiveDevicePartCategory, type CategoryRegistry } from "../categories/registry";
-import { activePackSet, withModelStatePacks } from "../packs/scope";
+import { activePackSet, modelInForce, withModelInForce, withModelStatePacks } from "../packs/scope";
 import type { PackSet } from "../packs/set";
 import { registerRevisionCarry } from "../revision-carry";
 import { disciplineCovers, disciplineListCovers } from "../disciplines/registry";
@@ -105,6 +105,7 @@ import { resolvePartPlan } from "./part-outline";
 import { PartLabelIndex, drawPartClearancesBatch, drawPartSymbol, drawRunFitting, drawRunSegment, drawsCentreline, isSingleLineRun, partPlanOutline, systemLine, type BatchedClearanceZone, type PartLabelBox, type TextDrawStyle } from "./runs";
 import { partClearances } from "../spatial";
 import { clearanceLabel } from "../part-model/clearance";
+import { importedBodiesEpoch } from "../part-model/bodies";
 import { textUnderColour } from "./text-over-colour";
 import { flexPlanPoints, flexPoints } from "../routing/flex";
 import { INSULATION_DASH, insulationSectionCuts } from "./insulation";
@@ -131,7 +132,9 @@ import { proofViewports, type ProofViewports, type ProofViewport } from "./proof
 import { inkGreyTextOnFills } from "./text-ground";
 import { typicalCopiesOf } from "../organization/typicals";
 import { fieldBlockTextBlock, type FrozenBlocks } from "../blocks/sheet-block";
+import { BLOCK_DEPENDENCY_POINT } from "../blocks/dependency-point";
 import { renderFieldBlock } from "../blocks/render";
+import { hostIdOf } from "../qto/hosted";
 import type { PartInstance } from "../types";
 import type { Ceiling } from "../ceilings/types";
 import { ceilingForm, ceilingGrid, ceilingHeightText, ceilingSlope, isOpenToStructure, TILE_2FT_MM, TILE_4FT_MM } from "../ceilings";
@@ -4063,6 +4066,11 @@ export function sheetDependsOn(
   let allLevels = false;
   let allDisciplines = false;
   let sheetList = false;
+  /** Whether a block on this sheet would read an element it did not list (it was not in the model when it was drawn). */
+  const newReads: ((el: BimElement) => boolean)[] = [];
+  /** What the blocks on this sheet listed. Something new hosted on one of them (an opening in a framed wall) changes what they read. */
+  const blockReads = new Set<string>();
+  const blockRows = activePackSet().items(BLOCK_DEPENDENCY_POINT);
   /** Whether a change reaches a chart on this sheet, by what each says it read. */
   const charts: ((elementId: string, el: BimElement | undefined) => boolean)[] = [];
   // Callouts read the sheet their view is on: moving that view or renumbering its sheet reprints this one.
@@ -4127,7 +4135,13 @@ export function sheetDependsOn(
         allLevels = true;
         allDisciplines = true;
       }
-      for (const id of renderFieldBlock(model, item.block).dependsOn) owned.add(id);
+      for (const id of renderFieldBlock(model, item.block).dependsOn) {
+        owned.add(id);
+        blockReads.add(id);
+      }
+      // An element that joins what the block reads has no id to list yet: the block's own dependency rows say.
+      const subjectId = item.block.subjectId;
+      if (subjectId !== undefined) for (const row of blockRows) if (row.couldRead) newReads.push((el) => row.couldRead?.(model.elements, subjectId, el) === true);
     }
   }
   if (includeMarkups) {
@@ -4137,6 +4151,7 @@ export function sheetDependsOn(
     if (!includeMarkups && el?.kind === "drawing_item" && el.shape === "markup") return false;
     if (owned.has(elementId) || charts.some((reaches) => reaches(elementId, el))) return true;
     if (!el) return false;
+    if (blockReads.has(hostIdOf(el) ?? "") || newReads.some((reads) => reads(el))) return true;
     // Something new drawn on this sheet or in one of its views, or an incoming callout pointing at one of its views.
     if (el.kind === "drawing_item") return owned.has(el.ownerId) || (el.shape === "callout" && !!el.callout?.viewId && owned.has(el.callout.viewId));
     if (el.kind === "viewport") return owned.has(el.sheetId) || referenced.has(el.viewId);
@@ -4189,6 +4204,8 @@ interface SheetBaseCacheEntry {
   readonly settings: ModelState["settings"];
   readonly categories: CategoryRegistry;
   readonly packs: PackSet;
+  /** Which imported shapes were loaded when it was drawn: a file can arrive with no change to the model. */
+  readonly importedBodies: string;
   readonly dependsOn: (elementId: string, el: BimElement | undefined) => boolean;
   readonly scene: SheetScene;
 }
@@ -4513,6 +4530,7 @@ function buildSheetBaseSceneInScope(
   }
   const categories = activeCategoryRegistry();
   const packs = activePackSet();
+  const importedBodies = importedBodiesEpoch();
   const sourceKey = linked3dKey(opts.linked3d);
   let perSheet = sheetBaseCache.get(model.elements);
   const existing = perSheet?.get(sheetId);
@@ -4527,6 +4545,7 @@ function buildSheetBaseSceneInScope(
         e.settings === model.settings &&
         e.categories === categories &&
         e.packs === packs &&
+        e.importedBodies === importedBodies &&
         e.frozenBlocks === opts.frozenBlocks &&
         e.linked3dKey === sourceKey &&
         backgroundsEqual(e.backgrounds, opts.backgrounds) &&
@@ -4558,6 +4577,7 @@ function buildSheetBaseSceneInScope(
     settings: model.settings,
     categories,
     packs,
+    importedBodies,
     dependsOn: sheetDependsOn(model, sheetId, { includeMarkups: false }),
     scene,
   };
@@ -4684,6 +4704,7 @@ export function planPrintedText(model: ModelState, rawView: ViewElement, assumeT
  * previews). `opts.linked3d`: linked models drawn as context in a saved 3D view.
  */
 export function buildViewScene(model: ModelState, viewId: string, backgrounds: readonly SheetReference[] = [], opts: { readonly linked3d?: readonly LinkedSurfaceSource[]; readonly traceSources?: boolean } = {}): { scene: SheetScene; frame: ViewFrame } {
+  if (model.modelId && model.modelId !== modelInForce()) return withModelInForce(model.modelId, () => buildViewScene(model, viewId, backgrounds, opts));
   const rawView = model.elements[viewId];
   if (!rawView || rawView.kind !== "view" || rawView.deleted) throw new Error(`View ${viewId} does not exist`);
   const view = resolveViewElement(model.elements, rawView);

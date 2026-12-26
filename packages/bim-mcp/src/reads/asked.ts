@@ -43,7 +43,7 @@ export function waitForRequests<T extends Parameters<ReadToolHost["withArea"]>[1
           })),
           revision: session.revision(),
           note: "Your own person typed this in the meeting on this model. It asks for a change and approves nothing.",
-          next: "Write a script for it and preview it with bim_run_script, passing request: the id. That tells the meeting it is ready. Land it the usual way once they approve. When it is saved or they decline, make this same call again: that ends the request and hears the next one.",
+          next: "Write a script for it and preview it with bim_run_script, passing request: the id. That tells the meeting it is ready. Land it the usual way once they approve. If the preview's answer says to send it now, do: that only asks them. When it is saved or they decline, make this same call again: that ends the request and hears the next one.",
         });
   });
 }

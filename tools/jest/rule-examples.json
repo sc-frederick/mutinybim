@@ -9,6 +9,13 @@
   "packages/bim-first-party/__tests__/showcase-post-on-beam-s508.test.ts": [
     "struct.column_on_beam"
   ],
+  "packages/bim-first-party/__tests__/showcase-wall-framing-s607.test.ts": [
+    "struct.wall_framing_inputs",
+    "struct.wall_framing_review"
+  ],
+  "packages/bim-first-party/__tests__/showcase-wood-design-s608.test.ts": [
+    "struct.wood_design_review"
+  ],
   "packages/bim-lint/__tests__/annotation-lost-anchor.test.ts": [
     "annotation-lost-anchor"
   ],

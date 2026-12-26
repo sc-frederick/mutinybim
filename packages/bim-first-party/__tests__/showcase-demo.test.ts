@@ -1431,6 +1431,8 @@ describe("createShowcaseDemoModel", () => {
       "S-604",
       "S-605",
       "S-606",
+      "S-607",
+      "S-608",
       doorHoleSheet,
       storefrontSheet,
       mullionSheet,
@@ -2215,6 +2217,8 @@ describe("createShowcaseDemoModel", () => {
         for (const issue of ["CROSS SLOPE EXCEEDED", "HIGH CENTRED", "FRONT OVERHANG STRIKE", "REAR OVERHANG STRIKE"]) {
           expect(plain).toContain(`STA 0+00.00 ft  /  ${issue}`);
         }
+        expect(plain).toContain("STA 0+11.81 ft  /  GRADE EXCEEDED");
+        expect(plain).toContain("880 mm trench");
         expect(plain).not.toContain("NOT EVALUATED");
       }
       if (sh.number === "C-001") {

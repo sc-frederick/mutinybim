@@ -144,6 +144,8 @@ export { penetration, distance, growAabb, memberFrame, stationRange, frameBox, f
 
 // Calcs and code editions.
 export { CALC_POINT, CODE_EDITION_POINT, defineCalc, isCalcUnit, type CalcUnit, type CalcValue, type RunRequest, type RunResult, type CalcContext, type CalcOutput, type CalcPlugin, type CodeEdition, type CodeFamilyDef, type CodeRequest, type CodeResolution, type RegisteredCalc } from "@permitzip/bim-calc";
+// Structural editions: a confirmed Code of Record resolves to one edition, and a calc runs a rule only for an edition it implements.
+export { STRUCTURAL_CODE_EDITIONS, STRUCTURAL_CODE_IDENTITIES, resolveStructuralEdition, requireStructuralRule, type StructuralCodeFamily, type StructuralEditionResolution } from "@permitzip/bim-calc";
 
 // Library. `matchBuiltinUse`: the built-in use a use from any library stands for, for an add-on that keeps defaults by use.
 export { SPACE_USE_POINT, SPACE_USE_RATE_POINT, SPACE_USE_RATE_VALUE_POINT, matchBuiltinUse, type BuiltinUseMatch, type SpaceUseRateTarget, type SpaceUseRateValue, type SpaceUseRow } from "@permitzip/bim-library";

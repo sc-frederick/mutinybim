@@ -34,6 +34,8 @@ const askSchema = z.object({
   /** What they asked, and what the change is called. */
   text: z.string().optional(),
   change: z.string().optional(),
+  /** Where its person approves it, once the app waits for that. Sent to them only. It opens nothing by itself: the app checks who is signed in. */
+  approval: z.string().optional(),
   /**
    * waiting: no assistant has it yet. working: theirs does. ready: it has a change to approve.
    * stopped: it was given the request twice and came back without a change, or its person said no to it. An open list.

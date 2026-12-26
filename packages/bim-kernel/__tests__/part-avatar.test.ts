@@ -1,4 +1,4 @@
-import { AvatarGait, AvatarReach, avatarOf, avatarSteps, exampleFoldingLeaves, materialOf, partBodyPoses, partPoser, partTypeDefinitionSchema, partTypeIssues, partTypeProtocolFeatures, PARTS_BEHAVIORS_FEATURE, type AvatarStep, type PartAvatar, type PartTypeDefinition } from "../src";
+import { AvatarFooting, AvatarGait, AvatarReach, avatarOf, avatarSteps, exampleFoldingLeaves, finishSteps, materialOf, partBodyPoses, partPoser, partTypeDefinitionSchema, partTypeIssues, partTypeProtocolFeatures, PARTS_BEHAVIORS_FEATURE, type AvatarStep, type PartAvatar, type PartTypeDefinition } from "../src";
 import { motionCycle } from "../src/part-model/avatar-cycle";
 
 const leaves = exampleFoldingLeaves();
@@ -287,5 +287,38 @@ describe("feet that stay where they land", () => {
     gait.step({ ...STILL, far: true, movedMm: 10 });
     gait.step({ ...STILL, far: true, lookDeg: 5 });
     expect(gait.moving).toBe(true);
+  });
+});
+
+describe("what an avatar stands on", () => {
+  // A trunk on two legs a metre long, each turning about its top, with a sole 200 mm long.
+  const leg = (y: number) => [0, y, 1000, -50, y, 0, 150, y, 0];
+  const footing = finishSteps(AvatarFooting.steps([
+    { body: "trunk", positions: [0, 0, 1000, 0, 0, 1800, 400, 0, 1500] },
+    { body: "left", positions: leg(100) },
+    { body: "right", positions: leg(-100) },
+  ]));
+  type Placed = Parameters<AvatarFooting["lift"]>[0][number];
+  /** Turned about its top, toes up for more than zero, and moved up. */
+  const turned = (id: string, deg: number, up = 0): Placed => {
+    const [c, s] = [Math.cos(deg * Math.PI / 180), Math.sin(deg * Math.PI / 180)];
+    return { id, transform: [c, 0, s, 0, 0, 1, 0, 0, -s, 0, c, 0, 1000 * s, 0, 1000 * (1 - c) + up, 1] };
+  };
+
+  it("is moved so the lower foot is where it was drawn, heel or toe, up or down", () => {
+    expect(footing.lift([turned("trunk", 0), turned("left", 0), turned("right", 0)])).toBeCloseTo(0);
+    // Both swung: the foot behind stands on its toes.
+    const [back, front] = [turned("left", -10), turned("right", 15)];
+    const heightOf = ({ transform: m }: Placed) => Math.min(...[-50, 150].map((x) => m[2] * x + m[14]));
+    const lift = footing.lift([front, back]);
+    expect(lift).toBeCloseTo(-Math.min(heightOf(back), heightOf(front)));
+    expect(Math.abs(lift)).toBeGreaterThan(5);
+    expect(footing.lift([turned("left", 0, -12), turned("right", 40)])).toBeCloseTo(12);
+  });
+
+  it("leaves a hop a hop, and doesn't stand it on a hand that hangs lower than its feet", () => {
+    expect(footing.lift([turned("left", 0, 400), turned("right", 0, 400)])).toBe(-80);
+    expect(footing.lift([turned("trunk", 0, -1500), turned("left", 0), turned("right", 0)])).toBeCloseTo(0);
+    expect(footing.lift([])).toBe(0);
   });
 });

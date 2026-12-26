@@ -174,6 +174,7 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
   let climbed: [left: FigureHold | null, right: FigureHold | null] | null = null;
   const driven: [left: FigureHold | null, right: FigureHold | null] = [null, null];
   let sinceHeld = 0;
+  const shadow = wardrobe?.shadows.add();
   /** Put on what they want once it is made. */
   const dressed = (dt: number, avatar: string | undefined) => {
     sinceDressed += dt;
@@ -276,6 +277,10 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
       }
       // Never fill the screen when two people drop at exactly the same spot.
       root.visible = Math.hypot(root.position.x - camera.position.x, root.position.z - camera.position.z) > .48 || distance > 2.3;
+      // On whatever they stand on. Someone off the ground is looked under, and one aboard something stands on that.
+      const off = p.stance === "air" || climbed !== null;
+      if (!root.visible || driver) shadow?.hide();
+      else shadow?.lay(root.position, off ? wardrobe?.floorUnder(root.position) ?? null : root.position.y, root.rotation.y, figure.spread);
       if (tag) {
         const h = THREE.MathUtils.clamp(distance * .032, .12, .68);
         // Over the roof of what they drive, where it can be read.
@@ -283,9 +288,15 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
         tag.sprite.scale.set(h * tag.aspect, h, 1);
       }
     },
+    /** Nobody sees them until they step again. */
+    hide() {
+      root.visible = false;
+      shadow?.hide();
+    },
     dispose() {
       root.removeFromParent();
       stopWaiting();
+      shadow?.dispose();
       figure.dispose();
       tag?.sprite.material.map?.dispose();
       tag?.sprite.material.dispose();

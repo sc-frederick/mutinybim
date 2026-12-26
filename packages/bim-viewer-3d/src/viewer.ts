@@ -615,6 +615,7 @@ export class ModelViewer3D {
     skinSteps: (definition) => (this.lastAuthored ? partTypeSkinSteps(definition, this.lastAuthored.view.modelId) : null),
     material: (of) => this.material(of.group, undefined, of),
     textures: (of) => this.finishOf(of)?.textures,
+    floorUnder: (at, reachM) => this.gameWalk.floorUnder(at, reachM),
   });
   /** What is painted on the model's materials. None until the first painted material is drawn. */
   private paintings?: PaintTextures;
@@ -1095,6 +1096,7 @@ export class ModelViewer3D {
       if (this.marks.step(this.perspective)) this.renderDirty = true;
       if (this.walkLighting?.step(delta)) this.renderDirty = true;
       if (this.lightingController?.openEyes(delta)) this.renderDirty = true;
+      if (this.lightingController) this.avatars.wardrobe.shadows.setEvenLight(this.lightingController.evenLight());
     } else {
       this.stepWalk(delta);
       this.controls.update(delta);
@@ -5732,6 +5734,7 @@ export class ModelViewer3D {
       this.planFootprintsIdle = null;
     }
     this.disposed = true;
+    this.avatars.wardrobe.shadows.dispose();
     this.assetCapsDirty = false;
     this.cropCaps?.dispose();
     this.cropCaps = null;

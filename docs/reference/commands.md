@@ -249,7 +249,9 @@ Every single edit a script may send with `ctx.edit`, read from the kernel's own 
 | [`stretch_to_side`](#stretch_to_side) | kernel |
 | [`struct.create_column_head_contact`](#structcreate_column_head_contact) | add-on |
 | [`struct.delete_pad_calc`](#structdelete_pad_calc) | add-on |
+| [`struct.delete_wood_design`](#structdelete_wood_design) | add-on |
 | [`struct.save_pad_calc`](#structsave_pad_calc) | add-on |
+| [`struct.save_wood_design`](#structsave_wood_design) | add-on |
 | [`supersede_determination`](#supersede_determination) | kernel |
 | [`swap_fitting`](#swap_fitting) | kernel |
 | [`sync_levels`](#sync_levels) | kernel |
@@ -2111,6 +2113,10 @@ Every single edit a script may send with `ctx.edit`, read from the kernel's own 
 
 - id: string
 
+## struct.delete_wood_design
+
+- id: string
+
 ## struct.save_pad_calc
 
 - id: string
@@ -2135,6 +2141,16 @@ Every single edit a script may send with `ctx.edit`, read from the kernel's own 
 - savedAt: string
 - revision: string
 - modelRevision: string | null
+
+## struct.save_wood_design
+
+- id: string
+- framingId: string
+- openingId: string | null
+- member: "header"|"stud"
+- input: object
+- savedAt: string
+- revision: string
 
 ## supersede_determination
 
