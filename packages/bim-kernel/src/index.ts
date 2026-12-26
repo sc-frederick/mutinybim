@@ -452,7 +452,7 @@ export * from "./circulation";
 // Active model-level jurisdiction & code_of_record.<domain> determination reader.
 export { readActiveCodeAdoptions, recordedModelCode, type ActiveCodeAdoption, type ModelCodeAdoptionRecords } from "./basis/code-adoptions";
 export {
-  samePlanBoundary, outlineProblem as planOutlineProblem, unionPolygons as unionPlanOutlines, unionRegion as unionPlanRegion,
+  isPlanOutlineCorners, samePlanBoundary, outlineProblem as planOutlineProblem, unionPolygons as unionPlanOutlines, unionRegion as unionPlanRegion,
   containsPoint as planOutlineContains, SNAP_MM as PLAN_OUTLINE_SNAP_MM,
   OUTLINE_MIN_VERTICES as PLAN_OUTLINE_MIN_VERTICES, OUTLINE_MAX_VERTICES as PLAN_OUTLINE_MAX_VERTICES,
   MIN_AREA_MM2 as PLAN_OUTLINE_MIN_AREA_MM2, type UnionResult as PlanUnionResult, type RegionResult as PlanRegionResult,

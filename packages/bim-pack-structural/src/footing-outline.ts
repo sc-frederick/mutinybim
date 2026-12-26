@@ -1,5 +1,5 @@
 import {
-  areaConvexPieces, planOutlineProblem as outlineProblem, unionPlanOutlines as unionPolygons, planOutlineContains as containsPoint,
+  areaConvexPieces, isPlanOutlineCorners, planOutlineProblem as outlineProblem, unionPlanOutlines as unionPolygons, planOutlineContains as containsPoint,
   PLAN_OUTLINE_SNAP_MM as SNAP_MM, signedPolygonArea, type Vec2,
 } from "@permitzip/bim-kernel";
 
@@ -46,9 +46,8 @@ export const boundsOf = (p: readonly Pt[]) => {
 };
 
 type Corner = readonly [number, number];
-const isCorners = (v: unknown): v is readonly Corner[] => Array.isArray(v) && v.every((c) => Array.isArray(c) && c.length === 2 && typeof c[0] === "number" && typeof c[1] === "number");
 const isStoredStep = (s: unknown): s is { readonly thicknessMm: number; readonly outlines: readonly (readonly Corner[])[] } =>
-  typeof s === "object" && s !== null && "thicknessMm" in s && typeof s.thicknessMm === "number" && "outlines" in s && Array.isArray(s.outlines) && s.outlines.every(isCorners);
+  typeof s === "object" && s !== null && "thicknessMm" in s && typeof s.thicknessMm === "number" && "outlines" in s && Array.isArray(s.outlines) && s.outlines.every(isPlanOutlineCorners);
 
 /** The stored outline of a footing's values: none, valid corners, or why the stored text can't be used. */
 export function readFootingOutline(values: unknown): OutlineRead {
@@ -60,7 +59,7 @@ export function readFootingOutline(values: unknown): OutlineRead {
   } catch {
     return { kind: "invalid", reason: "the stored outline is not valid JSON" };
   }
-  if (!isCorners(parsed)) return { kind: "invalid", reason: "the stored outline is not a list of [x, y] corners" };
+  if (!isPlanOutlineCorners(parsed)) return { kind: "invalid", reason: "the stored outline is not a list of [x, y] corners" };
   const points = parsed.map(([x, y]) => ({ x, y }));
   const problem = outlineProblem(points);
   return problem ? { kind: "invalid", reason: problem } : { kind: "ok", points };
