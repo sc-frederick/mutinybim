@@ -102,11 +102,14 @@ function loadSavedFirmTemplates(key: string): readonly DecisionTemplateItem[] {
 /** The view the Hub opened in before it listed the model's own parties. Templates saved then are kept under its key. */
 const EARLIER_DEFAULT_PARTY = 'firm:mep-eor'
 
-function savedTemplatesFor(props: UnifiedStorybookBoardProps, key: string): readonly DecisionTemplateItem[] {
-  const own = loadSavedFirmTemplates(key)
-  if (props.readerPartyId !== '*') return own
-  const earlier = loadSavedFirmTemplates(libraryKey({ ...props, readerPartyId: EARLIER_DEFAULT_PARTY }))
-  return [...own, ...earlier.filter((t) => !own.some((o) => o.id === t.id))]
+// Keep the two storage scopes separate. Reading a legacy firm's template in
+// the combined view must never copy it into team storage or relabel its note.
+function savedTemplatesFor(props: UnifiedStorybookBoardProps, key: string) {
+  const own = props.userId ? loadSavedFirmTemplates(key) : []
+  const earlier = props.userId && props.readerPartyId === '*'
+    ? loadSavedFirmTemplates(libraryKey({ ...props, readerPartyId: EARLIER_DEFAULT_PARTY }))
+    : []
+  return { own, earlier }
 }
 
 function saveFirmTemplates(key: string, items: readonly DecisionTemplateItem[]): boolean {
@@ -140,7 +143,7 @@ export function UnifiedStorybookBoard(props: UnifiedStorybookBoardProps) {
   // the previous party's draft and prevent stamping its private QA text.
   const scoped = props.privateNotesVisible === false ? { ...props, readerPartyId: null } : props
   const storageKey = libraryKey(scoped)
-  return <ScopedStorybook key={storageKey} {...scoped} storageKey={storageKey} savedTemplates={() => (scoped.userId ? savedTemplatesFor(scoped, storageKey) : [])} />
+  return <ScopedStorybook key={storageKey} {...scoped} storageKey={storageKey} savedTemplates={() => savedTemplatesFor(scoped, storageKey)} />
 }
 
 function ScopedStorybook({
@@ -160,12 +163,12 @@ function ScopedStorybook({
   onFocusRecord,
   onShowInModel,
   onOpenSheet,
-}: UnifiedStorybookBoardProps & { readonly storageKey: string; readonly savedTemplates: () => readonly DecisionTemplateItem[] }) {
+}: UnifiedStorybookBoardProps & { readonly storageKey: string; readonly savedTemplates: () => ReturnType<typeof savedTemplatesFor> }) {
   const [kindFilter, setKindFilter] = useState<string>('all')
   const [search, setSearch] = useState('')
   const [showLibrary, setShowLibrary] = useState(false)
   const [showSealForm, setShowSealForm] = useState(false)
-  const [customTemplates, setCustomTemplates] = useState<readonly DecisionTemplateItem[]>(savedTemplates)
+  const [{ own: customTemplates, earlier }, setTemplates] = useState(savedTemplates)
   const [dragSource, setDragSource] = useState<{ readonly id: string; readonly kind: RecordKind; readonly title: string } | null>(null)
   const [dropTargetId, setDropTargetId] = useState<string | null>(null)
   const [editingNotesId, setEditingNotesId] = useState<string | null>(null)
@@ -184,14 +187,16 @@ function ScopedStorybook({
   /** Whose private note is written: the party being viewed, or the project team when all are shown. Null in the public view, which shows none. */
   const noteParty = readerPartyId === '*' ? PROJECT_TEAM_PARTY : readerPartyId
 
+  const templateParty = (tpl: DecisionTemplateItem) => earlier.includes(tpl) ? EARLIER_DEFAULT_PARTY : noteParty
   const allTemplates = useMemo(() => {
     const byId = new Map<string, DecisionTemplateItem>()
     if (sampleTemplates) {
       for (const t of BUILTIN_FIRM_DECISION_TEMPLATES) byId.set(t.id, t)
     }
+    for (const t of earlier) byId.set(t.id, t)
     for (const t of customTemplates) byId.set(t.id, t)
     return [...byId.values()]
-  }, [customTemplates, sampleTemplates])
+  }, [customTemplates, earlier, sampleTemplates])
 
   const storybook = useMemo(() => {
     if (!model) return null
@@ -244,6 +249,7 @@ function ScopedStorybook({
 
   const handleStampTemplate = (tpl: DecisionTemplateItem) => {
     if (!canEdit) return
+    const stampParty = templateParty(tpl)
     const detId = newId('det')
     const err = submit(
       {
@@ -256,11 +262,11 @@ function ScopedStorybook({
         ...(tpl.unit ? { unit: tpl.unit } : {}),
         reasoning: tpl.reasoning,
         ...(tpl.publicNote ? { publicNote: tpl.publicNote } : {}),
-        ...(tpl.firmPrivateNote && noteParty
+        ...(tpl.firmPrivateNote && stampParty
           ? {
               privateNotes: [
                 {
-                  partyId: noteParty,
+                  partyId: stampParty,
                   text: tpl.firmPrivateNote,
                   updatedBy: authorName,
                   updatedAt: new Date().toISOString(),
@@ -299,7 +305,7 @@ function ScopedStorybook({
       setFeedback('Unable to save the template. Check browser storage permissions and space.')
       return
     }
-    setCustomTemplates(next)
+    setTemplates({ own: next, earlier })
     setShowLibrary(true)
     setFeedback(`Saved "${tpl.name}" for this project on this device.`)
   }
@@ -531,7 +537,7 @@ function ScopedStorybook({
                   {tpl.firmPrivateNote && noteParty && (
                     <div className="mt-1 flex items-start gap-1 rounded bg-muted/50 px-2 py-1 text-[11px] text-muted-foreground">
                       <Lock className="mt-0.5 size-3 shrink-0" aria-hidden />
-                      <span>Firm QA note (party-scoped on stamp): {tpl.firmPrivateNote}</span>
+                      <span>Private note ({partyLabel(templateParty(tpl) ?? noteParty)}) {tpl.firmPrivateNote}</span>
                     </div>
                   )}
                 </div>

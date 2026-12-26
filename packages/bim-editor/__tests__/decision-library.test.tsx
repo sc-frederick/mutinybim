@@ -49,10 +49,16 @@ test('saved templates and notes never follow a change in project, account or pri
 })
 
 test('the all-notes view keeps templates saved in the view the Hub used to open in', () => {
-  const template = { ...BUILTIN_FIRM_DECISION_TEMPLATES[0], name: 'Saved earlier' }
+  const template = { ...BUILTIN_FIRM_DECISION_TEMPLATES[0], name: 'Saved earlier', firmPrivateNote: 'Firm only' }
   localStorage.setItem('mutinybim.firm-decision-library.v2.' + JSON.stringify([false, props.userId, props.projectId, 'firm:mep-eor']), JSON.stringify([template]))
-  render(<UnifiedStorybookBoard {...props} readerPartyId="*" />)
-  expect(library().getByText('Saved earlier')).toBeVisible()
+  const submit = jest.fn(() => null)
+  render(<UnifiedStorybookBoard {...props} readerPartyId="*" submit={submit} />)
+  const drawer = library()
+  expect(drawer.getByText('Saved earlier')).toBeVisible()
+  fireEvent.click(drawer.getByText('Stamp into Project'))
+  expect(submit).toHaveBeenCalledWith(expect.objectContaining({
+    privateNotes: [expect.objectContaining({ partyId: 'firm:mep-eor', text: 'Firm only' })],
+  }), expect.anything())
 })
 
 test('a stamped decision and its private note carry the name of the person who stamped it', () => {
