@@ -489,6 +489,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["insulated pipe", "wall face clearance", "wall cavity", "concealed piping", "pipe insulation", "routing zones"],
   },
   {
+    name: "design-risk-report",
+    title: "Where clashes and open questions cluster, by room",
+    builds: "Three rooms on a level of their own with duct crossings and open questions, a risk report that puts each finding once in its room (else its level) with counts and density per 1,000 sf, and a plan sheet hatching each room by density. Counts side by side, no score.",
+    topics: ["risk report", "design risk", "finding density", "heat map", "clashes by room", "open questions by room", "hot spots"],
+  },
+  {
     name: "check-rule-settings",
     title: "Check rule settings",
     builds: "Two rooms whose labels print on the same spot, then a project setting that makes that check an error and loosens one tolerance. Lists the changed rules with their defaults and the values in force. The setting is one staged edit kept in the model.",

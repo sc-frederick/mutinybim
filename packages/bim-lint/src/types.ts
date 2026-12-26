@@ -46,7 +46,8 @@ export interface Finding {
    * automatically when the reviewed subject changes.
    */
   readonly subject?: string;
-  readonly at: { readonly level: string; readonly x_ft: number; readonly y_ft: number; readonly z_ft: number };
+  /** hasPoint distinguishes a measured origin from legacy zero placeholders on level-only findings. */
+  readonly at: { readonly level: string; readonly x_ft: number; readonly y_ft: number; readonly z_ft: number; readonly hasPoint?: boolean };
   /** Plain words, at most 160 characters. */
   readonly message: string;
   readonly fix?: { readonly tool: string; readonly hint: string };

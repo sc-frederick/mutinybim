@@ -2047,6 +2047,22 @@ describe("examples: every showcase script runs through the core tools", () => {
     ]);
   }, 120_000);
 
+  it("design-risk-report puts each clash and open question once in its room, else its level, and hatches the plan by density (#2282)", async () => {
+    const { report, model } = await run("design-risk-report");
+    const risk = report?.find((r) => r.label === "Where findings cluster")?.value as { totals: Record<string, number>; buckets: { roomNumber?: string; levelName: string; total: number; area: number | null; counts: Record<string, number>; density: Record<string, number> | null }[]; unlocated: { total: number } };
+    expect(risk.totals).toEqual({ clashes: 3, "questions:open": 2 });
+    expect(risk.unlocated.total).toBe(0);
+    expect(risk.buckets.map((b) => [b.roomNumber ?? b.levelName, b.counts.clashes, b.counts["questions:open"], b.area, b.density?.total ?? null])).toEqual([
+      ["R-1", 2, 1, 400, 7.5],
+      ["Risk sample level", 1, 0, null, null],
+      ["R-2", 0, 1, 400, 2.5],
+    ]);
+    expect(report?.find((r) => r.label === "Hatch by room")?.value).toEqual({ "R-1": "crosshatch", "Risk sample level": null, "R-2": "dots" });
+    const regions = ofKind(model, "drawing_item").filter((d) => field<string>(d, "shape") === "region");
+    expect(regions.map((d) => field<{ pattern?: string }>(d, "fill")?.pattern).sort()).toEqual(["crosshatch", "dots"]);
+    expect(ofKind(model, "sheet").map((s) => field<string>(s, "number"))).toEqual(["G-994"]);
+  }, 120_000);
+
   it("duct-through-wall-opening: ducts in openings made for them are penetrations; a duct at a too-small opening is still a hard clash", async () => {
     const { report, label } = await run("duct-through-wall-opening");
     const ducts = report?.find((r) => r.label === "Ducts")?.value as { outsideAir: string; exhaust: string; tooBig: string };

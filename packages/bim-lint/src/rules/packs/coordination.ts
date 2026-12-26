@@ -696,6 +696,13 @@ function usesNominalDiameter(el: BimElement | undefined): boolean {
   return el?.kind === "run_fitting" && el.ports.some(({ size }) => size.shape === "pipe" && !pipeRow(size));
 }
 
+// Legacy findings use (0, 0) as an absent point. Disambiguate measured
+// contacts there without increasing every other finding's payload.
+function contactAt(level: string, point: P3) {
+  const x_ft = feet(point.x), y_ft = feet(point.y);
+  return { level, x_ft, y_ft, z_ft: feet(point.z), ...(x_ft === 0 && y_ft === 0 ? { hasPoint: true } : {}) };
+}
+
 function emitPair(ctx: RuleContext, rule: string, severity: "error" | "warning" | "info", el: BimElement, p: PairResult, message: string, fixHint: string, fixTool: string, contact?: P3): void {
   const body = ctx.body(el.id);
   if (!body) return;
@@ -712,7 +719,7 @@ function emitPair(ctx: RuleContext, rule: string, severity: "error" | "warning" 
     severity,
     elementIds: p.other.elementId ? [el.id, p.other.elementId] : [el.id],
     ...(p.other.linked ? { linked: [p.other.linked] } : {}),
-    at: { level: ctx.levelNameOf(el), x_ft: feet(c.x), y_ft: feet(c.y), z_ft: feet(c.z) },
+    at: contactAt(ctx.levelNameOf(el), c),
     message: clip(basis ? `Approximate (${basis}): ${message}` : message),
     fix: { tool: fixTool, hint: clip(fixHint, 120) },
   });
@@ -883,7 +890,7 @@ function duplicateFootprints(ctx: RuleContext, el: BimElement): void {
       rule: "duplicate-footprint",
       severity: "warning",
       elementIds: [first.id, second.id],
-      at: { level: ctx.levelNameOf(first), x_ft: feet(c.x), y_ft: feet(c.y), z_ft: feet(c.z) },
+      at: contactAt(ctx.levelNameOf(first), c),
       message: clip(`${ctx.name(first.id)} ${first.id} and ${ctx.name(second.id)} ${second.id} share ${Math.min(100, Math.floor(share * 100))}% of the smaller footprint. Check for double counting.`),
       fix: { tool: "bim_move_elements", hint: "Review both elements and their hosts before adjusting the layout" },
     });
