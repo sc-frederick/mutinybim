@@ -45,7 +45,11 @@ import { NewViewOrSheetMenu, ViewsSheetsPanel } from './views-sheets/LazyViewsSh
 import { ChecklistRailButton } from './checklist/ChecklistRailButton'
 
 // Off the page's first download (`ui.first_chunk.kb`): the linked-models list (and its link, import and IFC dialogs), rooms list, parts and route drawers load on demand.
-const LinkedModels = dynamic(() => import('./LinkedModelsPanel').then((m) => m.LinkedModelsPanel), { ssr: false, loading: () => <LoadingLine label="Loading linked models…" /> })
+const LinkedModels = dynamic(() => import('./LinkedModelsPanel').then((m) => m.LinkedModelsPanel), {
+  ssr: false,
+  loading: () => <LoadingLine label="Loading linked models…" />,
+  activeRequest: ({ linkOpen, onLinkOpenChange }) => linkOpen ? () => onLinkOpenChange(false) : null,
+})
 const RoomsAndSpaces = dynamic(() => import('./spaces/SpacesPanel').then((m) => m.SpacesPanel), { ssr: false, loading: () => <LoadingLine label="Loading rooms and spaces…" /> })
 const NotPlacedYetPanel = dynamic(() => import('./planned/NotPlacedYetPanel').then((m) => m.NotPlacedYetPanel), { ssr: false, loading: () => <LoadingLine label="Loading not placed yet…" /> })
 const PartsPanel = dynamic(() => import('./PartsPanel').then((m) => m.PartsPanel), { ssr: false, loading: () => <LoadingLine label="Loading parts…" /> })
