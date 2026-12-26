@@ -506,6 +506,13 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["dimensions", "grid dimensions", "dimension grid lines", "chain dimension", "overall dimension", "grid bubbles", "framing plan", "structural", "parking garage", "precast", "bays"],
   },
   {
+    name: "site-summary-sheet",
+    title: "One-page site summary for Parcel B-1 (G-011)",
+    fixture: "showcase",
+    builds: "Prints zoning fit, yield, cost and carbon for Parcel B-1 on one sheet, each figure with its source and state. The unverified FAR limit marks the zoning block, the pro forma amounts are withheld, carbon reads not estimated, and Print Proof checks the page.",
+    topics: ["documents.siteSummarySheet", "site summary", "go no-go", "zoning fit", "site yield", "pro forma", "embodied carbon", "print proof", "G-011"],
+  },
+  {
     name: "print-proof",
     title: "Proof a printed sheet against the model",
     builds: "Print Proof locates two overlapping room labels and a sheet note printed across the left border (note_overhang).",

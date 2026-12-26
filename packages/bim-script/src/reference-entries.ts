@@ -4224,6 +4224,14 @@ export default defineScript({
     topics: ["sheets", "print proof", "labels", "collisions", "review label overlap", "markup covers text", "hidden schedule values", "swapped schedule values", "schedule row mismatch", "units", "checks", "title block overflow", "long project name", "text fit", "sheet note margin", "note overhang", "viewport overhang", "viewport overlap", "schedule footer notes", "drawing area", "issuable", "print hash", "reissue"],
   },
   {
+    name: "documents.siteSummarySheet",
+    summary: "A one-page site summary on a new sheet, for an owner or lender deciding whether to pursue a site: zoning fit, yield, cost and carbon, each figure with its source and state. Zoning compares stated limits with civil site statistics. On a model with several parcels, site totals do not establish compliance for one parcel. Yield reports model floor area and stalls plus pro forma units. Cost uses cost.proForma and withholds amounts by default. Setting showAmounts to true saves the figures in visible sheet notes. Carbon reads not estimated. Missing controls have no result. Sources you have not checked read unverified. The footer gives the model revision and documents.proofSheet returns the print hash. Needs reads: { all: true }.",
+    signature: "siteSummarySheet(ctx: ScriptContext, spec: SiteSummarySheetSpec): SiteSummarySheet",
+    example: kitExampleSource("site-summary-sheet"),
+    topics: ["sheets", "site summary", "go no-go", "feasibility", "zoning fit", "site yield", "pro forma", "development cost", "embodied carbon", "not estimated", "unverified", "withheld", "owner", "lender", "print proof"],
+    searchPhrases: ["site summary sheet", "go no-go page", "one page site summary", "zoning yield cost carbon", "feasibility summary sheet", "lender summary of a site"],
+  },
+  {
     name: "documents.sealProjectTemplate",
     summary: "Make an exact pinned reference of reusable phase IDs, folders, deliverable slots and review policy. The template schema refuses live values, private notes and undeclared extra data.",
     signature: "sealProjectTemplate(input: unknown): { readonly schema: 'project-reference-template/v1'; readonly template: unknown; readonly sha256: string }",

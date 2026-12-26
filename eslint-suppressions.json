@@ -2298,7 +2298,7 @@
   },
   "packages/bim-pack-civil/src/site-constraints.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 3
+      "count": 2
     }
   },
   "packages/bim-pack-civil/src/site-plan-overlay.ts": {
