@@ -244,6 +244,7 @@ export { ReadIndex, readingKinds, withElementReads, type ElementReads } from "./
 export * from "./part-model/avatar";
 export * from "./part-model/avatar-gait";
 export { avatarSteps } from "./part-model/avatar-cycle";
+export { AvatarFooting, type BodyPoints } from "./part-model/avatar-footing";
 export { AvatarReach, type HeldPoint, type HeldPoints } from "./part-model/avatar-reach";
 export * from "./spatial";
 export * from "./commands/spatial";

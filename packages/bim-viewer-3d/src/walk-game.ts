@@ -642,7 +642,7 @@ export class WalkGameRun {
     const npc = play.npc(id);
     if (!npc || !walkIsFor(npc, this.calm)) {
       this.unseen.add(id);
-      body.root.visible = false;
+      body.hide();
       body.dress(dt);
       return;
     }

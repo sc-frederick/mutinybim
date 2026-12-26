@@ -163,6 +163,10 @@ export { ColliderSpatialIndex };
 
 const SHARED_GROUND_RAYCASTER = new THREE.Raycaster();
 const SHARED_GROUND_ORIGIN = new THREE.Vector3();
+const FLOOR_RAYCASTER = new THREE.Raycaster();
+const FLOOR_ORIGIN = new THREE.Vector3();
+/** Feet can be this far into a floor they are looked under for. */
+const OVER_FEET_M = 0.1;
 const SWEEP_DIRECTION = new THREE.Vector3();
 const SHARED_HORIZ_RAYCASTER = new THREE.Raycaster();
 const SHARED_HORIZ_ORIGIN = new THREE.Vector3();
@@ -737,6 +741,13 @@ export class GameWalkController {
       this.collidersDirty = false;
     }
     return this.spatialIndex.query(x, z, radius);
+  }
+
+  /** The height of the floor at most this far under a point, null for none. One short ray at what is near. */
+  floorUnder({ x, y, z }: Readonly<THREE.Vector3>, reachM: number): number | null {
+    FLOOR_RAYCASTER.set(FLOOR_ORIGIN.set(x, y + OVER_FEET_M, z), DOWN_DIR);
+    FLOOR_RAYCASTER.far = reachM + OVER_FEET_M;
+    return FLOOR_RAYCASTER.intersectObjects(this.collidersNear(x, z, 0.1), false)[0]?.point.y ?? null;
   }
 
   /** Where the walker's feet rest, in scene metres; null in the air or over nothing. */

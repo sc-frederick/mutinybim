@@ -3,6 +3,7 @@ import { isMesh } from "./scene-objects";
 import { VIEW_LIGHT_ENVIRONMENTS, type PhotometricDistribution } from "@permitzip/bim-kernel";
 import { Eyes, FLICKER_GROUPS, flickerGroup } from "./walk-light";
 import { MM, kernelToScene } from "./coords";
+import { luminance } from "./adaptive-ink";
 import { buildMoodEnvironment, disposeEnvironmentTexture, environmentLight } from "./procedural-textures";
 import { LAMP_DECAY, LampGrid, lampHeadroom, lampReachM, roomLight, type RoomLamp } from "./room-lamps";
 import { buildIesSpotTexture, buildIesSpotTexture2d } from "./ies-cookie";
@@ -1033,6 +1034,11 @@ export class SceneLightingController {
     brighter(hemiLight.groundColor.setHex(lit.hemiGroundHex).multiplyScalar(lit.hemiIntensity), roomColor);
     brighter(hemiLight.color.setHex(lit.hemiSkyHex).multiplyScalar(lit.hemiIntensity), roomColor.multiplyScalar(FROM_ABOVE));
     hemiLight.intensity = 1;
+  }
+
+  /** How bright the even light on a floor is now: what is left of the sky's, or what a room gives back of its lamps. No lamp or carried light by itself. */
+  evenLight(): number {
+    return luminance(this.hemiLight.color) * this.hemiLight.intensity;
   }
 
   /** In a walk, eyes take a moment to get used to the dark. */

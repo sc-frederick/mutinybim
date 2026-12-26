@@ -359,6 +359,15 @@ it("makes what its people wear from when it is there to play, so whoever jumps o
   for (let i = 0; i < 40 && !it()?.visible; i++) tick(0.02);
   expect(it()?.visible).toBe(true);
   expect(it()?.getObjectByName("Vest")).toBeUndefined();
+  // Nothing of them is on the floor before they jump out, nor once they are gone.
+  const patch = () => {
+    const [drawn] = wardrobe.shadows.group.children;
+    return drawn instanceof THREE.InstancedMesh ? drawn.geometry.getAttribute("strength").getX(0) : 0;
+  };
+  expect(patch()).toBeGreaterThan(0.9);
+  tick(1);
+  expect(it()?.visible).toBe(false);
+  expect(patch()).toBe(0);
   // Kept between two plays, and let go with the game.
   run.end();
   const kept = wardrobe.figure(mascot.definition);

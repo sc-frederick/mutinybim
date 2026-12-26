@@ -57,7 +57,7 @@ export function showcaseAvatarsSheet(): readonly Command[] {
       type: "create_text_note", itemId: "note-g442-avatars", ownerId: sheetId, at: { x: 22, y: 20 }, width: 330, textSize: 3.2,
       paragraphs: [
         { runs: [{ text: "SYNTHETIC LINE-UP", bold: true }] },
-        { runs: [{ text: "Start a walk in 3D and choose one under Avatar; others in the walk see you in it. AVATAR-1 walks, AVATAR-2 flies on its jet pack, AVATAR-3 stands, AVATAR-4 is the same dragon in flight and AVATAR-5 climbs. Each is an ordinary part with bodies and joints, built by the avatars script example. Copy it to make your own person, animal or legend." }] },
+        { runs: [{ text: "Start a walk in 3D and choose one under Avatar; others in the walk see you in it, with your feet on the floor and a soft shade under them. AVATAR-1 walks, AVATAR-2 flies on its jet pack, AVATAR-3 stands, AVATAR-4 is the same dragon in flight and AVATAR-5 climbs. Each is an ordinary part with bodies and joints, built by the avatars script example. Copy it to make your own person, animal or legend." }] },
       ],
     },
     { type: "place_viewport", viewportId: "vp-g442-3d", sheetId, viewId: lineUpId, center: { x: 118, y: 150 }, scale: 64 },
