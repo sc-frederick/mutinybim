@@ -14,6 +14,7 @@ import {
   loadPointSystemKind,
   primaryQuantity,
   runEndOf,
+  serviceLabel,
   type CatalogTrade,
   type Command,
   type LoadPointElement,
@@ -104,7 +105,7 @@ export function LoadPointProperties({ model, point, canEdit, onCommand }: { read
         </Alert>
       ))}
       <FieldDescription className="text-xs" data-testid="load-point-adds">
-        {adds ? `Adds ${formatQuantity(adds, loadPointLoad(model.elements, point))} to this pipe` : 'Adds nothing this pipe sizes on (vent)'}
+        {adds ? `Adds ${formatQuantity(adds, loadPointLoad(model.elements, point))} to this pipe` : `Adds nothing: ${kind ? serviceLabel(kind) : 'this system'} isn't sized on a load`}
         {point.schematic ? ' · a lump to break out later' : ''}
       </FieldDescription>
       <Field>
