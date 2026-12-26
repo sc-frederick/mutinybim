@@ -332,6 +332,11 @@ export class InMemoryBranchHost {
     return { head: () => served.store.head(), history: lineageHistory(chain, (id) => readers.get(id)) };
   }
 
+  /** Main, or a copy that is already open here. It opens nothing. */
+  async ifOpen(modelId: string): Promise<ServedModel | null> {
+    return modelId === (await this.baseModelId()) ? this.main : (await this.branches.get(modelId)) ?? null;
+  }
+
   /** The hub for a model id: Main, an existing copy at any depth, or null ("No such model"). */
   async open(modelId: string): Promise<ServedModel | null> {
     const mainId = await this.baseModelId();

@@ -24,12 +24,12 @@ const ids = (solids: readonly { readonly elementId: string }[]) => [...new Set(s
 
 it('draws what comes and what goes, and nothing else of the building', async () => {
   const found = await drawnOf( [
-    { id: 'one', count: 2, drawn: { elements: [drawn(after(model, wall('new', 5000)), 'new')], removed: ['old'] } },
+    { id: 'one', count: 3, drawn: { elements: [drawn(after(model, wall('new', 5000)), 'new'), drawn(model, 'L1')], removed: ['old'] } },
     { id: 'two', count: 1, drawn: { elements: [drawn(model, 'L1')], removed: [] } },
     { id: 'three', count: 9000, drawn: null },
   ])
   expect([ids(found.comes), ids(found.goes)]).toEqual([['new'], ['old']])
-  expect(found.shown).toEqual({ one: 'all', two: 'none' })
+  expect(found.shown).toEqual({ one: { things: 2, all: true }, two: { things: 0, all: true } })
   expect(model.elements).not.toHaveProperty('new')
 })
 
@@ -39,7 +39,7 @@ it('stops at what a walk can draw, and says that it did', async () => {
   const found = await drawnOf( [{ id: 'one', count: 900, drawn: { elements: many, removed: [] } }])
   expect(found.comes.length).toBeLessThanOrEqual(600)
   expect(found.comes.length).toBeGreaterThan(500)
-  expect(found.shown).toEqual({ one: 'part' })
+  expect(found.shown).toEqual({ one: { things: 900, all: false } })
 })
 
 it('shows what moves where it is and where it would be, and what only changes in place once', async () => {

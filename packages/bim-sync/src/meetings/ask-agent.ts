@@ -14,13 +14,17 @@ export const askClientMessageSchemas = [
     id: z.string().min(1).max(100).optional(),
     /** stopped: its person said no to what it brought. */
     state: z.enum(["working", "ready", "stopped"]), change: z.string().max(200).optional(),
-    /** What names the one result it brought. */
+    /** What names the one result it brought, so an approval of another is never shown beside it. */
     result: z.string().min(1).max(200).optional(),
     /** With "ready": the command an approval would save. It is worked out here without being saved, so everyone in the meeting can see it. */
     command: commandRequestSchema.shape.command.optional() }),
+  /** The app now waits for the person to approve that result, at this address. */
+  z.object({ type: z.literal("ask_approval"), requestId, result: z.string().min(1).max(200), at: z.string().min(1).max(600) }),
 ] as const;
 export type AskClientMessage = z.infer<(typeof askClientMessageSchemas)[number]>;
 export type AskReport = Omit<Extract<AskClientMessage, { type: "ask_report" }>, "type" | "requestId" | "id">;
+
+export type AskApproval = Omit<Extract<AskClientMessage, { type: "ask_approval" }>, "type" | "requestId">;
 
 /** A request as the person's own assistant gets it. */
 export interface HeardAsk {

@@ -27,6 +27,8 @@ interface Open {
   readonly askedAt: number;
   state: "waiting" | "working" | "ready" | "stopped";
   change?: string;
+  /** Where the app waits for its person to approve that. */
+  approval?: string;
   given: number;
   /** The run of the assistant that has it. Another assistant of theirs is not told of it. */
   taker?: string;
@@ -76,6 +78,7 @@ export class AskBook {
   private readonly listeners = new Map<string | null, Listener & { readonly timer: ReturnType<typeof setTimeout> }>();
   private readonly spent = new Map<string, Budget>();
   private shown = false;
+  private forgets: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly port: AskPort) {}
 
@@ -105,15 +108,24 @@ export class AskBook {
   handle(connectionId: string, run: string, hearer: string | null, msg: AskClientMessage, send: (message: AskServerMessage) => void): void {
     this.forgetOld();
     const { requestId } = msg;
+    if (msg.type === "ask_approval") {
+      const ask = this.asksOf(hearer).find((a) => this.brought(a, run, msg.result));
+      if (ask && ask.approval !== msg.at) {
+        ask.approval = msg.at;
+        this.show();
+      }
+      return send({ type: "ask_reported", requestId, open: ask !== undefined });
+    }
     if (msg.type === "ask_report") {
       const ask = this.asksOf(hearer).find((a) => (msg.id === undefined ? this.brought(a, run, msg.result) : a.id === msg.id));
       if (ask) {
         ask.state = msg.state;
         ask.taker = run;
-        if (msg.result === undefined) delete ask.result;
-        else ask.result = msg.result;
         if (msg.change === undefined) delete ask.change;
         else ask.change = msg.change;
+        if (msg.result === undefined) delete ask.result;
+        else ask.result = msg.result;
+        delete ask.approval;
         delete ask.proposal;
         ask.drawnFor.clear();
         this.show();
@@ -201,12 +213,11 @@ export class AskBook {
     const people = [...this.port.people()].filter((p) => !p.guest);
     const asks = people.flatMap((p) => {
       const ask = this.open.get(p.actorId);
-      return ask ? [{ ask, from: p.id }] : [];
+      return ask ? [{ ask, from: p.id, actorId: p.actorId }] : [];
     });
     if (asks.length === 0 && !this.shown) return;
     this.shown = asks.length > 0;
-    const event = { kind: "asks", asks: asks.map(({ ask, from }) => seen(ask, from)) } as const;
-    for (const { id } of people) this.port.send(id, event);
+    for (const { id, actorId } of people) this.port.send(id, { kind: "asks", asks: asks.map(({ ask, from, actorId: whose }) => seen(ask, from, whose === actorId)) });
     for (const { ask } of asks) {
       for (const gone of ask.drawnFor) if (!people.some((p) => p.id === gone)) ask.drawnFor.delete(gone);
       const changeset = ask.proposal?.changeset;
@@ -237,6 +248,19 @@ export class AskBook {
     return out;
   }
 
+  /** Its person answered where the app asked them: they said no, or it was saved. */
+  answered(approvalId: string, saved: boolean): void {
+    for (const [person, ask] of this.open) {
+      if (!ask.approval?.endsWith(`/${approvalId}`)) continue;
+      if (saved) this.open.delete(person);
+      else {
+        ask.state = "stopped";
+        for (const brought of ["change", "result", "approval", "proposal"] as const) delete ask[brought];
+      }
+      this.show();
+    }
+  }
+
   /** Whether this is the ready change that came with that result. */
   private brought(ask: Open, run: string, result: string | undefined): boolean {
     return result !== undefined && ask.state === "ready" && ask.taker === run && ask.result === result;
@@ -253,8 +277,14 @@ export class AskBook {
   }
 
   private forgetOld(): void {
-    const old = this.port.now() - KEPT_MS;
-    for (const [person, ask] of this.open) if (ask.askedAt < old) this.open.delete(person);
+    const now = this.port.now();
+    for (const [person, ask] of this.open) if (ask.askedAt < now - KEPT_MS) this.open.delete(person);
+    // It goes from a quiet room as well, where nothing else would look.
+    clearTimeout(this.forgets);
+    if (this.open.size > 0) {
+      this.forgets = setTimeout(() => this.show(), Math.min(...[...this.open.values()].map((ask) => ask.askedAt)) + KEPT_MS + 1 - now);
+      (this.forgets as { unref?: () => void }).unref?.();
+    }
     // A person's budget is full again long before this, so only people with something open need keeping.
     if (this.spent.size > 256) for (const person of this.spent.keys()) if (!this.open.has(person)) this.spent.delete(person);
   }
@@ -267,8 +297,8 @@ function touches(saved: Changeset, change: Changeset | null | undefined): boolea
   return saved.elements.some((el) => own.has(el.id)) || (saved.removedIds ?? []).some((id) => own.has(id));
 }
 
-function seen({ id, state, text, change }: Open, from: string): MeetingAsk {
-  return { id, from, state, text, ...(change ? { change } : {}) };
+function seen({ id, state, text, change, approval }: Open, from: string, own: boolean): MeetingAsk {
+  return { id, from, state, text, ...(change ? { change } : {}), ...(own && approval ? { approval } : {}) };
 }
 
 /** What one person is sent of a change: the elements, or only how many when there is too much to draw. */

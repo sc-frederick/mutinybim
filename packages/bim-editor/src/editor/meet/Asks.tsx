@@ -1,11 +1,13 @@
 'use client'
 
 import { Bot, Send, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
+import type { EditorApprovalsPort, EditorWaitingApproval } from '@permitzip/bim-editor-host'
 import { ASK_CHARS, type AskChange, type AskPlace, type MeetingAsk } from '@permitzip/bim-sync/meetings'
 import { Button } from '../../ui/button'
 import { Input } from '../../ui/input'
+import { useOptionalEditorHost } from '../../host/context'
 import type { Shown } from './proposed'
 import type { MeetRoom, RoomState } from './room'
 
@@ -18,7 +20,7 @@ export interface AssistantTarget {
 interface Props {
   readonly state: RoomState
   readonly room: MeetRoom
-  /** How much of each change can be seen in the building. */
+  /** What of each change can be seen in the building. */
   readonly shown: Readonly<Record<string, Shown>>
   readonly assistant: AssistantTarget
   /** Set while this person types what they want, with where they stood when they began. */
@@ -63,22 +65,36 @@ function AskWords({ ask, says }: { readonly ask: MeetingAsk; readonly says: stri
 }
 
 function ChangeLine({ change, shown }: { readonly change: AskChange | undefined; readonly shown: Shown | undefined }) {
-  if (!change) return null
-  const count = `${change.count} ${change.count === 1 ? 'thing changes' : 'things change'}.`
-  return <span className="text-muted-foreground" data-testid="meet-change">{change.count === 0 ? "It can't be shown on the building as it is now." : `${count} ${change.drawn ? SHOWN[shown ?? 'all'] : 'Too much to show here.'}`}</span>
+  const says = change && changeWords(change, shown)
+  return says ? <span className="text-muted-foreground" data-testid="meet-change">{says}</span> : null
 }
 
-const SHOWN: Readonly<Record<Shown, string>> = {
-  all: 'See-through green is new, red goes away.',
-  part: 'See-through green is new, red goes away. Only some of it is shown.',
-  none: 'None of it is in 3D.',
+/** Null while it is worked out what of it can be seen. */
+function changeWords({ count, drawn }: AskChange, shown: Shown | undefined): string | null {
+  if (count === 0) return "It can't be shown on the building as it is now."
+  if (!drawn) return `${count} ${count === 1 ? 'thing changes' : 'things change'}. Too much to show here.`
+  if (!shown) return null
+  if (shown.things === 0) return `${count} ${count === 1 ? 'record changes' : 'records change'}, nothing to see in the building.`
+  return `${shown.things} ${shown.things === 1 ? 'thing changes' : 'things change'}. See-through green is new, red goes away.${shown.all ? '' : ' Only some of it is shown.'}`
 }
 
 function OwnAsk({ ask, alone, prompt, cancel }: { readonly ask: MeetingAsk; readonly alone: boolean; readonly prompt: () => string; readonly cancel: () => void }) {
+  const approvals = useOptionalEditorHost()?.data.approvals
+  const item = useWaiting(approvals, ask)
+  const now = useRef<MeetingAsk | null>(null)
+  useEffect(() => {
+    now.current = ask
+    return () => { now.current = null }
+  }, [ask])
+  // The meeting often hears of the "no" before this page has its answer, and shows the request as stopped until it is
+  // cleared here. A newer request, or a newer change for this one, isn't this answer's to take back.
+  const dropped = () => {
+    if (now.current && (now.current.state === 'stopped' || now.current.approval === ask.approval)) cancel()
+  }
   return (
     <>
       <div className="flex items-start gap-1">
-        <div className="min-w-0 flex-1"><AskWords ask={ask} says={alone ? "Your assistant isn't listening." : ownLine(ask)} /></div>
+        <div className="min-w-0 flex-1"><AskWords ask={ask} says={alone ? "Your assistant isn't listening." : ownLine(ask, approvals !== undefined && ask.approval !== undefined)} /></div>
         <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label={ask.state === 'ready' || ask.state === 'stopped' ? 'Clear this request' : 'Take this request back'} onClick={cancel}><X /></Button>
       </div>
       {alone && (
@@ -87,13 +103,59 @@ function OwnAsk({ ask, alone, prompt, cancel }: { readonly ask: MeetingAsk; read
           navigator.clipboard.writeText(prompt()).then(() => toast('Copied. Paste it into your assistant and it will start listening.'), () => toast.error("The message couldn't be copied."))
         }}>Copy a message that starts it</Button>
       )}
+      {approvals && ask.approval && <KeepOrDrop key={ask.approval} approvals={approvals} item={item} dropped={dropped} />}
     </>
   )
 }
 
-function ownLine(ask: MeetingAsk): string {
+const NONE: readonly EditorWaitingApproval[] = []
+const never = () => () => {}
+
+/** The approval the app waits for on this request. The meeting only names it: what it is comes from the person's own list. */
+function useWaiting(approvals: EditorApprovalsPort | undefined, { approval }: MeetingAsk): EditorWaitingApproval | undefined {
+  const waiting = useSyncExternalStore(approvals?.subscribe ?? never, approvals?.waiting ?? (() => NONE), () => NONE)
+  useEffect(() => { if (approval) approvals?.refresh() }, [approvals, approval])
+  return approval ? waiting.find((w) => approval.endsWith(w.href)) : undefined
+}
+
+/** The same answers as on the app's own approvals, beside the change they are about. Keep only where the app lets them approve outside the review page. */
+function KeepOrDrop({ approvals, item, dropped }: { readonly approvals: EditorApprovalsPort; readonly item: EditorWaitingApproval | undefined; readonly dropped: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [said, setSaid] = useState<string | null>(null)
+  const shown = useRef(true)
+  useEffect(() => {
+    shown.current = true
+    return () => { shown.current = false }
+  }, [])
+  const answer = async (id: string, keep: boolean) => {
+    setBusy(true)
+    setSaid(null)
+    const { ok, words } = await approvals.answer(id, keep ? 'approve' : 'decline')
+    if (ok && !keep) return dropped()
+    if (!shown.current) return
+    setBusy(false)
+    setSaid(words)
+  }
+  return (
+    <>
+      {/* The app's words for what it would approve. The line above is the assistant's, and could be about something else. */}
+      {item && <p className="break-words" data-testid="meet-approves">Waiting for your approval: {item.title}</p>}
+      {item && (
+        <div className="flex flex-wrap items-center gap-1" data-testid="meet-keep">
+          {item.here && <Button size="sm" className="h-7 text-xs" disabled={busy} onClick={(e) => { e.currentTarget.blur(); void answer(item.id, true) }}>Keep</Button>}
+          <Button size="sm" variant="outline" className="h-7 text-xs" disabled={busy} onClick={(e) => { e.currentTarget.blur(); void answer(item.id, false) }}>Drop</Button>
+          <a className="underline" href={item.href} target="_blank" rel="noopener noreferrer">{item.outdated ? 'See what changed' : item.here ? 'See all of it' : 'Review it to keep it'}</a>
+        </div>
+      )}
+      {item?.outdated && <p className="text-destructive">{item.outdated}</p>}
+      {said && <p role="status">{said}</p>}
+    </>
+  )
+}
+
+function ownLine(ask: MeetingAsk, inApp: boolean): string {
   if (ask.state === 'waiting') return 'Waiting for your assistant…'
-  if (ask.state === 'ready') return `Ready${ask.change ? `: ${ask.change}` : ''}. Approve it in your assistant.`
+  if (ask.state === 'ready') return `Ready${ask.change ? `: ${ask.change}` : ''}${inApp ? '.' : '. Approve it in your assistant.'}`
   if (ask.state === 'stopped') return 'Your assistant stopped without a change. See what it said, or ask again.'
   return 'Your assistant is working on it.'
 }
@@ -138,7 +200,7 @@ function AskBox({ room, asking, onClose }: { readonly room: MeetRoom; readonly a
 function listenPrompt({ projectId, modelId }: AssistantTarget): string {
   return [
     "I'm in a meeting in a MutinyBIM model. Listen for the changes I ask for there.",
-    `Call bim_model_summary with project_id ${JSON.stringify(projectId)}, model_id ${JSON.stringify(modelId)} and wait_for_requests: true. When it gives you a request, write a script for it, preview it with bim_run_script and pass the request's id as request. Show me the preview, and apply it only after I approve.`,
+    `Call bim_model_summary with project_id ${JSON.stringify(projectId)}, model_id ${JSON.stringify(modelId)} and wait_for_requests: true. When it gives you a request, write a script for it, preview it with bim_run_script and pass the request's id as request. Show me the preview, and save it only after I approve. If its answer says to send it now because that asks me first, send it.`,
     'Then make the same call again and keep listening until I tell you to stop.',
   ].join('\n')
 }

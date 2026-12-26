@@ -395,7 +395,14 @@ you a message to paste into it. To listen, an assistant calls
   elements, or too much to send, are told by their count.
 - You approve it the usual way. Asking for a change never approves it. The
   request ends when the change is saved, or when the assistant listens again.
-  Say no in your assistant, and what was shown goes from the building at once.
+  Say no in your assistant or on your Approvals page, and what was shown goes
+  from the building at once.
+- On the hosted app the preview's answer can tell the assistant to send the
+  change at once, because sending it only asks you. Your own request then has
+  **Keep** and **Drop** in the meeting. They are the answers on your Approvals
+  page. A change that needs its before and after seen first has a link to its
+  review page instead of **Keep**. On a local server you approve in your
+  assistant.
 
 A request is kept in memory for up to 30 minutes and is never saved. Each person
 has one at a time, and only their own assistant hears it. On a local server

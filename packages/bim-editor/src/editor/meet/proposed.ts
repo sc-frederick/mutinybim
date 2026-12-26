@@ -10,8 +10,12 @@ const SLICE_MS = 6
 /** Less than this is rounding, not a move. */
 const LEFT_M = 0.01
 
-/** How much of a change can be seen in the building. none: it changes something that isn't in 3D, such as a sheet. */
-export type Shown = 'all' | 'part' | 'none'
+/** What of a change can be seen in the building. It can also change what isn't in 3D, such as a sheet or a note. */
+export interface Shown {
+  readonly things: number
+  /** False when there is more of it than can be shown at once. */
+  readonly all: boolean
+}
 
 export interface ProposedSolids {
   readonly goes: readonly Solid[]
@@ -86,7 +90,7 @@ export async function proposedSolids(model: ModelState, changes: readonly AskCha
     for (const el of drawn.elements as readonly BimElement[]) if (!gone.has(el.id)) put[el.id] = el
     const ids = Object.keys(put)
     const after = applyElementOverrides(model, put, [...ids, ...gone])
-    let [some, left] = [false, false]
+    let [things, all] = [0, true]
     for (const one of [...gone, ...ids]) {
       if (performance.now() > until) {
         await new Promise((resolve) => setTimeout(resolve, 0))
@@ -96,13 +100,13 @@ export async function proposedSolids(model: ModelState, changes: readonly AskCha
       const [was, is] = [solidsOf(model, one), gone.has(one) ? [] : solidsOf(after, one)]
       const going = is.length === 0 || (was.length > 0 && leaves(was, is)) ? was : []
       if (going.length + is.length === 0) continue
+      things++
       if (goes.length + comes.length + going.length + is.length <= MOST_SOLIDS) {
         goes.push(...going)
         comes.push(...is)
-        some = true
-      } else left = true
+      } else all = false
     }
-    shown[id] = left ? 'part' : some ? 'all' : 'none'
+    shown[id] = { things, all }
   }
   return { goes, comes, shown }
 }
