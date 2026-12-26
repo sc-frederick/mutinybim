@@ -501,6 +501,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["parametric generation", "asset basis", "grid", "envelope", "section", "slope"],
   },
   {
+    name: "parallel-run-spacing",
+    title: "Separate stacked pipes beside a parallel run",
+    builds: "Compares two plans on one sheet. Three stacked pipes spread toward the clear side, keeping a fourth pipe visible at 3 mm paper spacing.",
+    topics: ["parallel pipes", "stacked runs", "separate stacked pipes", "offsetStackedRuns", "stackedRunSpacingMm", "paper spacing"],
+  },
+  {
     name: "grid-head-offsets",
     title: "Stagger overlapping grid bubbles on a plan",
     builds: "Separate crowded grid heads on a 1:96 plan. Jog both ends of adjacent grid lines by signed paper lengths without moving the axes or changing dimensions.",
