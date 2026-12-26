@@ -201,6 +201,35 @@ function isDesignDayOrSizingTimestamp(raw: string): boolean {
   return false;
 }
 
+// A worker summary may contain only space loads or HVAC sizing. Only the
+// annual fields read by this parser can establish JSON as a report source.
+function hasAnnualReading(summary: Record<string, unknown>): boolean {
+  const reported = (raw: unknown) => Number.isFinite(finiteNum(raw, Number.NaN));
+  // Site totals use the first defined key, even when its value is null.
+  const site = summary.totalSiteKwh !== undefined ? summary.totalSiteKwh
+    : summary.totalSiteEnergyGJ !== undefined ? summary.totalSiteEnergyGJ
+    : summary.totalSiteKbtu;
+  if (reported(site)) return true;
+  // A blank or invalid primary field must not hide a measured alternate.
+  // Only demand and comfort hours require nonnegative readings here.
+  if ([
+    summary.unmetHeatingHours, summary.timeSetpointNotMetHeatingHours,
+    summary.unmetCoolingHours, summary.timeSetpointNotMetCoolingHours,
+    summary.peakDemandKw, summary.peakElectricDemandKw,
+  ].some((raw) => finiteNum(raw, Number.NaN) >= 0)) return true;
+  if (Array.isArray(summary.monthlyKwh) && summary.monthlyKwh.slice(0, 12).some(reported)) return true;
+  const eu = summary.endUses;
+  return isPlainRecord(eu) && [
+    eu.heatingKwh ?? eu.heating, eu.coolingKwh ?? eu.cooling,
+    eu.lightingKwh ?? eu.interiorLightingKwh ?? eu.lighting,
+    eu.equipmentKwh ?? eu.interiorEquipmentKwh ?? eu.equipment,
+    eu.fansKwh ?? eu.fans, eu.pumpsKwh ?? eu.pumps,
+    eu.heatRejectionKwh ?? eu.heatRejection, eu.waterSystemsKwh ?? eu.waterSystems,
+    eu.otherKwh ?? eu.other, eu.electricityTotalKwh ?? eu.electricity,
+    eu.fuelTotalKwh ?? eu.naturalGasKwh ?? eu.fuel,
+  ].some(reported);
+}
+
 /**
  * Parses EnergyPlus annual summary JSON (`eplustbl.json` / structured worker
  * output), tabular CSV (`eplustbl.csv`), and/or monthly meter CSV
@@ -268,11 +297,11 @@ export function parseAnnualEnergyResults(
   let electricityTotalKwh = 0;
   let fuelTotalKwh = 0;
 
-  let source: AnnualEnergyReport["source"] = "energyplus_json";
+  let source: AnnualEnergyReport["source"] = tabularCsv || meterCsv ? "energyplus_csv" : "energyplus_json";
 
   // 1. Parse structured JSON (either direct worker schema or eplustbl.json-like structure)
   if (isPlainRecord(summaryJson)) {
-    source = "energyplus_json";
+    if (source === "energyplus_csv" && hasAnnualReading(summaryJson)) source = "energyplus_json";
     if (summaryJson.totalSiteKwh !== undefined) {
       totalSiteKwh = finiteNum(summaryJson.totalSiteKwh);
     } else if (summaryJson.totalSiteEnergyGJ !== undefined) {
@@ -313,7 +342,6 @@ export function parseAnnualEnergyResults(
 
   // 2. Parse EnergyPlus tabular CSV (`eplustbl.csv`)
   if (tabularCsv) {
-    if (!summaryJson) source = "energyplus_csv";
     let section: "none" | "site_source" | "end_uses" | "unmet" | "monthly" = "none";
     let headers: string[] = [];
     let monthlyTableTitle = "";
@@ -478,7 +506,6 @@ export function parseAnnualEnergyResults(
 
   // 3. Parse EnergyPlus meter CSV (`eplusmtr.csv`)
   if (meterCsv) {
-    if (!summaryJson && !tabularCsv) source = "energyplus_csv";
     const lines = meterCsv.split(/\r?\n/).filter((l) => l.trim().length > 0);
     if (lines.length >= 2) {
       // Exclude power before selecting a column so a later energy reading
