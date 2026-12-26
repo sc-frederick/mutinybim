@@ -1245,6 +1245,19 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(model.elements["length-204"]).toMatchObject({ shape: "line", points: [{ x: 0, y: 23 }, { x: 204, y: 23 }] });
   });
 
+  it("gas-pressure-pair refuses the two impossible inputs without writing anything", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["gas-pressure-pair"] ?? "", {
+      repoRoot: REPO_ROOT, start: freshShowcase(),
+    });
+    expect(result.steps).toBe(0);
+    const refusal = { sizing: "refused", pair: { ok: false, input: "drop" }, reason: expect.stringMatching(/drop: .*absolute outlet/) };
+    expect(result.report).toMatchObject([
+      { label: "1 psi drop", value: { sizing: "calculated", pair: { ok: true, outletPsig: 1 } } },
+      { label: "20 psi drop", value: refusal },
+      { label: "40 psi drop", value: refusal },
+    ]);
+  });
+
   it("undo-delete-keeps-phase inspects the untouched Showcase fixture without saving", async () => {
     const result = await runExample(KIT_EXAMPLE_SOURCES["undo-delete-keeps-phase"] ?? "", {
       repoRoot: REPO_ROOT, start: freshShowcase(),

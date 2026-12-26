@@ -6724,6 +6724,13 @@ export interface SetInsulationScheduleResult {
   readonly appliedSystems: readonly { readonly systemId: string; readonly updatedSegments: number }[];
 }
 export interface GasReportOptions { readonly method?: "longest_length" | "branch_length"; readonly elementId?: string; readonly fuelGasEdition?: string; readonly fuel_gas_edition?: string; readonly state?: string }
+export interface GasPressureInput {
+  readonly value: number;
+  readonly unit: "psi" | "in_wc";
+}
+export type GasPressurePair =
+  | { readonly ok: true; readonly inletPsig: number; readonly outletPsig: number }
+  | { readonly ok: false; readonly input: "inlet" | "drop"; readonly reason: string };
 export interface GasSystemReport {
   readonly ok: boolean; readonly systemId: string; readonly systemName: string; readonly method: string | null; readonly totalMbh: number | null;
   readonly zones: readonly unknown[]; readonly proposals: readonly PlumbingPipeSizeChange[];

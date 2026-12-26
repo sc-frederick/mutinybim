@@ -429,6 +429,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["space redraw", "held room", "region guard", "reviewed changes"],
   },
   {
+    name: "gas-pressure-pair",
+    title: "Gas pressure pair",
+    builds: "Runs a synthetic equation control and two rejected pressure pairs without changing the model.",
+    topics: ["gas pressure pair", "fuel gas", "sizing", "pressure drop"],
+  },
+  {
     name: "audience-calendar-review",
     title: "Consultant calendar review",
     builds: "Projects only synthetic consultant dates, showing fixed dates, explicit calendar- and business-day offsets, pending events and estimated windows. Run report-only or preview an unissued review sheet.",

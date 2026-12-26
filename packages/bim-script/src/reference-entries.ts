@@ -5416,6 +5416,14 @@ export default defineScript({
     topics: ["plumbing", "insulation", "pipe insulation", "insulation schedule", "iecc", "hot water insulation"],
   },
   {
+    name: "plumbing.gasPressurePair",
+    summary: "Check a gauge inlet and allowable pressure drop before running plumbing.size_gas. Each pressure has value and unit (psi or in_wc). Returns inlet and outlet in gauge psi, or names the invalid input when the absolute outlet is non-positive or the difference cannot be resolved. This checks only the pressure domain. Supply separate appliance criteria and have the sizing reviewed.",
+    signature: "gasPressurePair(inlet: GasPressureInput, drop: GasPressureInput): GasPressurePair",
+    example: kitExampleSource("gas-pressure-pair"),
+    searchPhrases: ["fuel gas sizing", "inches of water", "inches of water column"],
+    topics: ["gas pressure pair", "gas sizing", "allowable drop", "absolute pressure", "outlet pressure", "inlet pressure", "pressure drop", "size_gas"],
+  },
+  {
     name: "plumbing.gasReport",
     summary: "Runs `plumbing.gas_system` (IFGC 402.4 zone-by-zone sizing) on a fuel gas system and returns total MBH, pressure zones, pipe size proposals, and findings.",
     signature: "gasReport(ctx: ScriptContext, systemRef: string, opts?: GasReportOptions): GasSystemReport",
