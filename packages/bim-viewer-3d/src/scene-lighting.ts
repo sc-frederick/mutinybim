@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { isMesh } from "./scene-objects";
-import { VIEW_LIGHT_ENVIRONMENTS, type PhotometricDistribution } from "@permitzip/bim-kernel";
+import { VIEW_LIGHT_ENVIRONMENTS, type Lamp, type PhotometricDistribution } from "@permitzip/bim-kernel";
 import { Eyes, FLICKER_GROUPS, flickerGroup } from "./walk-light";
 import { MM, kernelToScene } from "./coords";
 import { luminance } from "./adaptive-ink";
@@ -32,55 +32,8 @@ export type SceneLightingPreset =
 /** Whether a light is on, switched off, or has nothing to light it (its battery takes over if it has one). */
 export type EmitterState = "on" | "off" | "lost";
 
-export interface SceneLightEmitter {
-  readonly id: string;
-  /** The element it belongs to, so switching that element switches it. */
-  readonly elementId?: string;
-  /** Emitter world position in kernel mm `[x, y, z]` (exact diffuser face center). */
-  readonly positionMm: readonly [number, number, number];
-  /** Unit aim direction in kernel coordinates `[dx, dy, dz]` (e.g. `[0, 0, -1]` straight down). */
-  readonly direction: readonly [number, number, number];
-  /** Peak intensity in candela along the primary beam (`0` for signage-only emitters). */
-  readonly intensityCandela: number;
-  /** Delivered flux in lumens (used for spotlight prioritization). */
-  readonly lumens: number;
-  /** Emitted light tint as 24-bit RGB hex (e.g. `0xfff1dc` warm white, `0xff2828` exit sign). */
-  readonly colorHex: number;
-  /** Full cone angle in degrees (clamped to `[24, 156]`). */
-  readonly beamAngleDeg: number;
-  /** Cone edge softness in `[0, 1]`. */
-  readonly penumbra: number;
-  /** Attenuation reach in kernel mm. */
-  readonly rangeMm: number;
-  /** Optional host storey floor elevation in kernel mm (used to place mid-room diffuse bounce cleanly below the ceiling). */
-  readonly floorElevationMm?: number;
-  /** Luminous diffuser dimensions `[localXMm, localYMm]` aligned with the host part's local X (length) and Y (width) axes. */
-  readonly apertureMm: readonly [number, number];
-  /** Diffuser silhouette shape. */
-  readonly apertureShape?: "rect" | "round";
-  /** Diffuser plane orientation: horizontal bottom lens (default) or vertical front/back sign faces (`signHeightMm` in `apertureMm[1]`). */
-  readonly diffuserPlane?: "horizontal" | "vertical_double_face";
-  /** Housing thickness along local Y (mm) used to place vertical double-face signs flush on front & back faces. */
-  readonly signDepthMm?: number;
-  /** Plan yaw rotation in degrees (matches kernel part rotation). */
-  readonly rotationDeg?: number;
-  /** Mount geometry hint. */
-  readonly mountKind?: "ceiling" | "wall" | "pendant" | "pole" | "bollard";
-  /** Role controlling when the emitter activates (`standard` = normal + optional blackout, `emergency_only` = blackout only, `sign` = always-lit luminous legend without floodlight). */
-  readonly emitterRole?: "standard" | "emergency_only" | "sign";
-  /** True when this emitter illuminates during normal evening/night presets (defaults true except `emergency_only`). */
-  readonly activeInNormal?: boolean;
-  /** True when this emitter remains powered during `night_blackout` / `night_blackout_90min` mode. */
-  readonly activeInBlackout?: boolean;
-  /** Relative intensity scale `[0..1]` during initial blackout (`night_blackout`), e.g. `emergency_lumens / normal_lumens`. */
-  readonly blackoutScale?: number;
-  /** Relative intensity scale `[0..1]` at 90-minute end-of-discharge (`night_blackout_90min`). */
-  readonly blackout90MinScale?: number;
-  /** Optional normalized vertical IES candela curve samples from 0° nadir to 90° for spotlight projection. */
-  readonly candelaCurve?: readonly number[];
-  /** Optional full 2D (azimuth × elevation) IES photometric candela distribution for asymmetric / bilateral spotlight projection. */
-  readonly photometricDistribution?: PhotometricDistribution;
-}
+/** A lamp as the kernel has it (`kernel.lamp_source`). */
+export type SceneLightEmitter = Lamp;
 
 export interface ScenePresetConfig {
   readonly preset: SceneLightingPreset;
@@ -299,7 +252,7 @@ export function clearEmitterGroup(group: THREE.Group): void {
     }
   });
   for (const g of geometries) g.dispose();
-  for (const m of materials) m.dispose();
+  for (const m of materials) if (!m.userData.kept) m.dispose();
   group.clear();
 }
 
@@ -523,7 +476,14 @@ function prepareActiveEmitters(
   return { active, spotCandidates };
 }
 
-function buildDiffuserMeshes(root: THREE.Group, active: readonly ActiveEmitterItem[]): readonly THREE.MeshBasicMaterial[] {
+/** Lamps that are switched off or have no power, and the one material their faces share. */
+interface DullLamps {
+  readonly items: readonly ActiveEmitterItem[];
+  readonly material: THREE.Material;
+}
+
+/** The faces of the lamps. One that is off has a face too, over a body that may glow by itself. */
+function buildDiffuserMeshes(root: THREE.Group, active: readonly ActiveEmitterItem[], dull?: DullLamps): readonly THREE.MeshBasicMaterial[] {
   const roundGeo = new THREE.CircleGeometry(0.5, 20);
   const rectGeo = new THREE.PlaneGeometry(1, 1);
   const diffuserMatCache = new Map<string, THREE.MeshBasicMaterial>();
@@ -546,16 +506,18 @@ function buildDiffuserMeshes(root: THREE.Group, active: readonly ActiveEmitterIt
     return mat;
   };
 
-  for (const item of active) {
+  const faces: { readonly item: ActiveEmitterItem; readonly off?: THREE.Material }[] = active.map((item) => ({ item }));
+  if (dull) for (const item of dull.items) faces.push({ item, off: dull.material });
+  for (const { item, off } of faces) {
     const em = item.emitter;
     const [sx, sy, sz] = kernelToScene(em.positionMm[0], em.positionMm[1], em.positionMm[2]);
     const wM = Math.max(0.05, em.apertureMm[0] * MM);
     const lM = Math.max(0.05, em.apertureMm[1] * MM);
     const yawRad = ((em.rotationDeg ?? 0) * Math.PI) / 180;
     const lensBrightness = em.emitterRole === "sign" ? 0.92 : 0.45 + 0.55 * Math.min(1, item.scale);
-    const mat = diffuserMatOf(em.colorHex, lensBrightness, em.emitterRole === "sign" ? -1 : flickerGroup(em.id));
+    const mat = off ?? diffuserMatOf(em.colorHex, lensBrightness, em.emitterRole === "sign" ? -1 : flickerGroup(em.id));
 
-    if (em.diffuserPlane === "vertical_double_face") {
+    if (em.plane === "vertical_double_face") {
       const halfDepthM = Math.max(0.015, (em.signDepthMm ?? 52) * 0.5 * MM) + 0.003;
       const signGroup = new THREE.Group();
       signGroup.position.set(sx, sy, sz);
@@ -788,6 +750,8 @@ export class SceneLightingController {
   private spotShown: PrecomputedSpotCandidate[] = [];
   private bounceShown: (PrecomputedSpotCandidate | null)[] = [];
   private lenses: readonly THREE.MeshBasicMaterial[] = [];
+  /** Plain grey, as light or dark as the room. It is kept while the lamps are drawn anew, so no switch makes three.js compile it again. */
+  private readonly dullLens = new THREE.MeshStandardMaterial({ color: 0xb8bbbf, roughness: 0.9, metalness: 0, side: THREE.DoubleSide, userData: { kept: true } });
   private lampLevels = new Float32Array(FLICKER_GROUPS).fill(1);
   /** The settings the scene is lit by now. */
   private lit: ScenePresetConfig | null = null;
@@ -1191,7 +1155,8 @@ export class SceneLightingController {
 
     const group = new THREE.Group();
     group.name = "scene-light-emitters";
-    this.lenses = buildDiffuserMeshes(group, active);
+    const shining = new Set(active.map(({ emitter }) => emitter.id));
+    this.lenses = buildDiffuserMeshes(group, active, { items: all.active.filter(({ emitter }) => !shining.has(emitter.id)), material: this.dullLens });
 
     const poolMood: "day" | "evening" | "night" = cfg.mood === "day" && cfg.emitterFactor >= 0.85 ? "evening" : cfg.mood;
     // The pool holds the same lights however many are switched off, dark ones at no intensity: a different
@@ -1380,6 +1345,7 @@ export class SceneLightingController {
     this.scene.remove(this.standInLight);
     this.scene.onBeforeRender = () => {};
     clearEmitterGroup(this.emitterRoot);
+    this.dullLens.dispose();
     this.spotPool = [];
     this.bouncePool = [];
     this.spotCandidates = [];

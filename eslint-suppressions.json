@@ -319,11 +319,6 @@
       "count": 1
     }
   },
-  "packages/bim-editor/src/editor/electrical/photometrics-heatmap.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
-    }
-  },
   "packages/bim-editor/src/editor/equipment-list/requirements-schedule.ts": {
     "no-restricted-syntax": {
       "count": 1

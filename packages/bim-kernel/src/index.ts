@@ -218,6 +218,7 @@ export * from "./effects/graph";
 export * from "./effects/run";
 export { effectReads } from "./effects/source-reads";
 export * from "./effects/uses";
+export * from "./lamps/lamps";
 export * from "./part-model/clearance";
 export * from "./part-model/grips";
 export * from "./part-model/grip-shape";

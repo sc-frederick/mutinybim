@@ -435,7 +435,7 @@ test("guests never fill the team's meeting, hear only what is said while they ar
   const host = await startHost();
   const { hub } = host.main;
   await hub.openToGuests({ ...link, removed: (id) => { removed.push(id); } });
-  expect(await hub.leftOutForGuests()).toEqual({ kinds: {}, fileParts: 0, pictures: 0, sounds: 0 });
+  expect(await hub.leftOutForGuests()).toEqual({ kinds: {}, fileParts: 0, pictures: 0, sounds: 0, lamps: 0 });
   const a = await member(hub, avery, "a");
   const say = (one: ReturnType<typeof connect>, act: MeetingAct) => one.say({ type: "meeting", act });
   await say(a, { kind: "join", start: true });

@@ -9,6 +9,8 @@ import { elementKindTable, kernelKindRow } from "../registry/element-kind-point"
 import { asElementId } from "../types";
 import { elementKeys, elementsOfKind } from "../store";
 import type { BimElement, ModelSettings, ModelState, ParamValue, Partition } from "../types";
+import { answersMarker } from "./answer-record";
+import { PlayAnswers } from "./answers";
 import { soundsLeft } from "./game";
 import { hasOutsideFile, playPartType, wordsIn } from "./part-type";
 import type { KindPlayFace, PlayContext } from "./face";
@@ -26,6 +28,8 @@ export interface PlayLeftOut {
   readonly pictures: number;
   /** Sounds of the starting view's game that are at an address. */
   readonly sounds: number;
+  /** Lamps that shine as plain ones, because the shape of their light is in a file of the project's. */
+  readonly lamps: number;
 }
 
 export interface PlayCopy {
@@ -46,6 +50,8 @@ interface Following {
   readonly levels: Map<string, string>;
   /** Records that don't say by id which level they are on, so what the levels are called decides it. */
   readonly byLevelName: Set<string>;
+  /** What the add-ons say of its lamps, and of what turns off what. */
+  readonly answers: PlayAnswers;
 }
 
 interface Left {
@@ -63,6 +69,8 @@ export interface PlayChange {
 
 /** Records made before whoever is making the copy hears again, so a big model never holds up other people's messages. */
 const SLICE = 4;
+/** An edit that asks the add-ons again about more than this is followed by a fresh copy, which is made a slice at a time. */
+const MANY_ANSWERS = 1000;
 
 /** undefined: nobody has said what a walk needs of this kind. False: someone has, and it is nothing. */
 function faceOf(kind: string): KindPlayFace | false | undefined {
@@ -129,7 +137,7 @@ function leftOf(el: BimElement, face: KindPlayFace | false | undefined, model: M
   return fileParts + pictures + sounds > 0 ? { fileParts, pictures, sounds } : null;
 }
 
-function leftOutOf(left: ReadonlyMap<string, Left>): PlayLeftOut {
+function leftOutOf({ left, answers }: Following): PlayLeftOut {
   const kinds: Record<string, number> = {};
   let fileParts = 0;
   let pictures = 0;
@@ -140,7 +148,7 @@ function leftOutOf(left: ReadonlyMap<string, Left>): PlayLeftOut {
     pictures += one.pictures;
     sounds += one.sounds;
   }
-  return { kinds, fileParts, pictures, sounds };
+  return { kinds, fileParts, pictures, sounds, lamps: answers.plainLamps };
 }
 
 /** The type of a part that stands somewhere. */
@@ -216,11 +224,12 @@ function playSettings({ minStraightMm, tapEndClearanceMm, minTapSpacingMm, conne
 export function* makePlayCopy(model: ModelState, wantedView?: string | null): Generator<undefined, PlayCopy> {
   const startViewId = playStartView(model, wantedView);
   const elements: Record<string, BimElement> = Object.create(null) as Record<string, BimElement>;
-  const following: Following = { readers: new Map(), readsAll: new Set(), placed: new Map(), left: new Map(), levels: levelNames(model.elements), byLevelName: new Set() };
+  const packs = modelStatePackSet(model);
+  const answers = withPackSet(packs, () => new PlayAnswers());
+  const following: Following = { answers, readers: new Map(), readsAll: new Set(), placed: new Map(), left: new Map(), levels: levelNames(model.elements), byLevelName: new Set() };
   for (const part of elementsOfKind(model.elements, "part")) count(following.placed, typeOfPlaced(part), 1);
   const make = maker(model, startViewId, following);
   const all = elementKeys(model.elements);
-  const packs = modelStatePackSet(model);
   for (let from = 0; from < all.length; from += SLICE) {
     // Other work runs between slices, and may be about a model with other add-ons.
     withPackSet(packs, () => {
@@ -231,10 +240,23 @@ export function* makePlayCopy(model: ModelState, wantedView?: string | null): Ge
     });
     yield;
   }
+  const marker = answersMarker();
+  elements[marker.id] = marker;
+  withPackSet(packs, () => answers.change(model.elements));
+  for (let asking = true; asking; ) {
+    withPackSet(packs, () => {
+      for (let i = 0; i < SLICE && asking; i++) {
+        const answer = answers.next();
+        asking = answer !== undefined;
+        if (answer?.[1]) elements[answer[0]] = answer[1];
+      }
+    });
+    yield;
+  }
   return {
     model: { modelId: PLAY_MODEL_ID, revision: model.revision, elements, connections: [], settings: playSettings(model.settings) },
     startViewId,
-    leftOut: leftOutOf(following.left),
+    leftOut: leftOutOf(following),
     following,
   };
 }
@@ -266,9 +288,12 @@ function needsNew({ startViewId, model: own, following: { levels } }: PlayCopy, 
  */
 export function updatePlayCopy(copy: PlayCopy, model: ModelState, changedIds: Iterable<string>): { readonly copy: PlayCopy; readonly change: PlayChange } | null {
   const { startViewId, following } = copy;
-  const { readers, readsAll, placed, left, levels, byLevelName } = following;
+  const { readers, readsAll, placed, left, levels, byLevelName, answers } = following;
   const changed = new Set(changedIds);
   if (needsNew(copy, model, changed)) return null;
+  const packs = modelStatePackSet(model);
+  withPackSet(packs, () => answers.change(model.elements));
+  if (answers.waiting > MANY_ANSWERS) return null;
   const elements = copy.model.elements as Record<string, BimElement>;
   const ids = new Set([...changed, ...readsAll]);
   for (const id of changed) {
@@ -291,17 +316,24 @@ export function updatePlayCopy(copy: PlayCopy, model: ModelState, changedIds: It
   const put: BimElement[] = [];
   const removed: string[] = [];
   const leftBefore = [...ids].map((id) => left.get(id));
-  withPackSet(modelStatePackSet(model), () => {
+  const plainBefore = answers.plainLamps;
+  withPackSet(packs, () => {
     for (const id of ids) {
       const own = make(id);
       const had = elements[id];
       if (own && says(own) !== says(had)) put.push(own);
       if (!own && had) removed.push(id);
     }
+    for (let answer = answers.next(); answer !== undefined; answer = answers.next()) {
+      if (!answer) continue;
+      const [id, own] = answer;
+      if (own && says(own) !== says(elements[id])) put.push(own);
+      if (!own && elements[id]) removed.push(id);
+    }
   });
   for (const el of put) elements[el.id] = el;
   for (const id of removed) delete elements[id];
-  const leftOut = [...ids].some((id, i) => left.get(id) !== leftBefore[i]) ? leftOutOf(left) : copy.leftOut;
+  const leftOut = plainBefore !== answers.plainLamps || [...ids].some((id, i) => left.get(id) !== leftBefore[i]) ? leftOutOf(following) : copy.leftOut;
   return { copy: { ...copy, leftOut, model: { ...copy.model, revision: model.revision } }, change: { put, removed } };
 }
 

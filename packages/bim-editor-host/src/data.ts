@@ -490,8 +490,8 @@ export interface EditorGuestLink {
   /** False: it lets nobody else in. Whoever is in stays. */
   readonly open: boolean
   readonly guests: number
-  /** What guests can't see of the building: how many of each kind nobody has said how to share, the parts and pictures that come from a file, and the game's sounds that come from an address. */
-  readonly leftOut: { readonly kinds: Readonly<Record<string, number>>; readonly fileParts: number; readonly pictures: number; readonly sounds: number }
+  /** What guests can't see of the building: how many of each kind nobody has said how to share, the parts and pictures that come from a file, the game's sounds that come from an address, and the lamps they see as plain ones. */
+  readonly leftOut: { readonly kinds: Readonly<Record<string, number>>; readonly fileParts: number; readonly pictures: number; readonly sounds: number; readonly lamps: number }
   readonly linkedModels?: number
   /** This server has no relay, so people who talk can see each other's internet address. */
   readonly direct?: boolean
