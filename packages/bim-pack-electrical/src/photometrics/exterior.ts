@@ -114,6 +114,16 @@ export interface ExteriorLuminaireScheduleRow {
   readonly elementIds: readonly string[];
 }
 
+/** Light the exterior fixtures send above horizontal in normal operation, as mounted and tilted. */
+export interface ExteriorUplight {
+  /** "not_checked" when there is no fixture to read, or a distribution can't answer for the upper half. */
+  readonly status: "none" | "present" | "not_checked";
+  /** Marks of the fixtures that send light up. */
+  readonly marks: readonly string[];
+  /** Marks of the fixtures whose upper half is unknown: an assumed distribution, or one that isn't Type C. */
+  readonly uncheckedMarks: readonly string[];
+}
+
 export interface ExteriorSitePhotometricsResult {
   readonly gridSpacingFt: number;
   readonly propertyLineSpacingFt: number;
@@ -124,6 +134,9 @@ export interface ExteriorSitePhotometricsResult {
   readonly avgSpillFc: number;
   readonly spillViolations: number;
   readonly passSpillLight: boolean;
+  readonly uplight: ExteriorUplight;
+  /** Marks of the fixtures whose light distribution was guessed from the family name, so their light levels are a preview. */
+  readonly assumedPhotometryMarks: readonly string[];
   readonly luminaires: readonly ExteriorLuminaireScheduleRow[];
   readonly totalExteriorLuminaires: number;
   readonly totalExteriorWatts: number;
@@ -211,6 +224,34 @@ function directExteriorFc(
 
   const distSqFt = distSqMm / SQMM_PER_SQFT;
   return (candela * lum.photo.llf * transmittance * cosTheta) / distSqFt;
+}
+
+/** Whether a Type C distribution, tilted this far, sends any light above horizontal. */
+function sendsLightUp(lum: PlacedLuminaire): boolean {
+  if (lum.sinTilt === 0) return lum.photo.web.upwardLumens > 1e-6;
+  for (let elevation = 1; elevation < 90; elevation += 2) {
+    const up = Math.sin((elevation * Math.PI) / 180);
+    const out = Math.cos((elevation * Math.PI) / 180);
+    for (let azimuth = 0; azimuth < 360; azimuth += 5) {
+      const x = out * Math.cos((azimuth * Math.PI) / 180);
+      const y = out * Math.sin((azimuth * Math.PI) / 180);
+      // The same turn into the fixture's own axes as directExteriorFc.
+      const candela = sampleCandelaDirection(lum.photo.web, x * lum.cosTilt - up * lum.sinTilt, y, x * lum.sinTilt + up * lum.cosTilt);
+      if (candela > 1e-6) return true;
+    }
+  }
+  return false;
+}
+
+function uplightOf(lums: readonly PlacedLuminaire[]): ExteriorUplight {
+  const marks: string[] = [];
+  const uncheckedMarks: string[] = [];
+  for (const lum of lums) {
+    if (lum.photo.inferredProfile || lum.photo.web.photometricType !== 1) uncheckedMarks.push(lum.mark);
+    else if (sendsLightUp(lum)) marks.push(lum.mark);
+  }
+  const status = marks.length > 0 ? "present" : lums.length === 0 || uncheckedMarks.length > 0 ? "not_checked" : "none";
+  return { status, marks, uncheckedMarks };
 }
 
 /** Determine whether a placed luminaire is an exterior site fixture (pole, bollard, wall pack, or placed outside building slabs). */
@@ -613,6 +654,8 @@ export function evaluateExteriorSitePhotometrics(
     avgSpillFc,
     spillViolations,
     passSpillLight,
+    uplight: uplightOf(exteriorLums),
+    assumedPhotometryMarks: exteriorLums.filter((l) => l.photo.inferredProfile).map((l) => l.mark),
     luminaires,
     totalExteriorLuminaires: exteriorEntries.length,
     totalExteriorWatts: roundNum(totalExteriorWatts, 1),
