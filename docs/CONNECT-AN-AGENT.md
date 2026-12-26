@@ -199,6 +199,31 @@ six corners, and 102 Storage and 104 Kiln Room at 9 m², all with
 windows at 1.8 W/(m²·K) with a solar heat gain of 0.4, each naming its wall
 with `wallFrom: "ifc"`. Showcase sheet G-913 lists the same rows.
 
+### Try a linked stair on local Showcase
+
+The building code checks measure our own stairs only. A stair in a linked model
+is reported as not checked, never as a pass or a fail. Sheet G-924 shows what
+they say at each step below. Start `npm run demo` and connect the local model
+server to it (`--model-server ws://127.0.0.1:3095/sync --model showcase-demo`).
+
+1. In Showcase, choose Link and upload `scripts/bim/stair.ifc`. It needs no
+   moving. Find `linked-stair-check` with `bim_script_reference` and run it.
+   "Our stairs" counts the Showcase's own stair: 8 pass, 3 fail. "Linked stairs
+   not checked" has one item, for the 2 flights in the link.
+2. In the link's options, choose Propose changes to this model. Run the script
+   again with `branch` set to the new branch. The stair is ours there, so 17
+   pass and the linked item is gone.
+3. In the link's options, choose Upload a new version and pick
+   `scripts/bim/stair-short-landing.ifc`. Once it is ready, run the script on
+   the branch again. Still 17 pass, because our stair has the old 1250 mm
+   landing. The linked item is back, because nobody has checked the new
+   version's 600 mm landing.
+
+Where the host gives the editor its linked models, the same message is under
+Manage › Coordination › Open Clashes & Checklist › Checks. Filter the open
+findings by "linked stair". The local demo doesn't give the panel linked
+models, so use the script there.
+
 ### Approvals
 
 Every change asks you before it lands. The server asks through your

@@ -339,6 +339,7 @@ const linkedSurfaceElementSchema = z.object({
 const linkedSurfaceSourceSchema = z.object({
   verifiedEmpty: z.literal(true).optional(),
   linkId: z.string().min(1).max(200).optional(),
+  versionId: z.string().min(1).max(200).optional(),
   modelId: z.string().min(1).max(200),
   label: z.string().max(400),
   elements: z.array(linkedSurfaceElementSchema).max(50_000),

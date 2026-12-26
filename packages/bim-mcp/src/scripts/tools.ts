@@ -1004,8 +1004,8 @@ async function scriptReadSlice(
 const MAX_SLICE_LINKED_SOURCES = 32;
 const MAX_SLICE_LINKED_ELEMENTS = 20_000;
 // A render option such as { linkedModels: false } does not read ctx.model.linkedModels().
-const LINKED_SCRIPT_USAGE_RE = /\b(?:linkedModels(?!\s*:)|linkedWalls|linkedOpenings|linkedSpaces|linkedElements|snapToLinkedWall|surfacesAt|thermalShellFromLink)\b|\bchecks\s*\.\s*(?:clashes|clashReport|doorClearance)\b/;
-const NO_LINKED_GEOMETRY = "This host does not provide linked geometry to scripts. Linked obstacles were not checked. Verify references in the editor.";
+const LINKED_SCRIPT_USAGE_RE = /\b(?:linkedModels(?!\s*:)|linkedWalls|linkedOpenings|linkedSpaces|linkedElements|snapToLinkedWall|surfacesAt|thermalShellFromLink)\b|\bchecks\s*\.\s*(?:clashes|clashReport|doorClearance|buildingCode)\b/;
+const NO_LINKED_GEOMETRY = "This host does not provide linked geometry to scripts. Linked objects were not checked. Verify references in the editor.";
 /** A script that reads `branches.list` / `branches.current` (or a `proposal`) sees each branch's open merge proposal and its checks. */
 const PROPOSALS_SCRIPT_USAGE_RE = /\b(?:branches|proposal)\b/;
 const PRIORITY_LINKED_KINDS: ReadonlySet<string> = new Set([
@@ -1024,6 +1024,9 @@ const PRIORITY_LINKED_KINDS: ReadonlySet<string> = new Set([
   "opening",
 ]);
 
+/** Few, and a check that says they weren't checked has to see them, so they are never cut for walls. */
+const LINKED_STAIR_RE = /^IFCSTAIR(?:FLIGHT)?$/i;
+
 export function boundLinkedSources(sources: readonly LinkedSurfaceSource[]): readonly LinkedSurfaceSource[] {
   const limited = sources.slice(0, MAX_SLICE_LINKED_SOURCES);
   let total = 0;
@@ -1031,16 +1034,18 @@ export function boundLinkedSources(sources: readonly LinkedSurfaceSource[]): rea
   if (total <= MAX_SLICE_LINKED_ELEMENTS) return limited;
   // Partition in one scan. Allocate priority obstacles before low-priority elements.
   const buckets = limited.map((s) => {
+    const stairs: LinkedSurfaceSource["elements"][number][] = [];
     const primary: LinkedSurfaceSource["elements"][number][] = [];
     const rest: LinkedSurfaceSource["elements"][number][] = [];
     for (const e of s.elements) {
-      if (PRIORITY_LINKED_KINDS.has(e.kind.trim().toLowerCase())) primary.push(e);
+      if (LINKED_STAIR_RE.test(e.ifcClass)) stairs.push(e);
+      else if (PRIORITY_LINKED_KINDS.has(e.kind.trim().toLowerCase())) primary.push(e);
       else rest.push(e);
     }
-    return { source: s, primary, rest, kept: [] as LinkedSurfaceSource["elements"][number][] };
+    return { source: s, stairs, primary, rest, kept: [] as LinkedSurfaceSource["elements"][number][] };
   });
   let remaining = MAX_SLICE_LINKED_ELEMENTS;
-  for (const tier of ["primary", "rest"] as const) {
+  for (const tier of ["stairs", "primary", "rest"] as const) {
     if (remaining <= 0) break;
     // Assign smaller models first so their unused shares are redistributed.
     // Sort a copy of at most 32 buckets, keeping the output in source order.
@@ -3696,7 +3701,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
           const coverage = linkedSliceCoverage(run);
           const linkedNote = [
             run.linkedNote ?? got.linkedNote,
-            coverage ? "The in-script linked model slice is partial. Linked queries and in-script clash checks may miss obstacles." : undefined,
+            coverage ? "The in-script linked model slice is partial. Linked queries and in-script clash checks may miss obstacles, and building code checks may miss stairs." : undefined,
           ].filter(Boolean).join(" ");
           const extraMeta: Record<string, unknown> = {
             ...(renderedImages.length > 0

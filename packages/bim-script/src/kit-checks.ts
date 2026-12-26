@@ -896,7 +896,8 @@ export function compactClashFinding(f: Finding): CompactClashFinding {
     severity: f.severity,
     elementIds: f.elementIds,
     elements: f.elementIds,
-    ...(f.linked && f.linked.length > 0 ? { linked: f.linked } : {}),
+    // One finding can stand for every stair of a linked tower. The message gives the count.
+    ...(f.linked && f.linked.length > 0 ? { linked: f.linked.slice(0, 20) } : {}),
     level: f.at.level,
     message: f.message,
     ...(f.subject ? { subject: f.subject } : {}),
@@ -1401,11 +1402,11 @@ export const checks = {
   /**
    * Building-code geometry for stairs, guards and parking garages (IBC 2021 1011, 1015, 406):
    * every item measured, each `fail`, `pass` (with the measured value and the limit) or
-   * `unverified` (the model lacks what the check needs). Limits are the rules' parameters in
+   * `unverified` (the model lacks what the check needs, or stairs are in a linked model). Limits are the rules' parameters in
    * force, so `checks.configureRules` changes them for a jurisdiction. Needs `reads: { all: true }`.
    */
   buildingCode(ctx: ScriptContext, spec: BuildingCodeSpec = {}): BuildingCodeReport {
-    return onCompleteWorking(ctx, "checks.buildingCode", (model) => evaluateBuildingCode(model, spec, (ids) => listCheckRules(model, { ids })));
+    return onCompleteWorking(ctx, "checks.buildingCode", (model) => evaluateBuildingCode(model, spec, (ids) => listCheckRules(model, { ids }), sliceOf(ctx)?.linkedSources));
   },
   /**
    * The check rules this model runs: each rule's id, what it flags (with its code clause), pack, version
