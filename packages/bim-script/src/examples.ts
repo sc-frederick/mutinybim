@@ -598,6 +598,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["typed length", "150mm", "204mm", "line length", "detail lines", "exact length", "millimetres", "drawing line"],
   },
   {
+    name: "zone-airflow-splits",
+    title: "Zone airflow splits",
+    builds: "Compares Appendix A outdoor air checks for a two-zone system with and without people and area airflow components.",
+    topics: ["zone splits", "insufficient data", "occupant diversity", "multi-zone ventilation", "outdoor air"],
+  },
+  {
     name: "external-plot-review",
     title: "Check an external author plot",
     builds: "A synthetic receipt review sheet compares an expected A1 plot with supplied measurements of correct and shrunk content, without pretending to render or read a file.",

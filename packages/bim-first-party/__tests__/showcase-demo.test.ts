@@ -1938,6 +1938,10 @@ describe("createShowcaseDemoModel", () => {
         expect(plain).toContain("PLACEHOLDER");
         expect(plain).toContain("Net operating income");
       }
+      if (sh.number === "M-301") {
+        expect(svg.replace(/\u00a0/g, " ")).toContain("481.25 CFM REQUIRED (SHORT)");
+        expect(svg.replace(/\u00a0/g, " ")).toContain("WITHOUT SPLITS: INSUFFICIENT DATA");
+      }
       if (sh.number === "A-105") {
         expect(sh.props?.titleBlock).toBe("iso_a3_mutinybim");
         expect(svg).toContain('viewBox="0 0 420 297"');
