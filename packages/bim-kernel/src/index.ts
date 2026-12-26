@@ -240,6 +240,7 @@ export * from "./use/ride";
 export { ReadIndex, readingKinds, withElementReads, type ElementReads } from "./elements/reads";
 export * from "./part-model/avatar";
 export * from "./part-model/avatar-gait";
+export { AvatarReach, type HeldPoint, type HeldPoints } from "./part-model/avatar-reach";
 export * from "./spatial";
 export * from "./commands/spatial";
 export * from "./annotation/callouts";

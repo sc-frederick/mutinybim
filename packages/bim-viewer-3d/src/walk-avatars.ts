@@ -1,10 +1,11 @@
 import * as THREE from "three";
 import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { AvatarGait, avatarOf, DEFAULT_AVATAR_EYE_HEIGHT_MM, GROUND_BODY, builtinPartType, builtinPartTypes, partMaterial, partPoser, type MaterialTextureMaps, type PartTypeDefinition } from "@permitzip/bim-kernel";
+import { AvatarGait, AvatarReach, avatarOf, DEFAULT_AVATAR_EYE_HEIGHT_MM, GROUND_BODY, builtinPartType, builtinPartTypes, partMaterial, partPoser, type HeldPoint, type HeldPoints, type MaterialTextureMaps, type PartTypeDefinition } from "@permitzip/bim-kernel";
 import { DEFAULT_GAME_WALK_CONFIG, type GameWalkController } from "./game-walk";
-import type { PartTypeMesh } from "./native-geometry";
+import type { PartTypeMesh, PartTypeSkin } from "./native-geometry";
 import { paintedGeometry } from "./paint-geometry";
 import { ensureBoxUVs } from "./procedural-textures";
+import { SkinShapes, type SkinFinish, type WornSkins } from "./skin-meshes";
 import type { Figure, FigureStep } from "./walk-figure";
 import type { HandColors } from "./walk-hands";
 import { avatar } from "./walk-together";
@@ -24,9 +25,10 @@ export interface WardrobeHost {
   /** Every part type in the model, by id. */
   types(): Iterable<readonly [id: string, definition: PartTypeDefinition]>;
   meshes(definition: PartTypeDefinition): readonly PartTypeMesh[];
-  material(mesh: PartTypeMesh): THREE.Material;
-  /** Its material's textures, for a painting to be laid on the body. */
-  textures?(mesh: PartTypeMesh): MaterialTextureMaps | undefined;
+  skins(definition: PartTypeDefinition): readonly PartTypeSkin[];
+  material(of: SkinFinish): THREE.Material;
+  /** Its material's textures, for a painting to be laid on it. */
+  textures?(of: SkinFinish): MaterialTextureMaps | undefined;
 }
 
 /** An avatar to choose: one of the model's part types, or a built-in one. */
@@ -38,7 +40,10 @@ export interface AvatarChoice {
 /** A worn type's buffers, shared by everyone who wears it. */
 interface Shapes {
   readonly pieces: readonly { readonly bodyId: string; readonly geometry: THREE.BufferGeometry; readonly material: THREE.Material }[];
+  readonly skins: SkinShapes | null;
   readonly topM: number;
+  /** Its joints, read once. */
+  readonly pose: ReturnType<typeof partPoser>;
   wearers: number;
 }
 
@@ -61,6 +66,8 @@ function drawnGeometry({ mesh }: PartTypeMesh, textures: MaterialTextureMaps | u
  */
 export class Wardrobe {
   private readonly shapes = new Map<PartTypeDefinition, Shapes>();
+  /** How many figures it has made: each breathes and blinks in its own time. */
+  private dressed = 0;
 
   constructor(private readonly host: WardrobeHost) {}
 
@@ -90,28 +97,39 @@ export class Wardrobe {
     let shapes = this.shapes.get(definition);
     if (!shapes) {
       const pieces = this.host.meshes(definition).map((mesh) => ({ bodyId: mesh.bodyId, geometry: drawnGeometry(mesh, this.host.textures?.(mesh)), material: this.host.material(mesh), top: mesh.mesh.bounds.max[2] * MM }));
-      if (pieces.length === 0) return null;
-      this.shapes.set(definition, (shapes = { pieces, topM: Math.max(...pieces.map((p) => p.top)), wearers: 0 }));
+      const drawn = this.host.skins(definition);
+      if (pieces.length + drawn.length === 0) return null;
+      const skins = drawn.length > 0 ? new SkinShapes(drawn, (of) => this.host.material(of), (of) => this.host.textures?.(of)) : null;
+      this.shapes.set(definition, (shapes = { pieces, skins, topM: Math.max(skins?.topM ?? 0, ...pieces.map((p) => p.top)), pose: partPoser(definition), wearers: 0 }));
     }
     const shared = shapes;
     shared.wearers++;
-    return new WornPart(definition, new AvatarGait(definition, worn), shared, () => {
+    return new WornPart(new AvatarGait(definition, worn, this.dressed++), shared.pose && new AvatarReach(definition, worn, shared.pose), shared, () => {
       if (--shared.wearers > 0) return;
       for (const { geometry } of shared.pieces) geometry.dispose();
+      shared.skins?.dispose();
       this.shapes.delete(definition);
     });
   }
 }
 
+/** Past this nobody sees a chest rise or an eye close, so a figure that stands still costs a frame nothing. */
+const SMALL_MOVES_M = 12;
+const NOTHING: HeldPoints = {};
+const toPart = new THREE.Matrix4();
+const point = new THREE.Vector3();
+const out = new THREE.Vector3();
+
 class WornPart implements Figure {
   readonly root = new THREE.Group();
   readonly topM: number;
   private readonly bodies = new Map<string, THREE.Mesh[]>();
-  private readonly pose: ReturnType<typeof partPoser>;
+  private readonly skins: WornSkins | null;
+  private readonly turned = new THREE.Matrix4();
+  private yaw: number | null = null;
 
-  constructor(definition: PartTypeDefinition, private readonly gait: AvatarGait, shapes: Shapes, private readonly release: () => void) {
+  constructor(private readonly gait: AvatarGait, private readonly reach: AvatarReach | null, shapes: Shapes, private readonly release: () => void) {
     this.topM = shapes.topM;
-    this.pose = partPoser(definition);
     this.root.matrixAutoUpdate = false;
     this.root.matrix.copy(PART_TO_WALKER);
     for (const { bodyId, geometry, material } of shapes.pieces) {
@@ -123,12 +141,23 @@ class WornPart implements Figure {
       if (body) body.push(mesh);
       else this.bodies.set(bodyId, [mesh]);
     }
+    this.skins = shapes.skins?.worn() ?? null;
+    if (this.skins) this.root.add(this.skins.root);
   }
 
-  step({ seconds, movedM, pitch, crouched, airborne, climb, reach }: FigureStep): void {
-    if (!this.pose) return;
+  step({ seconds, movedM, pitch, yaw, crouched, airborne, seated, reach, holds, climb, awayM = 0 }: FigureStep): void {
+    if (!this.reach) return;
+    const turn = yaw === undefined || this.yaw === null ? 0 : yaw - this.yaw;
+    this.yaw = yaw ?? null;
+    const values = this.gait.step({ seconds, movedMm: movedM / MM, crouched, airborne, climbedMm: climb && climb.risenM / MM, seated, reach, lookDeg: THREE.MathUtils.radToDeg(pitch), turnedDeg: THREE.MathUtils.radToDeg(Math.atan2(Math.sin(turn), Math.cos(turn))), far: awayM > SMALL_MOVES_M });
+    const held = this.heldNow(holds);
+    if (!this.gait.moving && this.reach.resting(held)) return;
+    // Its root turns with the look; the body follows it.
+    this.root.matrix.multiplyMatrices(this.turned.makeRotationY(-THREE.MathUtils.degToRad(this.gait.behindDeg)), PART_TO_WALKER);
+    this.root.matrixWorldNeedsUpdate = true;
     // Null where a joint would pass its limit: it holds the pose it had.
-    const posed = this.pose(this.gait.step({ seconds, movedMm: movedM / MM, crouched, airborne, climbedMm: climb && climb.risenM / MM, reach, lookDeg: THREE.MathUtils.radToDeg(pitch) }));
+    const posed = this.reach.step(values, held, seconds);
+    if (posed) this.skins?.place(posed);
     for (const { id, transform } of posed ?? []) {
       if (id === GROUND_BODY) continue;
       for (const mesh of this.bodies.get(id) ?? []) {
@@ -142,8 +171,25 @@ class WornPart implements Figure {
     }
   }
 
+  /** What the hands hold, in the part's own frame. */
+  private heldNow(holds: FigureStep["holds"]): HeldPoints {
+    const [left, right] = holds ?? [];
+    if (!left && !right) return NOTHING;
+    this.root.updateWorldMatrix(true, false);
+    toPart.copy(this.root.matrixWorld).invert();
+    const one = (hold: typeof left): HeldPoint | undefined => {
+      if (!hold) return undefined;
+      point.copy(hold.at).applyMatrix4(toPart).divideScalar(MM);
+      out.copy(hold.out).transformDirection(toPart);
+      return { at: point.toArray(), out: out.toArray() };
+    };
+    const [l, r] = [one(left), one(right)];
+    return { ...(l ? { left: l } : {}), ...(r ? { right: r } : {}) };
+  }
+
   dispose(): void {
     this.root.removeFromParent();
+    this.skins?.dispose();
     this.release();
   }
 }

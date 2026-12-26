@@ -57,7 +57,7 @@ function viewerRig(floorMesh: THREE.Mesh) {
     walkPlay,
     walkEffects: { stop: () => false },
     gameWalkOn: false,
-    avatars: new WalkAvatars({ definition: () => null, types: () => [], meshes: () => [], material: () => new THREE.MeshBasicMaterial() }),
+    avatars: new WalkAvatars({ definition: () => null, types: () => [], meshes: () => [], skins: () => [], material: () => new THREE.MeshBasicMaterial() }),
     marks: new WalkMarks(),
     walkEyesSet: false,
     pendingTeleport: null,

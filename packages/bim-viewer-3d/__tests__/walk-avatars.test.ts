@@ -9,7 +9,7 @@ import { exampleFoldingLeaves, setPartMeshProvider, type PartAvatar, type PartTy
 import { MeshCache } from "@permitzip/bim-geometry";
 import { nodeManifoldEngine } from "../../bim-geometry/testing/node-manifold";
 import { DEFAULT_GAME_WALK_CONFIG, GameWalkController } from "../src/game-walk";
-import { partTypeMeshes } from "../src/native-geometry";
+import { partTypeMeshes, partTypeSkins } from "../src/native-geometry";
 import { WalkAvatars, Wardrobe, type WardrobeHost } from "../src/walk-avatars";
 import { WalkHands } from "../src/walk-hands";
 import { initialsOf, PersonFigure } from "../src/walk-person";
@@ -32,6 +32,7 @@ function host(types: Record<string, PartTypeDefinition>) {
     definition: (id) => { seen.definition++; return types[id] ?? null; },
     types: () => { seen.types++; return Object.entries(types); },
     meshes: (definition) => { seen.meshes++; return partTypeMeshes(definition, "avatars"); },
+    skins: (definition) => partTypeSkins(definition, "avatars"),
     material: () => material,
   };
   return { from, seen };

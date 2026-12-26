@@ -40,6 +40,7 @@ import {
 import type { WalkState } from "@permitzip/bim-sync";
 import type { GameWalkController } from "./game-walk";
 import type { PartBodySolid } from "./native-geometry";
+import type { SkinShapes, WornSkins } from "./skin-meshes";
 import type { HandHold, Held } from "./walk-grip";
 import { HAND_LEAD_SECONDS, handGrip, holdSeconds } from "./walk-hold";
 import type { WalkRider } from "./walk-mover-point";
@@ -170,6 +171,8 @@ export interface WalkPlayHost {
   mesh(solid: PartBodySolid): THREE.Mesh;
   /** Where the part's own axes were placed, metres and Y up. Asked for one drawn as a single piece, which has no `solids`. */
   placed?(part: PartInstance): THREE.Matrix4 | null;
+  /** Its surfaces that follow several bodies (skin-meshes.ts), standing where `placed` says. */
+  skins?(part: PartInstance): SkinShapes | null;
   /** What other parts draw that goes along with this one, taken from where they are drawn until `restore`. */
   riders?(id: string, restore: (() => void)[]): readonly WalkRider[];
   /** Hide the part's still drawing. Returns what brings it back; empty when nothing of it is showing. */
@@ -200,6 +203,9 @@ export function mounted(part: PartInstance, out = new THREE.Matrix4()): THREE.Ma
 }
 
 
+/** Skins are drawn in metres, and a part's own frame is in millimetres. */
+const IN_MM = new THREE.Vector3(1000, 1000, 1000);
+
 /** A used part drawn as separate bodies, so moving one is a matrix and no new geometry. */
 class Rig {
   readonly meshes: THREE.Mesh[] = [];
@@ -219,6 +225,7 @@ class Rig {
   /** The values that put them there. */
   values: PartInstance["values"] = {};
   private readonly poser: ReturnType<typeof partPoser>;
+  private readonly skins: { readonly shapes: SkinShapes; readonly worn: WornSkins } | null;
 
   constructor(private readonly host: WalkPlayHost, readonly part: PartInstance, readonly definition: PartTypeDefinition) {
     this.poser = partPoser(definition, "fine", part.values);
@@ -238,6 +245,19 @@ class Rig {
     if (this.placed) this.still.applyMatrix4(this.placed);
     mounted(part, this.place);
     this.unplace = this.place.clone().invert();
+    const shapes = this.placed && host.skins?.(part);
+    this.skins = shapes ? { shapes, worn: shapes.worn() } : null;
+    this.skins?.worn.castShadows(true);
+    this.placeSkins();
+  }
+
+  /** Its skins stand where the part does. What bends them is the bodies' places (`pose`). */
+  private placeSkins(): void {
+    if (!this.skins || !this.placed) return;
+    const { root } = this.skins.worn;
+    root.matrix.multiplyMatrices(this.placed, this.place).scale(IN_MM);
+    if (this.carried) root.matrix.premultiply(this.carried);
+    root.updateMatrixWorld(true);
   }
 
   /** Put every body where these values place it. False when the part can't stand there. */
@@ -248,6 +268,7 @@ class Rig {
     if (!poses) return false;
     this.posed = poses;
     this.values = values;
+    this.skins?.worn.place(poses);
     for (const body of poses) {
       const meshes = this.bodies.get(body.id);
       if (!meshes) continue;
@@ -283,6 +304,7 @@ class Rig {
       if (uncarried) mesh.matrix.multiplyMatrices(by, uncarried);
       mesh.updateMatrixWorld(true);
     }
+    this.placeSkins();
   }
 
   /** The part's own frame, millimetres, to the scene where it was placed. */
@@ -297,6 +319,7 @@ class Rig {
       mesh.updateMatrixWorld(true);
       box.expandByObject(mesh);
     }
+    if (this.skins) box.union(this.skins.worn.bounds());
     const toScene = this.meshes.length === 0 && this.partToScene;
     if (!toScene) return box;
     for (const { drawnBounds } of partPieces(this.definition, this.part.values)) {
@@ -362,6 +385,7 @@ class Rig {
   /** A shadow is drawn again only when something settles, so what is rolling has none. */
   castShadows(on: boolean): void {
     for (const mesh of this.meshes) mesh.castShadow = on;
+    this.skins?.worn.castShadows(on);
   }
 
   /** Point `ray` at a spot on its surface from just outside, to ask whether the scene draws it there. */
@@ -406,7 +430,7 @@ class Rig {
   /** Swap the part's still drawing for this one. False when the part isn't showing. */
   show(root: THREE.Object3D): boolean {
     if (this.restore) return true;
-    if (this.meshes.length === 0) return false;
+    if (this.meshes.length === 0 && !this.skins) return false;
     const restore = this.host.hide(this.part.id);
     if (restore.length === 0) return false;
     const back = [...restore];
@@ -416,6 +440,7 @@ class Rig {
     // What just joined goes where the bodies are now, before anything carries them.
     if (this.meshes.length > own) this.pose(this.values);
     root.add(...this.meshes);
+    if (this.skins) root.add(this.skins.worn.root);
     return true;
   }
 
@@ -451,6 +476,8 @@ class Rig {
   dispose(restoreStill: boolean): void {
     if (restoreStill) for (const back of this.restore ?? []) back();
     this.restore = null;
+    this.skins?.worn.dispose();
+    this.skins?.shapes.dispose();
     dropMeshes(this.meshes);
   }
 }

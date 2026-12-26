@@ -1,4 +1,4 @@
-import type { ConvexPieces, SolidProgram, TriangleMesh } from "@permitzip/bim-geometry";
+import type { ConvexPieceOptions, ConvexPieces, SolidProgram, TriangleMesh } from "@permitzip/bim-geometry";
 import { canonicalJson } from "../canonical";
 import type { ParamValue } from "../types";
 import { timedWork } from "../work-clock";
@@ -10,7 +10,7 @@ import { isSolidProgramModel, type AnyPartModel } from "./schema-3";
 export interface PartMeshProvider {
   get(key: string, program: () => SolidProgram): TriangleMesh;
   /** The same solid as convex pieces (clash); `MeshCache` keeps them under the same key. */
-  pieces(key: string, program: () => SolidProgram): ConvexPieces;
+  pieces(key: string, program: () => SolidProgram, options?: ConvexPieceOptions): ConvexPieces;
 }
 
 export let partMeshProvider: PartMeshProvider | null = null;
@@ -19,7 +19,7 @@ export let partMeshProviderGeneration = 0;
 export function registerPartMeshProvider(next: PartMeshProvider | null): void {
   partMeshProvider = next && {
     get: (key, program) => timedWork("part meshes", undefined, () => next.get(key, program)),
-    pieces: (key, program) => timedWork("part solids for clashes", undefined, () => next.pieces(key, program)),
+    pieces: (key, program, options) => timedWork("part solids for clashes", undefined, () => next.pieces(key, program, options)),
   };
   partMeshProviderGeneration++;
 }

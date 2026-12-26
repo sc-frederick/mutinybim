@@ -106,6 +106,27 @@ function moved(a: WalkClimb["hands"][number], b: WalkClimb["hands"][number]): bo
   return a && b ? Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) > 0.002 : a !== b;
 }
 
+const middle = new THREE.Vector3();
+/** Room for arms, wings and a wide load beside someone this tall. */
+const ROUND_THEM = 1.6;
+/** Long enough for a figure to settle into what its wearer does now. */
+const SETTLE_SECONDS = 0.6;
+/** How fast it follows a change of pace, per second. */
+const PACE_RATE = 10;
+
+/** Whether any of a figure this tall, standing here, can be in the picture. */
+function inSight(feet: THREE.Vector3, topM: number, camera: THREE.Camera): boolean {
+  // Where it looks now, not in the picture before: whoever they turned to face must be posed before they are drawn.
+  camera.updateWorldMatrix(true, false);
+  const radius = Math.max(1, topM) * ROUND_THEM;
+  const { x, y, z } = middle.set(feet.x, feet.y + topM / 2, feet.z).applyMatrix4(camera.matrixWorldInverse);
+  const { elements } = camera.projectionMatrix;
+  // A camera without a lens, or one looking square on, is never far enough off to matter.
+  if (elements[15] !== 0) return true;
+  const [across, up] = [elements[0], elements[5]];
+  return z < radius && Math.abs(x) * across <= -z + radius * Math.hypot(1, across) && Math.abs(y) * up <= -z + radius * Math.hypot(1, up);
+}
+
 /** Someone else in the walk, in what they wear. Local forward is -Z, just like the walk camera. A frame costs one matrix per body of it. */
 export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
   const color = walkerAccent(person.id);
@@ -131,6 +152,8 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
   let elapsed = Infinity;
   let hold = 0;
   let aboard = false;
+  const unseen = { seconds: 0, movedM: 0, risenM: 0 };
+  let paceMPerS = 0;
   // How far they still are from the seat they are getting onto.
   const aside = new THREE.Vector3();
   const seat = new THREE.Vector3();
@@ -149,7 +172,14 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
     /** What they say they climb by. */
     climbs(climb: WalkClimb | null) {
       const [left = null, right = null] = climb?.hands ?? [];
-      climbed = climb && [left && { at: new THREE.Vector3().copy(left) }, right && { at: new THREE.Vector3().copy(right) }];
+      const held = (spot: typeof left): FigureHold | null => {
+        if (!spot) return null;
+        const at = new THREE.Vector3().copy(spot);
+        // Nobody says which way a rung faces, and whoever climbs it is before its face.
+        const out = root.position.clone().sub(at).setY(0).normalize();
+        return { at, out: out.lengthSq() > 0 ? out : out.setY(1) };
+      };
+      climbed = climb && [held(left), held(right)];
       sinceHeld = 0;
     },
     step(dt: number, camera: THREE.Camera, driver: ReturnType<SharedDriving["seatOf"]> = null) {
@@ -177,7 +207,11 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
         for (const side of [0, 1] as const) {
           const hold = driver.hands[side];
           if (!hold) driven[side] = null;
-          else (driven[side] ??= { at: new THREE.Vector3() }).at.copy(placeOf(hold));
+          else {
+            const to = (driven[side] ??= { at: new THREE.Vector3(), out: new THREE.Vector3() });
+            to.at.copy(placeOf(hold));
+            to.out.copy(hold.grip.out).transformDirection(hold.frame.matrixWorld);
+          }
         }
       } else {
         const snap = root.position.distanceTo(p) > 4;
@@ -194,8 +228,27 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
       elapsed += dt;
       const reach = elapsed >= hold + .33 ? 0 : THREE.MathUtils.smoothstep(elapsed, 0, .26)
         * (1 - THREE.MathUtils.smoothstep(elapsed, hold, hold + .33));
-      figure.step({ seconds: dt, movedM: stride, pitch, eyeHeightM: eye, crouched: p.stance === "crouch", airborne: p.stance === "air", seated: driver?.standing === false, reach, holds: driver ? driven : climbed ?? undefined, climb: climbed && !driver ? { risenM: root.position.y - wasAt } : undefined });
       const distance = root.position.distanceTo(camera.position);
+      unseen.seconds += dt;
+      unseen.movedM += stride;
+      unseen.risenM += climbed && !driver ? root.position.y - wasAt : 0;
+      if (dt > 0) paceMPerS += (stride / dt - paceMPerS) * (1 - Math.exp(-PACE_RATE * dt));
+      // Out of sight nobody moves. When they come back into view, the first frame shows them as they are now: one step
+      // for what they did meanwhile, and one at the pace they have come to, so nobody stands who has started to walk.
+      if (inSight(root.position, figure.topM, camera)) {
+        const now = { pitch, yaw: root.rotation.y, eyeHeightM: eye, crouched: p.stance === "crouch", airborne: p.stance === "air", seated: driver?.standing === false, reach, holds: driver ? driven : climbed ?? undefined, awayM: distance };
+        const rising = (risenM: number) => (climbed && !driver ? { risenM } : undefined);
+        if (unseen.seconds > SETTLE_SECONDS) {
+          const movedM = Math.min(unseen.movedM, paceMPerS * SETTLE_SECONDS);
+          const risenM = unseen.risenM * SETTLE_SECONDS / unseen.seconds;
+          figure.step({ ...now, seconds: unseen.seconds - SETTLE_SECONDS, movedM: unseen.movedM - movedM, climb: rising(unseen.risenM - risenM) });
+          unseen.seconds = SETTLE_SECONDS;
+          unseen.movedM = movedM;
+          unseen.risenM = risenM;
+        }
+        figure.step({ ...now, seconds: unseen.seconds, movedM: unseen.movedM, climb: rising(unseen.risenM) });
+        unseen.seconds = unseen.movedM = unseen.risenM = 0;
+      }
       // Never fill the screen when two people drop at exactly the same spot.
       root.visible = Math.hypot(root.position.x - camera.position.x, root.position.z - camera.position.z) > .48 || distance > 2.3;
       if (tag) {

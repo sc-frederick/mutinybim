@@ -38,11 +38,16 @@ export function strokeMark(points: readonly Vec2[], brush: PaintBrush): PaintMar
   return { kind: "path", points: all, stroke: brush.color, strokeWidth: brush.width, ...(brush.erase ? { erase: true as const } : {}) };
 }
 
-/** What a part's solids wear: a material's id or name, or null for the solids with none of their own. In the order they are met. */
+/** What a part's solids and the surfaces of its skins wear: a material's id or name, or null for those with none of their own. In the order they are met. */
 export function partFinishes({ geometry, model }: PartTypeDefinition): (string | null)[] {
   const out = new Set<string | null>();
   for (const solid of geometry) out.add(solid.material?.trim() || null);
-  for (const f of model?.features ?? []) if ("operation" in f && f.operation === "join") out.add(f.material?.trim() || null);
+  for (const f of model?.features ?? []) {
+    if (!("operation" in f) || f.operation !== "join") continue;
+    if (f.kind !== "skin") out.add(f.material?.trim() || null);
+    // A skin's own finish is what its patches wear that name none.
+    else for (const patch of f.patches) for (const { material } of [patch, ...(patch.materials ?? [])]) out.add(material?.trim() || f.material?.trim() || null);
+  }
   return [...out];
 }
 

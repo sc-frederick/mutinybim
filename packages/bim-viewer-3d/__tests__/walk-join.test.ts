@@ -5,7 +5,7 @@ import * as THREE from "three";
 import { PartPlay, type Usable } from "@permitzip/bim-kernel";
 import { MAX_WALK_STATES, presenceSchema, walkUseMessage, type WalkState } from "@permitzip/bim-sync";
 import { GameWalkController } from "../src/game-walk";
-import { WalkTogether, type SharedDriving, type WalkPose } from "../src/walk-together";
+import { avatar, WalkTogether, type SharedDriving, type WalkPose } from "../src/walk-together";
 import { WalkUse } from "../src/walk-use";
 
 const camera = new THREE.PerspectiveCamera();
@@ -143,7 +143,8 @@ describe("someone at the wheel", () => {
       const pose = sent[0];
       if (!pose) throw new Error("no pose");
       together.receive("ben", { id: "ben", name: "Ben", pose: { ...pose, x: 3, z: 0 } }, 0);
-      sit(new THREE.Vector3(4, 4, 0));
+      // In front of the camera: nobody poses a figure it can't see.
+      sit(new THREE.Vector3(4, 4, -6));
       for (let i = 0; i < 120; i++) step(20 + i, 1 / 60);
       const root = scene.getObjectByName("Walk together");
       const hand = scene.getObjectByName("Right glove");
@@ -156,6 +157,35 @@ describe("someone at the wheel", () => {
     };
     expect(glove(true)).toBeLessThan(glove(false) - 0.2);
   });
+});
+
+it.each([
+  ["stopped after a walk", (s: number) => Math.min(s, 2) * 1.4, false],
+  ["set off after standing", (s: number) => Math.max(0, s - 2) * 1.4, false],
+  ["crouched", () => 0, true],
+] as const)("someone who %s out of sight is posed so in the first frame that shows them", (_, walked, crouches) => {
+  const drawn = (watched: boolean) => {
+    const eye = new THREE.PerspectiveCamera(60, 1, 0.1, 200);
+    const pose: WalkPose = { x: 0, y: 0, z: 6, yaw: Math.PI / 2, pitch: 0, eyeHeight: 1.65 };
+    const them = avatar({ id: "ben", name: "Ben", pose }, 0);
+    // Until its last frame the camera faces them, or the other way.
+    if (watched) eye.rotation.y = Math.PI;
+    eye.updateMatrixWorld();
+    for (let i = 1; i <= 240; i++) {
+      // The viewer turns the camera and steps the others before it draws, so nothing has read where it points.
+      if (i === 240) eye.rotation.y = Math.PI;
+      them.target = { ...pose, x: -walked(i / 60), ...(crouches && i > 120 ? { stance: "crouch" as const, eyeHeight: 1.15 } : {}) };
+      them.step(1 / 60, eye);
+    }
+    them.root.updateMatrixWorld(true);
+    const at: THREE.Vector3[] = [];
+    them.root.traverse((part) => { if (part instanceof THREE.Mesh) at.push(part.getWorldPosition(new THREE.Vector3())); });
+    them.dispose();
+    return at;
+  };
+  const [seen, watched] = [drawn(false), drawn(true)];
+  expect(seen.length).toBeGreaterThan(10);
+  expect(Math.max(...seen.map((at, i) => at.distanceTo(watched[i] ?? new THREE.Vector3(Infinity))))).toBeLessThan(0.01);
 });
 
 /** One walker with real play state: a button that springs back, the gate its signal works, and a panel with two switches. */

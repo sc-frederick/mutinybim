@@ -1,7 +1,10 @@
 /** @jest-environment node */
 import * as THREE from "three";
+import { exampleFoldingLeaves } from "@permitzip/bim-kernel";
 import { presenceSchema, type WalkClimb } from "@permitzip/bim-sync";
 import { GameWalkController } from "../src/game-walk";
+import { Wardrobe } from "../src/walk-avatars";
+import type { Figure, FigureStep } from "../src/walk-figure";
 import type { HandHold, Held } from "../src/walk-grip";
 import { WalkTogether, type SharedDriving, type WalkPose } from "../src/walk-together";
 
@@ -173,6 +176,37 @@ it("leans out after a rail that swings away and back, once and evenly, without b
   expect(most).toBeGreaterThan(0.3);
   expect(most).toBeLessThanOrEqual(0.6);
   expect(turns).toBeLessThanOrEqual(6);
+});
+
+it("tells whatever they wear what they hold, which way it faces and how far they came up, seen or not", () => {
+  const steps: FigureStep[] = [];
+  const worn: Figure = { root: new THREE.Group(), topM: 1.8, step: (step) => void steps.push(step), dispose: () => {} };
+  const wardrobe = Object.assign(Object.create(Wardrobe.prototype) as Wardrobe, { wearable: () => exampleFoldingLeaves(), figure: () => worn });
+  const share = new WalkTogether(new THREE.Scene(), jest.fn(), jest.fn(), undefined, undefined, wardrobe);
+  const eyes = new THREE.PerspectiveCamera();
+  eyes.position.set(0, 1.6, 4);
+  let now = 0;
+  const run = (seconds: number) => { for (let t = 0; t < seconds; t += 1 / 60) share.step(still, eyes, 1 / 60, (now += 1000 / 60)); };
+  const say = (pose: Partial<WalkPose>) => share.receive("peer", person(pose), now);
+  say({});
+  say({ climb: { hands: [spot(0, 1.8), null] } });
+  run(0.2);
+  expect(steps.at(-1)).toMatchObject({ climb: { risenM: 0 } });
+  const hold = steps.at(-1)?.holds?.[0];
+  expect(hold?.at.toArray()).toEqual([0, 1.8, -AHEAD_M]);
+  expect(hold?.out.toArray()).toEqual([0, 0, 1]);
+  steps.length = 0;
+  // Behind whoever watches they go up unseen, and come back as high as they are.
+  eyes.rotation.y = Math.PI;
+  say({ y: 0.5 });
+  run(1);
+  expect(steps).toHaveLength(0);
+  eyes.rotation.y = 0;
+  run(0.2);
+  expect(steps.reduce((sum, { climb }) => sum + (climb?.risenM ?? NaN), 0)).toBeCloseTo(0.5, 3);
+  say({ y: 0.5, climb: null });
+  run(0.1);
+  expect(steps.at(-1)).toMatchObject({ climb: undefined, holds: undefined });
 });
 
 it("sends a climber's holds as a hand moves on and once a second, never with every pose", () => {

@@ -308,8 +308,11 @@ type DepthMode = "intersection" | "separation";
  * Separating-axis test. Positive: the least projected intersection width,
  * or the shortest separating translation in separation mode. Zero or negative: they
  * don't overlap; the magnitude is a lower bound on the gap.
+ *
+ * With `enough`, the test stops at the first axis that shows the overlap is
+ * no more than that, and answers with what it found there.
  */
-export function penetration(a: Convex, b: Convex, mode: DepthMode = "intersection"): number {
+export function penetration(a: Convex, b: Convex, mode: DepthMode = "intersection", enough = 0): number {
   // Same arithmetic as projecting with `dot` and normalising with `unit(cross(…))`, without allocating per axis.
   const ap = a.points;
   const bp = b.points;
@@ -318,13 +321,13 @@ export function penetration(a: Convex, b: Convex, mode: DepthMode = "intersectio
     const n = a.normals[i]!;
     const overlap = axisOverlap(ap, bp, n.x, n.y, n.z, mode);
     if (overlap < least) least = overlap;
-    if (!(overlap > 0)) return least;
+    if (!(overlap > enough)) return least;
   }
   for (let i = 0; i < b.normals.length; i++) {
     const n = b.normals[i]!;
     const overlap = axisOverlap(ap, bp, n.x, n.y, n.z, mode);
     if (overlap < least) least = overlap;
-    if (!(overlap > 0)) return least;
+    if (!(overlap > enough)) return least;
   }
   for (let i = 0; i < a.edges.length; i++) {
     const ea = a.edges[i]!;
@@ -350,7 +353,7 @@ export function penetration(a: Convex, b: Convex, mode: DepthMode = "intersectio
       const k = 1 / l;
       const overlap = axisOverlap(ap, bp, cx * k, cy * k, cz * k, mode);
       if (overlap < least) least = overlap;
-      if (!(overlap > 0)) return least;
+      if (!(overlap > enough)) return least;
     }
   }
   return least;
@@ -513,9 +516,10 @@ export function measurePair(a: readonly Convex[], b: readonly Convex[], farMm: n
   let nearest = Infinity;
   for (const pa of a) {
     for (const pb of b) {
-      const s = penetration(pa, pb, mode);
-      if (s > 0) {
-        if (s > deepest) deepest = s;
+      // Once two pieces overlap, only a deeper pair changes the answer.
+      const s = penetration(pa, pb, mode, deepest);
+      if (s > deepest) {
+        deepest = s;
         continue;
       }
       if (deepest > 0 || -s >= farMm || -s >= nearest) continue;

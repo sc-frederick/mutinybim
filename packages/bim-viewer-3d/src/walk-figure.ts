@@ -6,6 +6,8 @@ import type * as THREE from "three";
  */
 export interface FigureHold {
   readonly at: THREE.Vector3;
+  /** Out of its face, toward whoever holds it: one metre long. */
+  readonly out: THREE.Vector3;
 }
 
 /** Someone climbing by what their hands hold. */
@@ -21,6 +23,8 @@ export interface FigureStep {
   readonly movedM: number;
   /** Radians, up is positive. */
   readonly pitch: number;
+  /** Which way they look, radians round the upright, so a body can turn after its head. `root` already stands turned this way. Absent: they turn as one. */
+  readonly yaw?: number;
   readonly eyeHeightM: number;
   readonly crouched: boolean;
   readonly airborne: boolean;
@@ -32,6 +36,8 @@ export interface FigureStep {
   readonly climb?: FigureClimb | undefined;
   /** 0 at rest, 1 with a hand out to what they are using. */
   readonly reach: number;
+  /** How far off whoever sees them is. Absent: near. */
+  readonly awayM?: number;
 }
 
 /** A walker's body. `root` stands at its feet and looks along -Z, as the walk camera does. */

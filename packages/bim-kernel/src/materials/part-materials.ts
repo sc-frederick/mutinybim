@@ -94,6 +94,24 @@ export function picturesLeftWords(pictures: number): string {
   return pictures === 1 ? " Its picture stays in this project, so copies elsewhere show the color under it." : ` Its ${pictures} pictures stay in this project, so copies elsewhere show the color under them.`;
 }
 
+/** Every material the part type's solids, and the surfaces and spans of its skins, name now, each once. */
+export function partBodyMaterials({ geometry, model }: Pick<PartTypeDefinition, "geometry" | "model">): readonly string[] {
+  const names = new Set<string>();
+  const wears = (surface: object) => {
+    if ("material" in surface && typeof surface.material === "string") names.add(surface.material);
+  };
+  geometry.forEach(wears);
+  for (const f of model?.features ?? []) {
+    wears(f);
+    if (f.kind !== "skin") continue;
+    for (const patch of f.patches) {
+      wears(patch);
+      patch.materials?.forEach(wears);
+    }
+  }
+  return [...names];
+}
+
 /** Which solids of a part take a finish: those of these bodies, those that wear this material now (null: those with none of their own), or both. Absent: all of them. */
 export interface PaintWhere {
   readonly bodies?: readonly string[];
@@ -129,11 +147,18 @@ export function paintPart(definition: PartTypeDefinition, material: PartMaterial
     if (yes) found++;
     return yes;
   };
-  const features = model?.features.map((f) => ("operation" in f && f.operation === "join" && (!within || within.has(f.id)) && takes(f.material) ? { ...f, material: material.id } : f));
+  const worn = <T extends { readonly material?: string | undefined }>(of: T): T => (takes(of.material) ? { ...of, material: material.id } : of);
+  // Each patch and span of a skin that names a material is one more surface to choose.
+  const named = <T extends { readonly material?: string | undefined }>(of: T): T => (of.material === undefined ? of : worn(of));
+  const features = model?.features.map((f) => {
+    if (!("operation" in f) || f.operation !== "join" || (within && !within.has(f.id))) return f;
+    if (f.kind !== "skin") return worn(f);
+    return worn({ ...f, patches: f.patches.map((p) => named({ ...p, ...(p.materials ? { materials: p.materials.map(named) } : {}) })) });
+  });
   const geometry = definition.geometry.map((solid) => (!within && takes(solid.material) ? { ...solid, material: material.id } : solid));
   if (found === 0) return null;
   const painted: PartTypeDefinition = { ...definition, geometry, ...(model && features ? { model: { ...model, features } as typeof model } : {}) };
-  const named = JSON.stringify([geometry, features, definition.behaviors]);
-  const kept = (definition.materials ?? []).filter((m) => m.id !== material.id && named.includes(JSON.stringify(m.id)));
+  const inUse = JSON.stringify([geometry, features, definition.behaviors]);
+  const kept = (definition.materials ?? []).filter((m) => m.id !== material.id && inUse.includes(JSON.stringify(m.id)));
   return { ...painted, materials: [...kept, material] };
 }

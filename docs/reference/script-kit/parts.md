@@ -18,6 +18,8 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`parts.polygon`](#partspolygon): Any closed polygon profile of fixed corners (wound either way); corners filleted or chamfered.
 - [`parts.pieceAlong`](#partspiecealong): One solid of a simple part type pushed from one point to another in the part's own frame, with its section across the push (centred on the line): a level or sloped rail, a raked baluster, a post.
 - [`parts.views`](#partsviews): The views a profile is drawn in: plan (x right, y up; bodies go up), front (y right, z up; bodies go toward the front, +x), side (x right, z up; bodies go left, +y).
+- [`parts.skinRing`](#partsskinring): An outline drawn flat, stood in the part as a ring for PartBuilder.skin: at is where its origin goes, facing the way the surface runs through it (up unless you say), and toward the way the outline's first axis points.
+- [`parts.mirrorSkin`](#partsmirrorskin): The other side of a patch, ring or region of PartBuilder.skin, across a plane square to an axis. bodies names what each body becomes over there, so a left sleeve follows the right arm.
 - [`parts.grip`](#partsgrip): How a walker's hand will take hold of a part when they use it: the body it moves with, and the grip's kind, point, directions and thickness in the part's own frame (mm).
 - [`parts.previewParameterDefinitions`](#partspreviewparameterdefinitions): Preview the parameter definitions in one portable parts/<id>.json library item (up to 262144 text characters) against an existing project part type with the exact same key.
 - [`parts.systemKinds`](#partssystemkinds): Lists the exact registered `systemKind` IDs accepted by connectors, routes, and part validation (`"supply_air"`, `"domestic_cold_water"`, `"compressed_air"`, `"vacuum"`, `"process_water"`, `"other"`, …), optionally filtered by connector domain (`"duct"`, `"pipe"`, `"electrical"`).
@@ -552,6 +554,72 @@ export default defineScript({
     const b = parts.part("Plate", { type: "24", category: "generic" });
     for (const view of parts.views) if (view === "front") b.extrude(parts.rect(v.width, units.in(12)), { on: view, to: units.in(0.5) });
     ctx.parts.define("acme.plate.24", b.build());
+  },
+});
+```
+
+</details>
+
+## parts.skinRing
+
+An outline drawn flat, stood in the part as a ring for PartBuilder.skin: at is where its origin goes, facing the way the surface runs through it (up unless you say), and toward the way the outline's first axis points.
+
+```ts
+skinRing(outline: readonly (readonly [Length, Length])[], place: { at: readonly [Length, Length, Length]; facing?: readonly [x: number, y: number, z: number]; toward?: readonly [x: number, y: number, z: number]; follow?: string | Record<string, number | readonly number[]>; sharp?: boolean }): PartSkinRing
+```
+
+Topics: skin, ring, outline, section, smooth surface, place
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "part",
+  reads: {},
+  parameters: { width: { type: "quantity", kind: "length", unit: "in", label: "Width", default: units.in(24) } },
+  run(ctx, v) {
+    const b = parts.part("Horn", { type: "Bent", category: "generic" });
+    const oval = (size: number) => Array.from({ length: 10 }, (_, i) => [units.mm(Math.cos(i * Math.PI / 5) * size), units.mm(Math.sin(i * Math.PI / 5) * size * 0.6)] as const);
+    b.skin({ patches: [{ rings: [
+      parts.skinRing(oval(60), { at: [units.mm(0), units.mm(0), units.mm(0)] }),
+      parts.skinRing(oval(40), { at: [units.mm(40), units.mm(0), units.mm(200)], facing: [0.4, 0, 1] }),
+      parts.skinRing(oval(8), { at: [units.mm(200), units.mm(0), units.mm(330)], facing: [1, 0, 0.4] }),
+    ] }] });
+    ctx.parts.define("acme.horn", b.build());
+  },
+});
+```
+
+</details>
+
+## parts.mirrorSkin
+
+The other side of a patch, ring or region of PartBuilder.skin, across a plane square to an axis. bodies names what each body becomes over there, so a left sleeve follows the right arm.
+
+```ts
+mirrorSkin<T extends PartSkinPatch | PartSkinRing | PartSkinRegion>(drawn: T, mirror: { across: "x" | "y" | "z"; at?: Length; bodies?: Record<string, string> }): T
+```
+
+Topics: skin, mirror, other side, left and right, symmetry, character
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "part",
+  reads: {},
+  parameters: { width: { type: "quantity", kind: "length", unit: "in", label: "Width", default: units.in(24) } },
+  run(ctx, v) {
+    const b = parts.part("Twin horns", { type: "Pair", category: "generic" });
+    const horn = { material: "#d8cba8", rings: [
+      { at: [units.mm(0), units.mm(60), units.mm(0)], radius: units.mm(30) },
+      { at: [units.mm(0), units.mm(90), units.mm(150)], radius: units.mm(20) },
+      { at: [units.mm(0), units.mm(60), units.mm(260)], radius: units.mm(0) },
+    ] } as const;
+    b.skin({ patches: [horn, parts.mirrorSkin(horn, { across: "y" })] });
+    ctx.parts.define("acme.horns", b.build());
   },
 });
 ```

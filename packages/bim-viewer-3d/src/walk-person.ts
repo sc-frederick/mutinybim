@@ -222,10 +222,13 @@ export interface Person {
   readonly picture?: CanvasImageSource | undefined;
 }
 
+/** What a foot stands on, or a hand holds, whichever way it faces. */
+type Foothold = Pick<FigureHold, "at">;
+
 /** Where a hand or a foot is that holds or stands on something: it goes from one hold to the next, and moves with the one it has. */
 class Grasp {
   readonly at = new THREE.Vector3();
-  private hold: FigureHold | null = null;
+  private hold: Foothold | null = null;
   /** How far from the hold it set out. */
   private readonly off = new THREE.Vector3();
   private time = Infinity;
@@ -233,7 +236,7 @@ class Grasp {
   weight = 0;
 
   /** `own`: where it would be otherwise. */
-  step(seconds: number, hold: FigureHold | null, own: THREE.Vector3): void {
+  step(seconds: number, hold: Foothold | null, own: THREE.Vector3): void {
     if (hold && (this.weight === 0 || hold !== this.hold)) {
       this.off.copy(this.weight === 0 ? own : this.at).sub(hold.at);
       this.hold = hold;
@@ -298,7 +301,7 @@ export class PersonFigure implements Figure {
   private pitch = Infinity;
   /** Where each foot stands, scene metres up. */
   private readonly stood: [number, number] = [NaN, NaN];
-  private readonly stands: [FigureHold, FigureHold] = [{ at: new THREE.Vector3() }, { at: new THREE.Vector3() }];
+  private readonly stands: [Foothold, Foothold] = [{ at: new THREE.Vector3() }, { at: new THREE.Vector3() }];
 
   constructor({ name, color, picture }: Person) {
     this.own = new THREE.MeshStandardMaterial({ color, vertexColors: true, roughness: 0.55 });
