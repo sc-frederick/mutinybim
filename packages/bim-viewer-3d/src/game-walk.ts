@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { DEFAULT_WALKER_BODY, walkerBody, type WalkerAbility, type WalkerBody, type WalkProfile } from "@permitzip/bim-kernel";
 import { ColliderSpatialIndex, interactionHit } from "./collider-index";
 import { firstKeptHit } from "./crop-box";
+import { standsAcross, supportAcross } from "./footing";
 import { isInstancedMesh } from "./scene-objects";
 import type { HandHold } from "./walk-grip";
 import { clearAhead, findHold, findLedge, GUARD_M, handhold, HOLD_DISTANCE_M, holds, ledgeHold, roomNear, roomOf, type Climbable, type Climber, type HandRange, type Hold, type Ledge, type Standing } from "./walk-climb";
@@ -101,20 +102,25 @@ function edgeRate(offset: number, size: number): number {
 }
 
 const MAX_PITCH_RAD = THREE.MathUtils.degToRad(82);
-const MAX_STEP_DELTA_SEC = 0.1;
-/** A resolver that asks for closer looks at the floor gets at most this many more in a frame. */
+/** A frame walks at most this long: the same as the viewer's own limit on a frame (`nextFrameDelta`), so at under 4 frames a second people and everything else slow down together. */
+const MAX_STEP_DELTA_SEC = 0.25;
+/** Turning at the screen's edge has no slices to stop in, so a slow frame turns less rather than too far. */
+const MAX_TURN_DELTA_SEC = 0.1;
+/** A resolver that asks for closer looks at the floor gets at most this many more in each tenth of a second. */
 const MAX_SUPPORT_STEPS = 8;
 /** A longer frame is walked in slices no longer than this, so a walk goes the same way at any frame rate. */
 const SLICE_SEC = 1 / 60;
 /**
  * The floor under a walker is looked up at least this often along their way, at any speed, so no gap wider than this is
- * crossed unseen. A narrower one is a seam both soles span (SOLE_RADIUS_M). The gap between a landing and its ladder,
- * about 0.17 m, is neither.
+ * crossed unseen. A narrower one than FOOT_SPAN_M is stood across. The gap between a landing and its ladder, about
+ * 0.17 m, is neither.
  */
 const TREAD_SAMPLE_M = 0.1;
 /** No slice goes further: 48 m/s, above the fastest sprint. It bounds the lookups a frame can take. */
 const MAX_SLICE_M = 0.8;
 const SOLE_RADIUS_M = 0.12;
+/** Feet rest on both sides of a gap up to this wide: a seam, a grate, springs. */
+const FOOT_SPAN_M = 0.135;
 const MAX_GROUND_DROP_M = 24;
 const RAY_EPS = 1e-3;
 /** The part of their radius people have at least while they walk along a wall. */
@@ -514,7 +520,6 @@ export class GameWalkController {
   private supportY = 0;
   private hasSupport = false;
   private readonly supportProbe = new THREE.Vector3();
-  private readonly edgeProbe = new THREE.Vector3();
   private currentEyeHeight: number;
   private eyeSpeed = 0;
   private readonly velocity = new THREE.Vector3();
@@ -611,7 +616,7 @@ export class GameWalkController {
       const by = resolveHorizontal(camera.position, delta, colliders, this.config.collisionRadiusM, this.spatialIndex, this.supportY);
       if (Math.hypot(by.x - delta.x, by.z - delta.z) > 1e-3) return false;
       this.supportProbe.copy(camera.position).add(delta);
-      const floor = resolveGroundHeight(this.supportProbe, this.supportY, colliders, this.config.maxStepUpM, this.spatialIndex);
+      const floor = this.floorAt(this.supportProbe, colliders);
       if (floor === null || Math.abs(floor - this.supportY) > this.config.maxStepUpM) return false;
       this.supportY = floor;
       this.footY = floor;
@@ -937,13 +942,9 @@ export class GameWalkController {
       this.spatialIndex.rebuild(initialColliders);
       this.collidersDirty = false;
     }
-    const snappedGround = resolveGroundHeight(
-      camera.position,
-      this.footY,
-      initialColliders,
-      this.config.maxStepUpM,
-      this.spatialIndex,
-    );
+    this.supportY = this.footY;
+    const snappedGround = this.floorAt(camera.position, initialColliders)
+      ?? resolveGroundHeight(camera.position, this.footY, initialColliders, this.config.maxStepUpM, this.spatialIndex);
     if (snappedGround !== null) {
       this.footY = snappedGround;
       camera.position.y = this.footY + this.currentEyeHeight;
@@ -953,36 +954,32 @@ export class GameWalkController {
     this.groundSettled = true;
   }
 
-  /** Just past the edge of the floor on the way to `to`, so a gap is as wide however far past it the last look fell. */
-  private edgeBetween(fromX: number, fromZ: number, to: THREE.Vector3, colliders: readonly THREE.Object3D[]): THREE.Vector3 {
-    const { maxStepUpM } = this.config;
-    const out = this.edgeProbe.copy(to);
-    const back = new THREE.Vector3(fromX, to.y, fromZ);
-    for (let i = 0; i < 4; i++) {
-      const half = back.clone().lerp(out, 0.5);
-      const support = resolveGroundHeight(half, this.supportY, colliders, maxStepUpM, this.spatialIndex);
-      if (support === null || support < this.supportY - maxStepUpM - RAY_EPS) out.copy(half);
-      else back.copy(half);
-    }
-    return out;
+  /**
+   * The floor under a point for someone standing at `supportY`: what is right
+   * under it, or `supportY` where there is a gap their feet reach across. Null
+   * over nothing they could stand on or step down to. The feet are only looked
+   * at where the middle finds nothing near.
+   */
+  private floorAt(at: THREE.Vector3, colliders: readonly THREE.Object3D[]): number | null {
+    const { maxStepUpM, collisionRadiusM } = this.config;
+    const support = resolveGroundHeight(at, this.supportY, colliders, maxStepUpM, this.spatialIndex);
+    const reach = maxStepUpM + RAY_EPS;
+    if (support !== null && support >= this.supportY - reach) return support;
+    const span = Math.min(FOOT_SPAN_M, collisionRadiusM);
+    return standsAcross(this.spatialIndex.query(at.x, at.z, span), at.x, at.z, span, this.supportY - reach, this.supportY + reach) ? this.supportY : null;
   }
 
-  /** Only probe the footprint when the centre sees a void or a distant floor.
-   * A narrow seam can have a tread on one side and a landing on the other.
-   * Require both sides so one lip alone cannot carry us out over a shaft. */
-  private spansSeam(at: THREE.Vector3, colliders: readonly THREE.Object3D[]): boolean {
-    const radius = Math.min(SOLE_RADIUS_M, this.config.collisionRadiusM);
-    const minY = this.supportY - this.config.maxStepUpM - RAY_EPS;
-    for (const axis of ["x", "z"] as const) {
-      this.supportProbe.copy(at);
-      this.supportProbe[axis] -= radius;
-      const left = resolveGroundHeight(this.supportProbe, this.supportY, colliders, this.config.maxStepUpM, this.spatialIndex);
-      if (left === null || left < minY) continue;
-      this.supportProbe[axis] += 2 * radius;
-      const right = resolveGroundHeight(this.supportProbe, this.supportY, colliders, this.config.maxStepUpM, this.spatialIndex);
-      if (right !== null && right >= minY && Math.abs(left - right) <= this.config.maxStepUpM + RAY_EPS) return true;
-    }
-    return false;
+  /** Whether none of the four ways the keys go leads anywhere from here: a post, a bar end, a beam that runs askew. */
+  private perched(at: THREE.Vector3, step: THREE.Vector3, colliders: readonly THREE.Object3D[]): boolean {
+    // Sliding, coasting or holding two keys can turn the step away from the four directions the keys actually go.
+    // Try the key closest to the way back first, usually the only look needed at an ordinary edge.
+    const forward = step.dot(this.scratchForward), right = step.dot(this.scratchRight);
+    const along = Math.abs(forward) >= Math.abs(right);
+    const axis = along ? this.scratchForward : this.scratchRight;
+    const distance = (along ? forward : right) < 0 ? -TREAD_SAMPLE_M : TREAD_SAMPLE_M;
+    const x = axis.x * distance, z = axis.z * distance;
+    return [[-x, -z], [z, -x], [-z, x], [x, z]].every(([dx = 0, dz = 0]) =>
+      this.floorAt(this.supportProbe.set(at.x + dx, at.y, at.z + dz), colliders) === null);
   }
 
   private resetAir(): void {
@@ -1051,8 +1048,14 @@ export class GameWalkController {
     const offset = rising ? this.currentEyeHeight + HEAD_CLEARANCE_M : 0;
     const origin = this.footY + offset;
     const hit = this.verticalHit(position, origin, dy, slide);
-    if (hit) {
-      this.footY = hit.point.y - offset;
+    // A jump over a grate can miss every bar with the centre ray. Check the same footprint as a step,
+    // only on the way down and only over the height swept this slice.
+    const span = Math.min(FOOT_SPAN_M, this.config.collisionRadiusM);
+    const contact = hit?.point.y ?? (!rising && !this.flying
+      ? supportAcross(this.spatialIndex.query(position.x, position.z, span), position.x, position.z, span, origin + dy - RAY_EPS, origin + RAY_EPS)
+      : null);
+    if (contact !== null) {
+      this.footY = contact - offset;
       // Finish this frame level after contact. Input is sampled again on the next frame.
       if (this.flying) {
         this.velocity.y = 0;
@@ -1160,7 +1163,8 @@ export class GameWalkController {
     const { camera } = this;
     let moved = false;
 
-    this.applyLookDelta(this.edge.x * dt, this.edge.y * dt);
+    const turning = Math.min(dt, MAX_TURN_DELTA_SEC);
+    this.applyLookDelta(this.edge.x * turning, this.edge.y * turning);
     if (this.lookDirty) {
       this.scratchEuler.set(this.pitch, this.yaw, 0, "YXZ");
       camera.quaternion.setFromEuler(this.scratchEuler);
@@ -1176,11 +1180,12 @@ export class GameWalkController {
     if (!this.riding) {
       const slices = Math.ceil(dt / SLICE_SEC - 1e-6);
       this.levelled = false;
-      let closer = MAX_SUPPORT_STEPS;
+      let closer = MAX_SUPPORT_STEPS * Math.ceil(dt / 0.1 - 1e-6);
+      const colliders = this.getColliders?.() ?? [];
       for (let left = slices; left > 0; left--) {
         const share = Math.ceil(closer / left);
         closer -= share;
-        moved = this.advance(camera, dt / slices, share) || moved;
+        moved = this.advance(camera, dt / slices, share, colliders) || moved;
       }
     }
     if (moved) camera.updateMatrixWorld();
@@ -1188,7 +1193,7 @@ export class GameWalkController {
   }
 
   /** One slice of a step, `dt` seconds, with up to `closer` looks at the floor for a resolver that wants them close together. True if the camera moved. */
-  private advance(camera: THREE.PerspectiveCamera, dt: number, closer: number): boolean {
+  private advance(camera: THREE.PerspectiveCamera, dt: number, closer: number, colliders: readonly THREE.Object3D[]): boolean {
     const prevX = camera.position.x;
     const prevY = camera.position.y;
     const prevZ = camera.position.z;
@@ -1230,7 +1235,6 @@ export class GameWalkController {
       this.velocity.set(0, 0, 0);
     }
 
-    const colliders = this.getColliders ? this.getColliders() : [];
     if (this.collidersDirty) {
       this.spatialIndex.rebuild(colliders);
       this.collidersDirty = false;
@@ -1278,15 +1282,21 @@ export class GameWalkController {
         camera.position.x += safeDelta.x;
         camera.position.z += safeDelta.z;
         if (this.airborne) continue;
-        let support = resolveGroundHeight(camera.position, this.supportY, colliders, this.config.maxStepUpM, this.spatialIndex);
-        if (this.hasSupport && (support === null || support < this.supportY - this.config.maxStepUpM - RAY_EPS)) {
-          if (!this.spansSeam(this.edgeBetween(oldX, oldZ, camera.position, colliders), colliders)) {
-            camera.position.x = oldX;
-            camera.position.z = oldZ;
-            atEdge = true;
-            break;
+        const support = this.hasSupport ? this.floorAt(camera.position, colliders)
+          : resolveGroundHeight(camera.position, this.supportY, colliders, this.config.maxStepUpM, this.spatialIndex);
+        if (this.hasSupport && support === null) {
+          this.takeoff.set(oldX, this.supportY, oldZ);
+          if (this.perched(this.takeoff, safeDelta, colliders)) {
+            // No key would move them, so they come off instead of standing there for good.
+            this.footY = this.supportY;
+            this.airborne = true;
+            this.verticalSpeed = 0;
+            continue;
           }
-          support = this.supportY;
+          camera.position.x = oldX;
+          camera.position.z = oldZ;
+          atEdge = true;
+          break;
         }
         if (support !== null) {
           this.hasSupport = true;
@@ -1310,9 +1320,8 @@ export class GameWalkController {
       if (!this.flying || !horizontal) this.stepAir(camera.position, dt);
     } else if (movedHoriz || !this.groundSettled) {
       if (!movedHoriz) {
-        groundY = resolveGroundHeight(camera.position, this.supportY, colliders, this.config.maxStepUpM, this.spatialIndex);
-        if (this.hasSupport && (groundY === null || groundY < this.supportY - this.config.maxStepUpM - RAY_EPS)
-          && this.spansSeam(camera.position, colliders)) groundY = this.supportY;
+        groundY = (this.hasSupport ? this.floorAt(camera.position, colliders) : null)
+          ?? resolveGroundHeight(camera.position, this.supportY, colliders, this.config.maxStepUpM, this.spatialIndex);
         this.hasSupport = groundY !== null;
       }
       if (groundY !== null) {
