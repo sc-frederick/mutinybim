@@ -6,7 +6,7 @@ import { activePackSet } from "../packs/scope";
 import type { PackSet } from "../packs/set";
 import { isCommercialWord } from "../questions/outcomes";
 import type { QuestionDocumentRef } from "../questions/types";
-import { elementsOfKind } from "../store";
+import { elementsOfKind, recordsOfKinds } from "../store";
 import type { BimElement, ElementId, ModelElementBase, ModelState } from "../types";
 import type { Reliance } from "../validity";
 import { CONTENT_DIGEST_RE, documentEvidenceOf, documentEvidenceSchema, type DocumentEvidenceAnchor } from "./document-evidence";
@@ -179,6 +179,13 @@ export const partyPrivateNoteSchema = z
   })
   .strict();
 
+/**
+ * The party for a note that belongs to everyone working on the project, not to
+ * one named firm. A stored `privateNote`, from before notes named a party, is
+ * this party's note.
+ */
+export const PROJECT_TEAM_PARTY = "internal";
+
 /** Shared note/link/evidence mixin supported across all coordination, governance, schedule, and deliverable records. */
 export interface RecordBedrockFields {
   /** Anonymized / project-visible rationale safe for permit sets, external snapshots, and shared branches. */
@@ -258,10 +265,19 @@ export function privateNotesFor(
   }
   if (typeof body.privateNote === "string" && body.privateNote.trim().length > 0 && (party === "*" || options?.includeLegacyUnowned)) {
     if (!out.some((n) => n.text === body.privateNote)) {
-      out.push({ partyId: party === "*" ? "internal" : party, text: body.privateNote.trim() });
+      out.push({ partyId: party === "*" ? PROJECT_TEAM_PARTY : party, text: body.privateNote.trim() });
     }
   }
   return out;
+}
+
+/** Every party with a private note stored in the model, the project team first, then by id. */
+export function privateNotePartiesOf(elements: Readonly<Record<string, BimElement>>): readonly string[] {
+  const parties = new Set<string>();
+  for (const el of recordsOfKinds(elements, KNOWN_RECORD_KINDS)) {
+    for (const note of privateNotesFor(payloadOf(el), "*")) parties.add(note.partyId);
+  }
+  return [...parties].sort((a, b) => Number(b === PROJECT_TEAM_PARTY) - Number(a === PROJECT_TEAM_PARTY) || a.localeCompare(b));
 }
 
 /**

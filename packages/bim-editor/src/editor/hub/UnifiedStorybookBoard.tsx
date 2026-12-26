@@ -23,6 +23,7 @@ import {
 import {
   isReadonlyArray,
   documentLocatorWords,
+  PROJECT_TEAM_PARTY,
   unifiedStorybook,
   type DeterminationElement,
   type IssuedArtifactType,
@@ -41,11 +42,14 @@ import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
 import { Input } from '../../ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select'
+import { partyLabel } from './party-label'
 import { newId, type ProjectHubSection, type SubmitCommand } from '../views-sheets/types'
 
 export interface UnifiedStorybookBoardProps {
   readonly projectId: string
   readonly userId?: string
+  /** The signed-in person's name, written on the notes and decisions they save. */
+  readonly authorName: string
   readonly sampleTemplates?: boolean
   readonly lineageId: string
   readonly model: ModelState | null
@@ -94,6 +98,16 @@ function loadSavedFirmTemplates(key: string): readonly DecisionTemplateItem[] {
   }
 }
 
+/** The view the Hub opened in before it listed the model's own parties. Templates saved then are kept under its key. */
+const EARLIER_DEFAULT_PARTY = 'firm:mep-eor'
+
+function savedTemplatesFor(props: UnifiedStorybookBoardProps, key: string): readonly DecisionTemplateItem[] {
+  const own = loadSavedFirmTemplates(key)
+  if (props.readerPartyId !== '*') return own
+  const earlier = loadSavedFirmTemplates(libraryKey({ ...props, readerPartyId: EARLIER_DEFAULT_PARTY }))
+  return [...own, ...earlier.filter((t) => !own.some((o) => o.id === t.id))]
+}
+
 function saveFirmTemplates(key: string, items: readonly DecisionTemplateItem[]): boolean {
   try {
     window.localStorage.setItem(key, JSON.stringify(items))
@@ -122,11 +136,13 @@ function defaultRelationFor(sourceKind: RecordKind, targetKind: RecordKind): str
 
 export function UnifiedStorybookBoard(props: UnifiedStorybookBoardProps) {
   const storageKey = libraryKey(props)
-  return <ScopedStorybook key={storageKey} {...props} storageKey={storageKey} />
+  return <ScopedStorybook key={storageKey} {...props} storageKey={storageKey} savedTemplates={() => (props.userId ? savedTemplatesFor(props, storageKey) : [])} />
 }
 
 function ScopedStorybook({
   storageKey,
+  savedTemplates,
+  authorName,
   userId,
   sampleTemplates,
   lineageId,
@@ -139,12 +155,12 @@ function ScopedStorybook({
   onFocusRecord,
   onShowInModel,
   onOpenSheet,
-}: UnifiedStorybookBoardProps & { storageKey: string }) {
+}: UnifiedStorybookBoardProps & { readonly storageKey: string; readonly savedTemplates: () => readonly DecisionTemplateItem[] }) {
   const [kindFilter, setKindFilter] = useState<string>('all')
   const [search, setSearch] = useState('')
   const [showLibrary, setShowLibrary] = useState(false)
   const [showSealForm, setShowSealForm] = useState(false)
-  const [customTemplates, setCustomTemplates] = useState<readonly DecisionTemplateItem[]>(() => userId ? loadSavedFirmTemplates(storageKey) : [])
+  const [customTemplates, setCustomTemplates] = useState<readonly DecisionTemplateItem[]>(savedTemplates)
   const [dragSource, setDragSource] = useState<{ readonly id: string; readonly kind: RecordKind; readonly title: string } | null>(null)
   const [dropTargetId, setDropTargetId] = useState<string | null>(null)
   const [editingNotesId, setEditingNotesId] = useState<string | null>(null)
@@ -159,6 +175,9 @@ function ScopedStorybook({
   const [sealBy, setSealBy] = useState('')
   const [sealLicence, setSealLicence] = useState('')
   const [feedback, setFeedback] = useState<string | null>(null)
+
+  /** Whose private note is written: the party being viewed, or the project team when all are shown. Null in the public view, which shows none. */
+  const noteParty = readerPartyId === '*' ? PROJECT_TEAM_PARTY : readerPartyId
 
   const allTemplates = useMemo(() => {
     const byId = new Map<string, DecisionTemplateItem>()
@@ -221,7 +240,6 @@ function ScopedStorybook({
   const handleStampTemplate = (tpl: DecisionTemplateItem) => {
     if (!canEdit) return
     const detId = newId('det')
-    const firmParty = readerPartyId && readerPartyId !== '*' ? readerPartyId : 'firm:mep-eor'
     const err = submit(
       {
         type: 'record_determination',
@@ -233,20 +251,20 @@ function ScopedStorybook({
         ...(tpl.unit ? { unit: tpl.unit } : {}),
         reasoning: tpl.reasoning,
         ...(tpl.publicNote ? { publicNote: tpl.publicNote } : {}),
-        ...(tpl.firmPrivateNote && readerPartyId && readerPartyId !== '*'
+        ...(tpl.firmPrivateNote && noteParty
           ? {
               privateNotes: [
                 {
-                  partyId: firmParty,
+                  partyId: noteParty,
                   text: tpl.firmPrivateNote,
-                  updatedBy: 'Firm Library',
+                  updatedBy: authorName,
                   updatedAt: new Date().toISOString(),
                 },
               ],
             }
           : {}),
         libraryTemplateRef: { id: tpl.id, revision: tpl.revision, ...(tpl.contentHash ? { contentHash: tpl.contentHash } : {}) },
-        decidedBy: 'Project Lead (from Firm Library)',
+        decidedBy: authorName,
         decidedAt: new Date().toISOString(),
         ...(tpl.edition ? { edition: tpl.edition } : {}),
         confidence: tpl.confidence,
@@ -264,7 +282,7 @@ function ScopedStorybook({
     const tpl = decisionTemplateFromDetermination(det, {
       name: entry.title,
       discipline: entry.discipline ?? 'general',
-      firmPrivateNote: entry.privateNotes.find(n => n.partyId === readerPartyId)?.text,
+      firmPrivateNote: entry.privateNotes.find(n => n.partyId === noteParty)?.text,
       tags: ['project-promoted'],
     })
     if (!decisionTemplateItemSchema.safeParse(tpl).success) {
@@ -281,8 +299,6 @@ function ScopedStorybook({
     setFeedback(`Saved "${tpl.name}" for this project on this device.`)
   }
 
-  /** Whose private note the editor writes: the party being viewed. Null in the public and all-parties views, where it isn't clear whose note is meant. */
-  const noteParty = readerPartyId && readerPartyId !== '*' ? readerPartyId : null
   const privateTextOf = (entry: UnifiedStorybookEntry) => (noteParty ? entry.privateNotes.find((n) => n.partyId === noteParty)?.text : undefined) ?? ''
 
   const openNoteEditor = (entry: UnifiedStorybookEntry) => {
@@ -311,7 +327,7 @@ function ScopedStorybook({
               privateNote: {
                 partyId: noteParty,
                 text: draftPrivateNote.trim() || null,
-                updatedBy: 'Project User',
+                updatedBy: authorName,
                 updatedAt: new Date().toISOString(),
               },
             }
@@ -321,7 +337,7 @@ function ScopedStorybook({
     )
     if (!err) {
       setEditingNotesId(null)
-      const saved = [publicChanged ? 'public' : '', privateChanged ? `${noteParty} private` : ''].filter(Boolean).join(' and ')
+      const saved = [publicChanged ? 'public' : '', privateChanged ? `${partyLabel(noteParty)} private` : ''].filter(Boolean).join(' and ')
       setFeedback(`Updated the ${saved} note${publicChanged && privateChanged ? 's' : ''} on ${entry.numberOrKey}.`)
     } else {
       setFeedback(err)
@@ -507,7 +523,7 @@ function ScopedStorybook({
                       ))}
                     </div>
                   )}
-                  {tpl.firmPrivateNote && readerPartyId && readerPartyId !== '*' && (
+                  {tpl.firmPrivateNote && noteParty && (
                     <div className="mt-1 flex items-start gap-1 rounded bg-muted/50 px-2 py-1 text-[11px] text-muted-foreground">
                       <Lock className="mt-0.5 size-3 shrink-0" aria-hidden />
                       <span>Firm QA note (party-scoped on stamp): {tpl.firmPrivateNote}</span>
@@ -740,7 +756,7 @@ function ScopedStorybook({
                       <div key={`${pn.partyId}-${pn.text}`} className="rounded-md border border-dashed bg-muted/40 px-3 py-2 text-xs">
                         <div className="mb-0.5 flex items-center gap-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
                           <Lock className="size-3" aria-hidden />
-                          Private ({pn.partyId})
+                          Private ({partyLabel(pn.partyId)})
                         </div>
                         <p>{pn.text}</p>
                       </div>
@@ -758,13 +774,13 @@ function ScopedStorybook({
                     {noteParty ? (
                       <div className="flex flex-col gap-1">
                         <label className="text-[11px] font-medium" htmlFor={`private-note-${entry.id}`}>
-                          Firm Private QA Note ({noteParty} only)
+                          Private note ({partyLabel(noteParty)})
                         </label>
                         <Input id={`private-note-${entry.id}`} value={draftPrivateNote} onChange={(e) => setDraftPrivateNote(e.target.value)} className="h-8 text-xs" />
                       </div>
                     ) : (
                       <p className="self-end text-xs text-muted-foreground" data-testid="private-note-needs-party">
-                        To read or change a private note, choose a firm in Privacy View. Saving here leaves private notes as they are.
+                        To read or change a private note, choose another Privacy View. Saving here leaves private notes as they are.
                       </p>
                     )}
                     <div className="flex items-center gap-2 md:col-span-2">

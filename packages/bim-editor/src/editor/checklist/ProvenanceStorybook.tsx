@@ -6,11 +6,13 @@ import {
   documentEvidenceOf,
   documentLocatorWords,
   elementValues,
+  privateNotesFor,
   sheetsShowingElements,
   type BimElement,
   type DeterminationElement,
   type DocumentEvidenceAnchor,
   type ModelState,
+  type PartyPrivateNote,
   type RequirementStateElement,
 } from '@permitzip/bim-kernel'
 import { Badge } from '../../ui/badge'
@@ -19,13 +21,14 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '..
 import { Input } from '../../ui/input'
 import { Item, ItemContent, ItemDescription, ItemGroup, ItemHeader, ItemTitle } from '../../ui/item'
 import { ToggleGroup, ToggleGroupItem } from '../../ui/toggle-group'
+import { partyLabel } from '../hub/party-label'
 
 /**
  * Provenance Storybook: chronological human-readable feed of model engineering
  * decisions, determinations, requirement overrides, and script provenance.
  *
  * Clearly distinguishes **Public** engineering rationale (safe for permit sets
- * and external stakeholders) from **Private (internal)** QA/correspondence notes,
+ * and external stakeholders) from **Private** QA/correspondence notes, each under the party it is for,
  * while surfacing author/agent attribution, timestamps, target element links,
  * and superseded decision history.
  */
@@ -53,7 +56,7 @@ interface StorybookEntry {
   readonly targetIds: readonly string[]
   readonly targetLabels: readonly { readonly id: string; readonly label: string }[]
   readonly publicNote: string | null
-  readonly privateNote: string | null
+  readonly privateNotes: readonly PartyPrivateNote[]
   readonly supersedesId: string | null
   readonly supersededByIds: readonly string[]
   readonly edition: string | null
@@ -110,7 +113,7 @@ function buildStorybookEntries(model: ModelState | null): readonly StorybookEntr
       const supersededByIds = supersededByMap.get(el.id) ?? []
       const isSuperseded = det.status === 'superseded' || supersededByIds.length > 0
       const publicNote = (det.publicNote ?? det.reasoning ?? '').trim() || null
-      const privateNote = (det.privateNote ?? '').trim() || null
+      const privateNotes = privateNotesFor(det, '*')
       const valueText = `${String(det.value)}${det.unit ? ` ${det.unit}` : ''}`
       const sortTimeMs = det.decidedAt && Number.isFinite(Date.parse(det.decidedAt)) ? Date.parse(det.decidedAt) : 0
       const evidence = (det.inputs ?? []).flatMap((source) => {
@@ -132,7 +135,7 @@ function buildStorybookEntries(model: ModelState | null): readonly StorybookEntr
         targetIds,
         targetLabels,
         publicNote,
-        privateNote,
+        privateNotes,
         supersedesId: det.supersedes ?? null,
         supersededByIds,
         edition: det.edition ?? null,
@@ -145,7 +148,7 @@ function buildStorybookEntries(model: ModelState | null): readonly StorybookEntr
       const targetIds = anchorId && anchorId !== 'model' && model.elements[anchorId] ? [anchorId] : []
       const targetLabels = targetIds.map((id) => ({ id, label: elementDisplayLabel(model, id) }))
       const publicNote = (st.publicNote ?? st.reason ?? '').trim() || null
-      const privateNote = (st.privateNote ?? '').trim() || null
+      const privateNotes = privateNotesFor(st, '*')
       const sortTimeMs = st.at && Number.isFinite(Date.parse(st.at)) ? Date.parse(st.at) : 0
       const reqParts = st.requirementId.split(':')
       const key = reqParts.length >= 3 ? reqParts[2]! : st.requirementId
@@ -164,7 +167,7 @@ function buildStorybookEntries(model: ModelState | null): readonly StorybookEntr
         targetIds,
         targetLabels,
         publicNote,
-        privateNote,
+        privateNotes,
         supersedesId: null,
         supersededByIds: [],
         edition: null,
@@ -203,7 +206,7 @@ function buildStorybookEntries(model: ModelState | null): readonly StorybookEntr
       targetIds: bucket.ids,
       targetLabels: bucket.ids.slice(0, 4).map((id) => ({ id, label: elementDisplayLabel(model, id) })),
       publicNote: `Authored via script hash ${hash.slice(0, 12)} affecting ${bucket.ids.length} model element${bucket.ids.length === 1 ? '' : 's'}.`,
-      privateNote: null,
+      privateNotes: [],
       supersedesId: null,
       supersededByIds: [],
       edition: null,
@@ -229,7 +232,7 @@ export function ProvenanceStorybook({ model, onSelect, onOpenSheet, focusRecordI
 
   const activeCount = entries.filter((e) => !e.isSuperseded && e.status !== 'draft').length
   const supersededCount = entries.filter((e) => e.isSuperseded).length
-  const privateCount = entries.filter((e) => e.privateNote !== null).length
+  const privateCount = entries.filter((e) => e.privateNotes.length > 0).length
   const pendingCount = entries.filter(hasPendingEvidence).length
 
   const filtered = useMemo(() => {
@@ -237,7 +240,7 @@ export function ProvenanceStorybook({ model, onSelect, onOpenSheet, focusRecordI
     return entries.filter((e) => {
       if (filter === 'active' && (e.isSuperseded || e.status === 'draft')) return false
       if (filter === 'superseded' && !e.isSuperseded) return false
-      if (filter === 'private' && !e.privateNote) return false
+      if (filter === 'private' && e.privateNotes.length === 0) return false
       if (filter === 'pending-evidence' && !hasPendingEvidence(e)) return false
       if (!q) return true
       return (
@@ -246,7 +249,7 @@ export function ProvenanceStorybook({ model, onSelect, onOpenSheet, focusRecordI
         e.valueText.toLowerCase().includes(q) ||
         e.author.toLowerCase().includes(q) ||
         (e.publicNote?.toLowerCase().includes(q) ?? false) ||
-        (e.privateNote?.toLowerCase().includes(q) ?? false) ||
+        e.privateNotes.some((n) => n.text.toLowerCase().includes(q)) ||
         e.evidence?.some(({ anchor }) => anchor.assetRef.toLowerCase().includes(q) || documentLocatorWords(anchor).toLowerCase().includes(q)) ||
         e.targetLabels.some((t) => t.label.toLowerCase().includes(q) || t.id.toLowerCase().includes(q))
       )
@@ -484,22 +487,23 @@ export function ProvenanceStorybook({ model, onSelect, onOpenSheet, focusRecordI
                     </div>
                   ) : null}
 
-                  {entry.privateNote ? (
+                  {entry.privateNotes.map((note) => (
                     <div
+                      key={`${note.partyId}-${note.text}`}
                       className="rounded border border-warning-300 bg-warning-50 p-2"
                       data-testid={`storybook-private-note-${entry.id}`}
                     >
                       <div className="mb-1 flex items-center gap-1">
                         <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
                           <Lock className="mr-1 size-2.5" aria-hidden />
-                          Private (internal)
+                          Private ({partyLabel(note.partyId)})
                         </Badge>
                       </div>
                       <ItemDescription className="line-clamp-none text-xs text-foreground">
-                        {entry.privateNote}
+                        {note.text}
                       </ItemDescription>
                     </div>
-                  ) : null}
+                  ))}
                 </ItemContent>
               </Item>
             )

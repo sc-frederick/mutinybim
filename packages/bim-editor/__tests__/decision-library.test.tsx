@@ -11,7 +11,7 @@ const model: ModelState = {
   modelId: 'real', elements: {}, settings: DEFAULT_SETTINGS, connections: [], revision: 0 as ModelState['revision'],
 }
 const props = {
-  projectId: 'project', userId: 'engineer', model, lineageId: 'main', readerPartyId: 'party',
+  projectId: 'project', userId: 'engineer', authorName: 'Ana Reyes', model, lineageId: 'main', readerPartyId: 'party',
   canEdit: true, blockedReason: '', submit: jest.fn(), onShowInModel: jest.fn(), onOpenSheet: jest.fn(),
 }
 const library = () => {
@@ -46,6 +46,24 @@ test('saved templates and notes never follow a change in project, account or pri
     expect(library().getByText(/No saved templates/)).toBeVisible()
     expect(screen.queryByText(/Confidential/)).toBeNull()
   }
+})
+
+test('the all-notes view keeps templates saved in the view the Hub used to open in', () => {
+  const template = { ...BUILTIN_FIRM_DECISION_TEMPLATES[0], name: 'Saved earlier' }
+  localStorage.setItem('mutinybim.firm-decision-library.v2.' + JSON.stringify([false, props.userId, props.projectId, 'firm:mep-eor']), JSON.stringify([template]))
+  render(<UnifiedStorybookBoard {...props} readerPartyId="*" />)
+  expect(library().getByText('Saved earlier')).toBeVisible()
+})
+
+test('a stamped decision and its private note carry the name of the person who stamped it', () => {
+  const template = { ...BUILTIN_FIRM_DECISION_TEMPLATES[0], name: 'My custom template', firmPrivateNote: 'Confidential' }
+  localStorage.setItem('mutinybim.firm-decision-library.v2.' + JSON.stringify([false, props.userId, props.projectId, '*']), JSON.stringify([template]))
+  const submit = jest.fn(() => null)
+  render(<UnifiedStorybookBoard {...props} readerPartyId="*" submit={submit} />)
+  fireEvent.click(library().getByText('Stamp into Project'))
+  expect(submit).toHaveBeenCalledWith(expect.objectContaining({
+    decidedBy: 'Ana Reyes', privateNotes: [expect.objectContaining({ partyId: 'internal', text: 'Confidential', updatedBy: 'Ana Reyes' })],
+  }), expect.anything())
 })
 
 test('the seal record needs a real file, issue number, title and signer and records the current branch', async () => {
