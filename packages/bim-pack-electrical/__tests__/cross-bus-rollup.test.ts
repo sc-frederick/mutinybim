@@ -8,8 +8,8 @@
  * not branch loads: each carries its section's loads up to MC-1, a section
  * reads MC-1 as its supply, and a genuinely unknown load says what is missing.
  */
-import type { ModelState, ParamDef, PartConnector, PartTypeDefinition } from "@permitzip/bim-kernel";
-import { serviceLinkName } from "@permitzip/bim-kernel";
+import type { ElementId, ModelState, ParamDef, PartConnector, PartTypeDefinition } from "@permitzip/bim-kernel";
+import { LOAD_SUMMARY_TEMPLATE, LOAD_SUMMARY_TITLE, blockAffectedBy, renderFieldBlock, serviceLinkName } from "@permitzip/bim-kernel";
 import { CONNECTED_LOAD_ONLY, ELECTRICAL_SCRIPT_READS, ElectricalLoadEngine, electricalCheck } from "@permitzip/bim-pack-electrical";
 import { ELECTRICAL_ELEMENT_ROW_FACTS } from "../src/planned-row-facts";
 import { Building, distributionType } from "../../bim-kernel/__tests__/fixtures/electrical-building";
@@ -90,6 +90,30 @@ describe("bus links pass a switchboard section's loads up (cross-bus)", () => {
     const b = crossBus();
     const items = electricalCheck(new ElectricalLoadEngine(CONNECTED_LOAD_ONLY), b.head);
     expect(items.some((i) => /MS-1|MS-2/.test(i.message) && /no load|not fed|nothing feeds/i.test(i.message))).toBe(false);
+  });
+});
+
+describe("a printed load summary follows bus links", () => {
+  const block = { template: LOAD_SUMMARY_TEMPLATE, title: LOAD_SUMMARY_TITLE, subjectId: "mc1" as ElementId };
+
+  it("prints again when a load below a section changes, and not when an unconnected load does", () => {
+    const b = crossBus();
+    b.place("spare", "receptacle", { voltage: 120, load_va: 500 }, "SPARE-1");
+    const before = renderFieldBlock(b.head, block);
+    const apart = b.ok({ type: "set_parameters", id: "spare", scope: "instance", values: { load_va: 900 } });
+    expect(blockAffectedBy(before, apart.elements.map((e) => e.id))).toBe(false);
+    expect(renderFieldBlock(b.head, block).text).toBe(before.text);
+
+    const load = b.ok({ type: "set_parameters", id: "wh1", scope: "instance", values: { load_va: 5_000 } });
+    expect(renderFieldBlock(b.head, block).text).not.toBe(before.text);
+    expect(blockAffectedBy(before, load.elements.map((e) => e.id))).toBe(true);
+  });
+
+  it("finishes when sections feed each other in a loop", () => {
+    const b = crossBus();
+    b.ok({ type: "create_service_link", linkId: "x-12", sourceId: "ms1", members: [{ elementId: "ms2", connector: "bus_right" }] });
+    b.ok({ type: "create_service_link", linkId: "x-21", sourceId: "ms2", members: [{ elementId: "ms1", connector: "bus_right" }] });
+    expect(renderFieldBlock(b.head, block).dependsOn).toEqual(expect.arrayContaining(["wh1", "eq2"]));
   });
 });
 
