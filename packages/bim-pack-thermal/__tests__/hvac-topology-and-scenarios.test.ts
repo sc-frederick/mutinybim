@@ -461,6 +461,18 @@ describe("@permitzip/bim-pack-thermal Track A2: real EnergyPlus 26.1.0 HVAC topo
     ]);
     expect(Object.keys(resA.objects["Chiller:Electric:EIR"] ?? {}).length).toBe(1);
     expect(Object.keys(resA.objects["ThermalStorage:ChilledWater:Stratified"] ?? {}).length).toBe(1);
+    // "CHW" contains "HW": the chilled water tank and pump stay off the hot water loop.
+    expect(resA.objects["WaterHeater:Mixed"]).toBeUndefined();
+    const pump = (id: string, typeName: string, values: Record<string, number>) => [
+      makePartType(`pt-${id}`, { familyName: "Base-mounted pump", typeName, category: "mechanical_equipment" }),
+      makePart(`eq-${id}`, `pt-${id}`, levelId, `P-${id}`, { x: 0, y: 5000 }, values),
+    ];
+    const pumped = compileHvacTopologyToEpJson(withAddedElements(model, [
+      ...pump("1", "CHW Pump", { head_pa: 250_000, motor_efficiency: 0.7 }),
+      ...pump("2", "SecHW Pump", { head_pa: 100_000, motor_efficiency: 0.8 }),
+    ]), zones).objects["Pump:VariableSpeed"];
+    expect(pumped?.CHW_PlantLoop_Pump).toMatchObject({ design_pump_head: 250_000, motor_efficiency: 0.7 });
+    expect(pumped?.HW_PlantLoop_Pump).toMatchObject({ design_pump_head: 100_000, motor_efficiency: 0.8 });
     expect(Object.keys(resA.objects["Boiler:HotWater"] ?? {}).length).toBe(1);
     expect(Object.keys(resA.objects["CoolingTower:SingleSpeed"] ?? {}).length).toBe(1);
     expect(Object.keys(resA.objects["Pump:VariableSpeed"] ?? {}).length).toBe(3);

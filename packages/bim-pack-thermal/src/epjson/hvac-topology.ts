@@ -610,6 +610,9 @@ interface ResolvedPart {
   readonly textKey: string;
 }
 
+/** A hot water name. The "hw" in "chw", "pchw" or "schw" is chilled water; the one in "sechw" is hot. */
+const HOT_WATER_NAME = /(?<!(?<![\p{L}\p{M}])\p{L}?c)hw|hot|heating/u;
+
 function partTextSignature(part: PartInstance, def: PartTypeDefinition): string {
   const sectionRoles = (def.sections ?? []).map((s) => `${s.role} ${s.name}`).join(" ");
   return `${def.familyName} ${def.typeName} ${def.typeMark ?? ""} ${part.mark} ${sectionRoles}`.toLowerCase();
@@ -3945,7 +3948,7 @@ export function compileHvacTopologyToEpJson(
     // Find matching modeled pump if any
     const loopPump = pumps.find((p) => {
       if (loopKind === "chw") return /chw|chilled/.test(p.textKey) || hasAnyConnectorSystem(p.def, /chilled/);
-      if (loopKind === "hw") return /hw|hot|heating/.test(p.textKey) || hasAnyConnectorSystem(p.def, /heating|hot/);
+      if (loopKind === "hw") return HOT_WATER_NAME.test(p.textKey) || hasAnyConnectorSystem(p.def, /heating|hot/);
       return /cw|condenser/.test(p.textKey) || hasAnyConnectorSystem(p.def, /condenser|process/);
     });
     const pumpHeadPa = loopPump ? (readPartOrSectionNum(loopPump, ["head_pa", "pump_head_pa"]) ?? 179_352) : 179_352;
@@ -4181,7 +4184,7 @@ export function compileHvacTopologyToEpJson(
         return /chw|chilled/.test(t.textKey) || isPartLinkedTo(t, chillers, /chilled|chw|hydronic/);
       }
       if (loopKind === "hw") {
-        return /hw|hot|heating|boiler/.test(t.textKey) || isPartLinkedTo(t, boilers, /heating|hot|hw|hydronic/);
+        return HOT_WATER_NAME.test(t.textKey) || /boiler/.test(t.textKey) || isPartLinkedTo(t, boilers, new RegExp(`${HOT_WATER_NAME.source}|hydronic`, "u"));
       }
       return false;
     });
