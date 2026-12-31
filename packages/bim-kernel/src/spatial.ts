@@ -8,7 +8,7 @@ import { carryHostedIndex } from "./qto/hosted";
 import { planGapsOf, planHostHoles } from "./hosting/voids";
 import { viewFloorMm } from "./levels";
 import { footprintOverHoles, footprintOverOpening, inSlabOpening, slabTop, type FootprintOverOpening } from "./placement/slab-top";
-import { clearanceBounds, localBounds, paramValue, partFootprint, partSweep, resolveDim, resolveGeometry, resolveSymbol, type LocalBox, type PartTypeDefinition } from "./parts";
+import { clearanceBounds, localBounds, paramValue, partFootprint, partSweep, resolveDim, resolveGeometry, resolveSymbol, storedConditionMatches, type LocalBox, type PartTypeDefinition } from "./parts";
 import { mountClearance, placeClearance, resolveClearances, resolvePositionEnvelopes, staysOverhead, type ClearanceFace, type PlacedClearance, type ResolvedClearance, type ResolvedEnvelope } from "./part-model/clearance";
 import type { Dim } from "./part-dim";
 import { mountBox } from "./part-mount";
@@ -860,7 +860,9 @@ export function isWallFaceMountable(definition: PartTypeDefinition | null | unde
   const family = definition.familyName.toLowerCase();
   if (family.includes("ceiling") || family.includes("floor") || family.includes("pendant")) return false;
   // Geometric check on plan symbol: wall-anchored symbols start at y = 0 and extend outward into +Y.
-  const syms = resolveSymbol(definition);
+  // The type alone can't answer a formula that reads a part's values, so conditions read what is stored.
+  const symbol = definition.symbol.filter((line) => storedConditionMatches(line.when, definition)).map((line) => ({ ...line, when: undefined }));
+  const syms = resolveSymbol({ ...definition, symbol });
   if (syms.length > 0) {
     let minY = Infinity;
     let maxY = -Infinity;

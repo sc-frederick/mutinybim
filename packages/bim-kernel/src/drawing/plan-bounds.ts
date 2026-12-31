@@ -290,7 +290,7 @@ function partSize(type: PartTypeElement, part: PartInstance): PartSize {
   let key: string = part.mount ?? "";
   for (const name of params) {
     const v = part.values[name];
-    if (v !== undefined) key += `\u0001${name}=${typeof v}:${v}`;
+    if (v !== undefined) key += `\u0001${name}=${typeof v}:${Object.is(v, -0) ? "-0" : v}`;
   }
   // A hood or louver sits on a connector, which reads values of its own.
   if (part.intakes) key += `\u0001${JSON.stringify([part.intakes, part.values])}`;

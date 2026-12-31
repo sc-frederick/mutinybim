@@ -302,7 +302,7 @@ const symbolFillSchema = z.enum(["solid", "mask"]);
 const symbolDetailLevelsSchema = z.array(z.enum(["coarse", "medium", "fine"])).min(1).max(3);
 /**
  * Optional visibility condition evaluated against a placed part's resolved
- * parameters (`values` merged over `typeValues` and parameter defaults).
+ * parameters (a formula first, then `values`, `typeValues` and defaults).
  * Lets any part type drive plan symbol graphics (fills, hatches, marks) directly
  * from instance parameters without duplicating types.
  */
@@ -1327,9 +1327,8 @@ export function modelShapeParams(def: PartTypeDefinition): ReadonlySet<string> {
 export function drawnShapeParams(def: PartTypeDefinition): readonly string[] {
   const hit = drawnParamNames.get(def);
   if (hit) return hit;
-  const names = new Set(paramsOfDims(def, [...(def.model ? modelDims(def.model) : []), ...drawingDimensions(def)]));
-  for (const s of def.symbol) if (s.when) names.add(s.when.param);
-  const out = [...names].sort();
+  const conditions = def.symbol.flatMap((s) => (s.when ? [{ param: s.when.param }] : []));
+  const out = [...paramsOfDims(def, [...(def.model ? modelDims(def.model) : []), ...drawingDimensions(def), ...conditions])].sort();
   drawnParamNames.set(def, out);
   return out;
 }
@@ -2254,21 +2253,33 @@ export function resolveGeometry(def: PartTypeDefinition, values: Readonly<Record
   });
 }
 
-/** True when a symbol primitive's optional `when` condition matches a part's resolved parameters. */
-export function symbolConditionMatches(when: SymbolCondition | undefined, def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>>): boolean {
-  if (!when) return true;
-  let val: ParamValue | undefined = values[when.param];
-  if (val === undefined) val = def.typeValues[when.param];
-  if (val === undefined) {
-    const p = def.instanceParams.find((x) => x.name === when.param) ?? def.typeParams.find((x) => x.name === when.param);
-    val = p?.default;
-  }
+function conditionHolds(when: SymbolCondition, val: ParamValue | undefined): boolean {
   if (when.equals !== undefined) return val === when.equals;
   if (when.truthy !== undefined) {
     const isTruthy = typeof val === "boolean" ? val : typeof val === "number" ? val !== 0 : typeof val === "string" ? val.trim() !== "" && val.trim().toLowerCase() !== "false" && val.trim().toLowerCase() !== "none" : false;
     return isTruthy === when.truthy;
   }
   return Boolean(val);
+}
+
+/** `symbolConditionMatches` by what is stored, ignoring formulas: for a type looked at without any part's values. */
+export function storedConditionMatches(when: SymbolCondition | undefined, def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>> = {}): boolean {
+  return !when || conditionHolds(when, values[when.param] ?? def.typeValues[when.param] ?? paramNamed(def, when.param)?.default);
+}
+
+/** True when a symbol primitive's optional `when` condition matches a part's resolved parameters. */
+export function symbolConditionMatches(when: SymbolCondition | undefined, def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>>): boolean {
+  if (!when) return true;
+  try {
+    const val = paramValue(def, values, when.param);
+    // A calculated number carries rounding, so it compares as `==` does in a formula.
+    const rounded = typeof val === "number" && typeof when.equals === "number" && Math.abs(val - when.equals) < 1e-9 && paramNamed(def, when.param)?.formula !== undefined;
+    return conditionHolds(when, rounded ? when.equals : val);
+  } catch (err) {
+    // A formula with no answer falls back to what is stored, so the condition can't stop the plan.
+    if (!(err instanceof FormulaError)) throw err;
+    return storedConditionMatches(when, def, values);
+  }
 }
 
 export function resolveSymbol(def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>> = {}): ResolvedSymbol[] {
