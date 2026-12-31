@@ -206,7 +206,7 @@
     },
     "packages/bim-kernel/src/connections/commands.ts": {
       "conductor": 7,
-      "electrical": 18,
+      "electrical": 12,
       "feeder": 12,
       "circuit": 14,
       "voltage": 2,

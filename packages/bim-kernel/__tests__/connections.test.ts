@@ -1,7 +1,7 @@
 /**
  * @jest-environment node
  */
-import { linksFedFrom, serviceLinkName, validateModel, type Command, type PartInstance, type ServiceLink } from "../src";
+import { builtinPartType, linksFedFrom, serviceLinkName, validateModel, withUpgradePolicy, type Command, type PartInstance, type ServiceLink } from "../src";
 import { distributionOf } from "@permitzip/bim-pack-electrical";
 import { Building, referenceDistribution } from "./fixtures/electrical-building";
 
@@ -79,6 +79,26 @@ describe("served-from links: branch circuits", () => {
     expect(link(b, "c-mua")).toMatchObject({ role: "branch", source: { positions: [1, 3, 5] }, electrical: { ratingA: 20 } });
     expect(part(b, "mua1").served).toEqual({ power: "c-mua" });
     b.valid();
+  });
+
+  it("keeps electrical values on an electrical link and refuses them on any other, when it is made as when it is edited", () => {
+    withUpgradePolicy(() => true, () => {
+      const b = referenceDistribution();
+      b.place("rx", "receptacle", { voltage: 120, load_va: 180 });
+      b.place("ry", "receptacle", { voltage: 120, load_va: 180 });
+      const control = { type: "create_service_link" as const, linkId: "c-ctl", sourceId: "l1", adapter: "control", members: [{ elementId: "rx", connector: "signal" }] };
+      expect(b.refused({ ...control, electrical: { ratingA: 20 } })).toMatch(/another service adapter/);
+      const unit = builtinPartType("builtin:rtu-5-ton@1");
+      if (!unit) throw new Error("missing the 5 ton rooftop unit");
+      b.ok({ type: "place_part", partId: "rtu", typeId: unit.id, partType: unit.definition, levelId: "lvl-1", position: { x: 0, y: 9000 }, mark: "RTU-9", values: {} });
+      expect(b.refused({ type: "create_service_link", linkId: "m-1", sourceId: "rtu", members: [], electrical: { ratingA: 20 } })).toMatch(/another service adapter/);
+      b.ok({ ...control, electrical: { ratingA: undefined } });
+      expect(b.refused({ type: "edit_service_link", linkId: "c-ctl", electrical: { ratingA: 20 } })).toMatch(/another service adapter/);
+      const power = { type: "create_service_link" as const, linkId: "c-pwr", sourceId: "ry", adapter: "electrical", members: [{ elementId: "rx", connector: "power" }], electrical: { ratingA: 20 } };
+      expect(b.refused({ ...power, design: { electrical: { ratingA: 30 } } })).toMatch(/in one place/);
+      b.ok(power);
+      expect(link(b, "c-pwr").electrical).toEqual({ ratingA: 20 });
+    });
   });
 
   it("maps nameplate to nominal voltage (460 V RTU on 480 V) and takes the next free three-pole space", () => {

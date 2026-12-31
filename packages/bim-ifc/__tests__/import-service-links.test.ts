@@ -17,6 +17,7 @@ import {
   DEFAULT_SETTINGS,
   KERNEL_IMPORT_RULES,
   asRevision,
+  builtinPartType,
   executeCommand,
   gatedRecordFeatures,
   landImport,
@@ -260,6 +261,21 @@ describe("served-from links come back from the file's groups", () => {
     const plan = readBack(bare, rules());
     expect(links(plan.records).map((link) => link.electrical)).toEqual([{ ratingA: 20 }, { ratingA: 20 }]);
     expect(plan.report.notes).toContain("Bedroom receptacles: its breaker rating wasn't brought in (the file's value couldn't be read as one a link here takes); set it again");
+  });
+
+  it("a rating on a duct link is left out: the link still comes in, and the report says so", () => {
+    const unit = builtinPartType("builtin:rtu-5-ton@1");
+    if (!unit) throw new Error("missing the 5 ton rooftop unit");
+    const m = new Log(empty());
+    m.ok({ type: "create_level", levelId: "L1", name: "Level 1", elevationMm: 0 });
+    m.ok({ type: "place_part", partId: "rtu", typeId: unit.id, partType: unit.definition, levelId: "L1", position: { x: 0, y: 0 }, mark: "RTU-1", values: {} });
+    m.ok({ type: "create_service_link", linkId: "duct", sourceId: "rtu", members: [], description: "Supply" });
+    const rated = exported(m.head).replace(/(#\d+)=IFCPROPERTYSINGLEVALUE\('Adapter',[^\n]*/, "$&\n#9999999=IFCPROPERTYSINGLEVALUE('Rating',$,IFCELECTRICCURRENTMEASURE(20.),$);")
+      .replace(/('MutinyBIM_Circuit',\$,\()/, "$1#9999999,");
+    const { report, records } = readBack(rated);
+    expect(links(records).map((l) => [l.trade, l.electrical])).toEqual([["mechanical", undefined]]);
+    expect(aboutGroups(report.notes)).toEqual([]);
+    expect(report.notes).toContain("Supply: its breaker rating wasn't brought in, because this link can't keep it");
   });
 
   it("a rating in a unit the property names and this can't read isn't taken for the project's unit", () => {

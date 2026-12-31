@@ -308,6 +308,9 @@ function withFeeds(part: PartInstance, linkId: ElementId, on: boolean): PartInst
   return feeds.length > 0 ? { ...rest, feeds } : rest;
 }
 
+/** The trade whose link values have their own field; every other trade keeps its values in `design`. */
+const FIELD_TRADE = "electrical";
+
 /** A field patch is sparse. Preserve fields from newer peers and remove only explicit nulls. */
 function mergeDesign<T extends object>(base: T | undefined, edit: { [K in keyof T]?: T[K] | null }): Partial<T> | undefined {
   const values = new Map<string, unknown>(Object.entries(base ?? {}));
@@ -323,7 +326,7 @@ function editLinkDesign(link: ServiceLink, command: Extract<ServiceLinkCommand, 
   const next = command.design ? { ...link, design: { ...link.design, ...command.design } } : link;
   const patch = command.electrical;
   if (!patch) return next;
-  const key = "electrical";
+  const key = FIELD_TRADE;
   if (linkAdapterId(link) !== key) refuse("invalid_value", "This link uses another service adapter. Edit its own design.", [link.id]);
   if (command.design?.[key] !== undefined) refuse("invalid_value", "Specify this link's design in one place, either a field edit or a replacement.", [link.id]);
   const active = link.design?.[key];
@@ -334,6 +337,14 @@ function editLinkDesign(link: ServiceLink, command: Extract<ServiceLinkCommand, 
   const { electrical, ...rest } = next;
   const updated = mergeDesign(electrical, patch);
   return updated ? { ...rest, electrical: updated } : rest;
+}
+
+/** A new link's own field values, by the same rule as an edit: a link of that trade keeps them, any other refuses them. */
+function newLinkFields(command: CreateLinkCommand, adapterId: string, defaults: Partial<Pick<ServiceLink, typeof FIELD_TRADE>> = {}): Partial<Pick<ServiceLink, typeof FIELD_TRADE>> {
+  const values = mergeDesign(adapterId === FIELD_TRADE ? defaults[FIELD_TRADE] : undefined, command[FIELD_TRADE] ?? {});
+  if (!values) return {};
+  if (adapterId !== FIELD_TRADE) refuse("invalid_value", `This link uses another service adapter, so it can't keep ${FIELD_TRADE} values. Leave them out, or put its own values in design.`, [asElementId(command.sourceId)]);
+  return { [FIELD_TRADE]: values };
 }
 
 function linkIntent(link: ServiceLink): () => IntentPredicate[] {
@@ -374,6 +385,8 @@ function newLogicalLink(
     }
     return { part, connector };
   });
+  const fields = newLinkFields(command, adapterId);
+  if (fields[FIELD_TRADE] && command.design?.[FIELD_TRADE] !== undefined) refuse("invalid_value", "Give this link's values in one place, either as fields or in design.", [linkId]);
   const link: ServiceLink = {
     id: linkId,
     kind: "service_link",
@@ -386,6 +399,7 @@ function newLogicalLink(
     source: { elementId: sourcePart.id, port: sourcePort, positions: command.positions ? [...command.positions] : [] },
     members: members.map((m): ServiceEnd => ({ elementId: m.part.id, connector: m.connector })),
     description: command.description ?? "",
+    ...fields,
     ...(command.design ? { design: command.design } : {}),
   };
   return { link, sourcePart, members };
@@ -415,7 +429,6 @@ function newLink(reader: TrackedReader, command: CreateLinkCommand): { readonly 
   const positions = choosePositions(reader, ctx, command.positions, members, role, command.linkId);
   checkMembers(reader, ctx, positions, members, role);
   const defaults = ctx.adapter.defaultDesign?.(model.elements, members, role, positions) ?? {};
-  const electrical = ctx.adapter.trade === "electrical" ? mergeDesign(defaults.electrical, command.electrical ?? {}) : undefined;
   const link: ServiceLink = {
     id: linkId,
     kind: "service_link",
@@ -428,7 +441,7 @@ function newLink(reader: TrackedReader, command: CreateLinkCommand): { readonly 
     source: { elementId: ctx.part.id, port: command.sourcePort ?? ctx.info.port, positions },
     members: members.map((m): ServiceEnd => ({ elementId: m.part.id, connector: m.connector })),
     description: command.description ?? "",
-    ...(electrical ? { electrical } : {}),
+    ...newLinkFields(command, ctx.adapter.trade, defaults),
     ...(command.design ? { design: command.design } : {}),
   };
   return { link, ctx, sourcePart: ctx.part, members };

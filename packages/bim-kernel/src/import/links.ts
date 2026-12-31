@@ -172,7 +172,17 @@ const serviceLink: ImportRuleDef = {
       const connector = connectorFor(part);
       return connector ? { elementId: part.id, connector } : { elementId: part.id };
     });
-    const made = plannedServiceLink(records, { ...command.data, members });
+    let made = plannedServiceLink(records, { ...command.data, members });
+    if (!made.ok) {
+      // A value this kind of link can't keep: the link comes in without it.
+      const plain = serviceLinkCommandSchema.safeParse(base);
+      const without = plain.success && plain.data.type === "create_service_link" ? plannedServiceLink(records, { ...plain.data, members }) : made;
+      if (without.ok) {
+        const values = ctx.written(group, VALUES_COMMAND).filter((field) => field.value !== null).map((field) => field.label.toLowerCase());
+        ctx.note(`${base.description || group.sourceId}: its ${listed(values)} ${values.length === 1 ? "wasn't" : "weren't"} brought in, because this link can't keep ${values.length === 1 ? "it" : "them"}`);
+        made = without;
+      }
+    }
     if (!made.ok) return fail(made.message);
     const link = made.link;
     if (said?.adapter && said.adapter !== linkAdapterId(link)) return fail(`the file says it belongs to the ${said.adapter} network, and what feeds it here is ${linkAdapterId(link)}`);
