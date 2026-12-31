@@ -2,6 +2,7 @@ import { castInHost } from "./cast-in";
 import { partLabelOf, routingIssues, runLabel, type ModelState, type RunIssue } from "@permitzip/bim-kernel";
 import { withDefaultModelStatePacks } from "@permitzip/bim-kernel/packs";
 import type { Aabb } from "./geometry/convex";
+import { clip } from "./rules/format";
 import { findingAccepted } from "./rules/registry";
 import { isNotChecked, notCheckedWords } from "./rules/not-checked";
 import { INCOMPLETE_TRAVEL_COVERAGE } from "./rules/packs/spatial";
@@ -65,7 +66,7 @@ export function blockFinding(f: Finding): LintBlockFinding {
     rule: f.rule,
     sev: f.severity,
     ids: [...f.elementIds, ...(f.linked ?? []).slice(0, 20).map((l) => `linked:${l.globalId}`)],
-    msg: f.message.length > 160 ? `${f.message.slice(0, 159)}…` : f.message,
+    msg: clip(f.message),
     ...(f.fix ? { fix: `${f.fix.tool}: ${f.fix.hint}` } : {}),
     ...(f.severityFrom ? { sev_from: f.severityFrom, set_by: f.setBy ?? [] } : {}),
   };

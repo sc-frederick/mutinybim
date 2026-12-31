@@ -29,6 +29,28 @@ export function compass(dx: number, dy: number): string {
   return names[i] as string;
 }
 
+/** Ends in a number that isn't part of a tag: 2 of "(2", 10 of 9'-10, but not of RTU-2 or A1.01. */
+const ENDS_IN_NUMBER = /(?:^|\.\.|Ø|mm\/|[\d"'][x×]|[^\p{L}\d._/−-])[-−]?\d[\d.,'"-]*(?<!,)$/u;
+
+/** Whether `next` belongs to the number `word` ends in: 2 800, 10 1/8", 120 mm. */
+const continues = (word: string, next: string) =>
+  /^mm(?![\p{L}\d])/u.test(next) ? /\d$/.test(word) : /^(?:\d{3}(?!\d)|\d+\/\d)/.test(next) && ENDS_IN_NUMBER.test(word);
+
+/** Text cut to `max` characters. A cut inside a number moves back to before its word, so 0'-1" never reads as 0. */
 export function clip(text: string, max = 160): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+  if (text.length <= max) return text;
+  const cut = max - 1;
+  const words = [...text.slice(0, max + 40).matchAll(/\S+/g)];
+  let at = words.findIndex((w) => w.index + w[0].replace(/[),.;:\]]+$/, "").length > cut);
+  const word = words[at];
+  let end = cut;
+  if (word) {
+    // The number in a word such as 12-sided is whole once the cut is past it.
+    const whole = /^[^\p{L}\d]*\d+(?=-[^\d]+$)/u.exec(word[0])?.[0].length ?? word[0].length;
+    if (/\d/.test(word[0]) && word.index < cut && cut < word.index + whole) end = word.index;
+    for (; at > 0 && continues(words[at - 1]![0], words[at]![0]); at--) end = words[at - 1]!.index;
+  }
+  const kept = text.slice(0, end).trimEnd();
+  // Losing more than this costs more than it saves: a short name label, a path, or text written without spaces.
+  return `${kept && cut - kept.length <= max * 0.15 ? kept : text.slice(0, cut).trimEnd()}…`;
 }
