@@ -99,6 +99,9 @@ export const BTUH_TO_W = convert(1, "Btu/h", "W");
 export const CFM_TO_M3S = convert(1, "cfm", "m3/s");
 export const W_PER_TON = convert(1, "ton_r", "W");
 
+/** A burner or boiler efficiency as a fraction, from a percent (AFUE 95) or a fraction (0.95, or 1.05 on lower heating value). */
+export const heatingEfficiencyFraction = (value: number): number => (value > 10 ? value / 100 : value);
+
 /** A value and the product data it came from. */
 export interface Sourced<T> {
   readonly value: T;
@@ -129,6 +132,8 @@ export interface HvacProductData {
   readonly heatingCop?: Sourced<number>;
   /** Burner efficiency as a fraction. */
   readonly burnerEfficiency?: Sourced<number>;
+  /** A stated burner efficiency above 100%, as a fraction. No burner reaches it, so nothing uses it. */
+  readonly unusableBurnerEfficiency?: Sourced<number>;
   /** Whether the data says the unit has an air-side economizer. Absent: it doesn't say. */
   readonly economizer?: Sourced<boolean>;
 }
@@ -319,10 +324,10 @@ export function readHvacProductData(input: HvacProductDataInput): HvacProductDat
   const heatingOutdoorAirM3s = readHeatingOutdoorAirflow(input);
   const afue = readParam(input, HVAC_RATING_PARAMS.afue);
   const burnerFraction = first(input, [["burner_efficiency", 1], ["heating_efficiency", 1], ["thermal_efficiency", 1]]);
-  const burnerEfficiency: Sourced<number> | undefined = afue
-    ? { value: afue.value > 1 ? afue.value / 100 : afue.value, from: afue.from }
+  const burner: Sourced<number> | undefined = afue
+    ? { value: heatingEfficiencyFraction(afue.value), from: afue.from }
     : burnerFraction
-      ? { value: burnerFraction.value > 1 ? burnerFraction.value / 100 : burnerFraction.value, from: burnerFraction.from }
+      ? { value: heatingEfficiencyFraction(burnerFraction.value), from: burnerFraction.from }
       : heatingCapacityW && heatingInputW && heatingType?.value === "gas"
         ? { value: heatingCapacityW.value / heatingInputW.value, from: `${heatingCapacityW.from} / ${heatingInputW.from}` }
         : undefined;
@@ -343,7 +348,7 @@ export function readHvacProductData(input: HvacProductDataInput): HvacProductDat
     ...optional("cop47", readParam(input, HVAC_RATING_PARAMS.cop47)),
     ...optional("coolingCop", first(input, [["cooling_cop", 1], ["rated_cop", 1]], /cool|dx/)),
     ...optional("heatingCop", readParam(input, "heating_cop")),
-    ...(burnerEfficiency && burnerEfficiency.value > 0 && burnerEfficiency.value <= 1 ? { burnerEfficiency } : {}),
+    ...(burner && burner.value > 0 ? (burner.value <= 1 ? { burnerEfficiency: burner } : { unusableBurnerEfficiency: burner }) : {}),
     ...(economizer ? { economizer } : {}),
   };
 }

@@ -53,6 +53,7 @@ import {
   dxFlowRatioOk,
   fanPowerW,
   heatingCopFromRatings,
+  heatingEfficiencyFraction,
   readHvacProductData,
   heatingSectionType,
   type HvacHeatingType,
@@ -2049,10 +2050,16 @@ export function compileHvacTopologyToEpJson(
     const autoRow = (what: string): HvacSizingRow => ({ source: "autosized", detail: opts.autosizeOnly ? `${what}: autosized; ${opts.autosizeOnly}` : `${what}: no rating in the product data; EnergyPlus autosizes it` });
     if (type === "gas") {
       const eff = data.burnerEfficiency;
+      const unusable = data.unusableBurnerEfficiency;
       const efficiency = eff?.value ?? opts.defaultBurnerEfficiency;
       const efficiencyRow: HvacSizingRow = eff
         ? { source: "product_data", detail: `burner efficiency ${roundN(eff.value, 3)} (${eff.from})` }
-        : { source: "assumed", detail: `burner efficiency ${opts.defaultBurnerEfficiency} assumed; no AFUE or output/input rating in the product data` };
+        : {
+            source: "assumed",
+            detail: `burner efficiency ${opts.defaultBurnerEfficiency} assumed; ${
+              unusable ? `the one in the product data is above 100% (${unusable.from})` : "no AFUE or output/input rating in the product data"
+            }`,
+          };
       if (opts.autosizeOnly) return { capacity: "Autosize", efficiency, capacityRow: autoRow("Gas heating capacity"), efficiencyRow };
       const out = data.heatingCapacityW && !/kw/.test(data.heatingCapacityW.from) ? data.heatingCapacityW : undefined;
       if (out) return { capacity: roundN(out.value, 1), efficiency, capacityRow: { source: "product_data", detail: `${btuhText(out.value)} output (${out.from})` }, efficiencyRow };
@@ -3132,7 +3139,7 @@ export function compileHvacTopologyToEpJson(
       putObj(objects, "Coil:Heating:Fuel", coilName, {
         availability_schedule_name: heatSchedName,
         fuel_type: "NaturalGas",
-        burner_efficiency: roundN(Math.max(0.5, Math.min(0.99, eff)), 3),
+        burner_efficiency: roundN(Math.max(0.5, Math.min(0.99, heatingEfficiencyFraction(eff))), 3),
         nominal_capacity: "Autosize",
         air_inlet_node_name: prevAirNode,
         air_outlet_node_name: afterHeatNode,
@@ -4107,7 +4114,7 @@ export function compileHvacTopologyToEpJson(
         putObj(objects, "Boiler:HotWater", boilerName, {
           fuel_type: "NaturalGas",
           nominal_capacity: "Autosize",
-          nominal_thermal_efficiency: roundN(eff, 3),
+          nominal_thermal_efficiency: roundN(heatingEfficiencyFraction(eff), 3),
           efficiency_curve_temperature_evaluation_variable: "LeavingBoiler",
           normalized_boiler_efficiency_curve_name: effCurve,
           design_water_flow_rate: "Autosize",

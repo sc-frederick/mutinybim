@@ -462,6 +462,13 @@ describe("@permitzip/bim-pack-thermal Track A2: real EnergyPlus 26.1.0 HVAC topo
     expect(Object.keys(resA.objects["Chiller:Electric:EIR"] ?? {}).length).toBe(1);
     expect(Object.keys(resA.objects["ThermalStorage:ChilledWater:Stratified"] ?? {}).length).toBe(1);
     expect(Object.keys(resA.objects["Boiler:HotWater"] ?? {}).length).toBe(1);
+    const boilerEfficiency = (values: Record<string, number>) => one(
+      compileHvacTopologyToEpJson(withAddedElements(model, [makePart("eq-blr-1", "pt-boiler", levelId, "B-1", { x: -2000, y: 2000 }, values)]), zones).objects,
+      "Boiler:HotWater",
+    )[1].nominal_thermal_efficiency;
+    // AFUE is a percent. A fraction, even one a little above 1, stays as stated.
+    const stated: Record<string, number>[] = [{ afue: 95 }, { thermal_efficiency: 95 }, { thermal_efficiency: 0.95 }, { afue: 1 }, { thermal_efficiency: 1.05 }];
+    expect(stated.map(boilerEfficiency)).toEqual([0.95, 0.95, 0.95, 1, 1.05]);
     expect(Object.keys(resA.objects["CoolingTower:SingleSpeed"] ?? {}).length).toBe(1);
     expect(Object.keys(resA.objects["Pump:VariableSpeed"] ?? {}).length).toBe(3);
 
@@ -753,6 +760,19 @@ describe("@permitzip/bim-pack-thermal Track A2: real EnergyPlus 26.1.0 HVAC topo
     // Its furnace section's burner efficiency is carried; with no capacities in its data, the rest is autosized and says so.
     expect(Object.values(detailed.objects["Coil:Heating:Fuel"] ?? {})[0]).toMatchObject({ fuel_type: "NaturalGas", burner_efficiency: 0.84 });
     expect(detailed.summary.equipment[0]).toMatchObject({ kind: "rtu", heating: { type: "gas" }, sizing: { coolingCapacity: { source: "autosized" }, airflow: { source: "autosized" } } });
+
+    // The same AFUE on this unit and on a makeup air unit, whose gas coil is written on its own.
+    const makeupAir = { ...rtuType.definition, familyName: "Makeup Air Unit", typeName: "MAU-Gas" };
+    const heated = (definition: PartTypeDefinition, values: Record<string, number>) => {
+      const { objects, summary } = compileHvacTopologyToEpJson(withAddedElements(model, [
+        { ...rtuType, definition: { ...definition, sections: definition.sections?.map((s) => (s.id === "furnace" ? { ...s, params: {} } : s)) } },
+        makePart("eq-rtu-1", "pt-rtu", levelId, "U-1", { x: 0, y: 0 }, values),
+        makeZone("zn-u-1", "U-1 zone", zones.map((z) => z.spaceId), "eq-rtu-1"),
+      ]), zones);
+      return { burner: one(objects, "Coil:Heating:Fuel")[1].burner_efficiency, from: summary.equipment[0]?.sizing?.heatingEfficiency };
+    };
+    for (const values of [{ afue: 81 }, { afue: 0.81 }]) expect([rtuType.definition, makeupAir].map((d) => heated(d, values).burner)).toEqual([0.81, 0.81]);
+    expect(heated(rtuType.definition, { afue: 1.05 })).toEqual({ burner: 0.8, from: { source: "assumed", detail: expect.stringContaining("above 100% (afue)") } });
 
     const ideal = compileHvacTopologyToEpJson(model, zones, { mode: "ideal_loads" });
     expect(ideal.summary.mode).toBe("ideal_loads");
