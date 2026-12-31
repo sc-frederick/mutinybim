@@ -743,6 +743,34 @@ describe('Tracing a merge across branch filters', () => {
     await waitFor(() => expect(requests.at(-1)).toEqual(['Detail']))
   })
 
+  it('keeps a branch whose older edits can\'t be read, loads the others, and reads it on a retry', async () => {
+    const asked: unknown[] = []
+    let fail = true
+    const channel: BranchChannel = {
+      branchesAvailable: () => false, branch: () => null,
+      request: async msg => {
+        if (msg.type !== 'history_log') throw new Error(msg.type)
+        const older = msg.mainBefore !== undefined
+        if (older) asked.push(msg.lanes)
+        const branchCommits: Record<string, ReturnType<typeof edit>[]> = !older ? { Detail: [edit('Detail', 9)] }
+          : fail ? { Unread: [edit('Unread', 6)] } : { Detail: [edit('Detail', 8)], Unread: [] }
+        return { type: 'history_log_result', requestId: 'r', mainHead: 5, mainCommits: [], hasOlder: !older, branchCommits }
+      },
+    }
+    render(<BranchHistoryGraph model={initialModel()} connected channel={channel}
+      branches={[ref('Detail', 'open'), ref('Unread', 'open')]} currentBranch={null} versions={[]} canEdit={false} onShowInModel={jest.fn()} />)
+    await screen.findByTestId('graph-node-Detail@9')
+    click('Load older edits')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Older edits are unavailable for Detail. Try again.')
+    expect(screen.getByTestId('graph-node-Detail@9')).toBeInTheDocument()
+    expect(screen.getByTestId('graph-node-Unread@6')).toBeInTheDocument()
+    fail = false
+    click('Load older edits')
+    expect(await screen.findByTestId('graph-node-Detail@8')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(asked).toEqual([[{ branchId: 'Detail', before: 9 }, { branchId: 'Unread' }], [{ branchId: 'Detail', before: 9 }, { branchId: 'Unread', before: 6 }]])
+  })
+
   it('selects the matching merge while keeping an unrelated Main tip visible for context', async () => {
     const channel: BranchChannel = {
       branchesAvailable: () => false, branch: () => null,

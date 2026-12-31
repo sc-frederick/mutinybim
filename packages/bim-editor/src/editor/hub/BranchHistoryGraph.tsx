@@ -336,7 +336,11 @@ function HistoryBrowser({
     setError(null)
     try {
       const ids = new Set([...pageBranches, ...visibleBranches].map(b => b.branchId))
-      const lanes = [...ids].map(branchId => ({ branchId, before: log.branchCommits[branchId]?.[0]?.revision ?? 0 }))
+      // A branch that couldn't be read is asked for from its latest edit again.
+      const lanes = [...ids].map(branchId => {
+        const loaded = log.branchCommits[branchId]
+        return loaded ? { branchId, before: loaded[0]?.revision ?? 0 } : { branchId }
+      })
       const res = await ask(channel, {
         type: 'history_log', limit: MAX_HISTORY_LIMIT,
         ...(log.hasOlder !== undefined ? { mainBefore: log.mainCommits[0]?.revision ?? 0, lanes } : { lanes: lanes.map(({ branchId }) => ({ branchId })) }),
@@ -351,9 +355,12 @@ function HistoryBrowser({
       if (res.mainHead !== log.mainHead) { refresh(); return }
       const branchCommits = Object.fromEntries(lanes.flatMap(({ branchId }) => {
         const earlier = res.branchCommits[branchId]
-        return earlier ? [[branchId, [...earlier, ...(log.branchCommits[branchId] ?? [])]]] : []
+        const loaded = log.branchCommits[branchId]
+        return earlier || loaded ? [[branchId, [...(earlier ?? []), ...(loaded ?? [])]]] : []
       }))
-      setLog({ ...res, mainCommits: [...res.mainCommits, ...log.mainCommits], branchCommits })
+      const missing = lanes.filter(({ branchId }) => log.branchCommits[branchId] && !res.branchCommits[branchId]).map(({ branchId }) => branchById.get(branchId)?.name ?? branchId)
+      if (missing.length > 0) setError(`Older edits are unavailable for ${missing.join(', ')}. Try again.`)
+      setLog({ ...res, hasOlder: res.hasOlder || missing.length > 0, mainCommits: [...res.mainCommits, ...log.mainCommits], branchCommits })
       setHistoryLimit(n => n + MAX_HISTORY_LIMIT)
     } catch (err) {
       if (generation === requestGeneration.current) setError(err instanceof Error ? err.message : 'Could not load older edits.')

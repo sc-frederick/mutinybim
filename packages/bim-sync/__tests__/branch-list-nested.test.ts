@@ -102,6 +102,26 @@ describe("a branch of a branch is listed and addressable", () => {
     }
   });
 
+  it("leaves a branch whose history can't be read out of the answer, and keeps an empty one", async () => {
+    const { registry, unified, plumbing } = await unifiedSet();
+    const broken: HistoryReader = { ...history, changesBetween: async () => { throw new Error("read failed"); } };
+    const log = jest.spyOn(console, "error").mockImplementation(() => {});
+    const read = async (service: BranchService) => {
+      const answer = await service.handle({ type: "history_log", requestId: "r", lanes: [{ branchId: unified.branchId }, { branchId: plumbing.branchId }] },
+        { actorId: "u-avery", canWrite: false });
+      if (answer.type !== "history_log_result") throw new Error(JSON.stringify(answer));
+      return answer.branchCommits;
+    };
+    try {
+      const historyOfBranch = async (id: string) => (id === unified.branchId ? { branch: unified, history: broken } : { branch: plumbing, history });
+      expect(await read(new BranchService({ modelId: "site-1", registry, history, historyOfBranch }))).toEqual({ [plumbing.branchId]: [] });
+      expect(await read(new BranchService({ modelId: unified.modelId, registry, history: broken, main: history, branch: unified }))).toEqual({});
+      expect(log).toHaveBeenCalledTimes(2);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("keeps a child branch the caller can't read out of the list", async () => {
     const { unified, plumbing, service } = await unifiedSet();
     const listed = await listOf(service, caller((id) => id !== plumbing.branchId));

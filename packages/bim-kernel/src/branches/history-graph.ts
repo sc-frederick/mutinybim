@@ -401,7 +401,7 @@ export function buildHistoryGraph(input: BuildHistoryGraphInput): HistoryGraph {
           actorName: b.createdBy,
           actorKind: "human",
           committedAt: b.createdAt,
-          summary: `Branched "${b.name}" from ${parentName} Rev ${b.baseRevision}${own.length ? "" : " (no edits yet)"}`,
+          summary: `Branched "${b.name}" from ${parentName} Rev ${b.baseRevision}${own.length || !(input.branchCommits[b.branchId] ?? input.branchCommits[b.modelId]) ? "" : " (no edits yet)"}`,
           commandType: "branch_create",
           elementCount: 0,
           changedIds: [],

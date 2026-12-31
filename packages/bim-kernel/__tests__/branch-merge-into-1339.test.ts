@@ -494,6 +494,13 @@ describe("history graph: parent lanes and branch-to-branch merges (#1339)", () =
     expect(graph.edges.find((e) => e.kind === "fork")?.id).toBe("fork:main@4->B@5");
   });
 
+  test("says a branch has no edits only when its history was read", () => {
+    const summary = (branchCommits: Record<string, []>) =>
+      buildHistoryGraph({ mainModelId: "m", mainHead: 5, mainCommits: [], branches: [ref("A", 5)], branchCommits, versions: [] }).nodes.find((n) => n.lineageId === "A")?.commit.summary;
+    expect(summary({ A: [] })).toContain("(no edits yet)");
+    expect(summary({})).toBe('Branched "Unified set" from Main Rev 5');
+  });
+
   test("filtering out a known parent preserves the fork label and never invents a Main revision", () => {
     const graph = buildHistoryGraph({
       mainModelId: "m", mainHead: 5, mainCommits: [], branches: [ref("B", 8, "A")],

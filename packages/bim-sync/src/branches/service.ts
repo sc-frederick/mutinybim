@@ -476,6 +476,10 @@ export class BranchService {
               .slice(-limit)
               .map((cs) => summarizeChangeset(cs, branch.branchId, sources));
           };
+          // Left out of the answer: an empty list would say the branch has no edits.
+          const unread = (branch: BranchRef, err: unknown): void => {
+            if (!(err instanceof BranchRefusal)) console.error("[bim-sync] reading a branch's history failed", { modelId: branch.modelId, err });
+          };
           if (this.opts.historyOfBranch) {
             const visible = permitted ?? await registry.list(this.baseModelId);
             for (const b of visible) {
@@ -487,15 +491,15 @@ export class BranchService {
                   const opened = await this.branchHistoryOf(b.branchId, who);
                   branchCommits[b.branchId] = await readBranchOwn(b, opened.history);
                 }
-              } catch {
-                branchCommits[b.branchId] = [];
+              } catch (err) {
+                unread(b, err);
               }
             }
           } else if (this.branch && (!lanes || lanes.has(this.branch.branchId))) {
             try {
               branchCommits[this.branch.branchId] = await readBranchOwn(this.branch, this.opts.history);
-            } catch {
-              branchCommits[this.branch.branchId] = [];
+            } catch (err) {
+              unread(this.branch, err);
             }
           }
         }
