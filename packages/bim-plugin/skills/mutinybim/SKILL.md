@@ -207,9 +207,9 @@ slice of the model it declares and never writes to the model itself; the
 kernel checks every output before anyone sees it. A run that passes a cap is
 stopped (`status: "stopped"`, `code: "cap_memory"`, `"cap_time"` or
 `"cap_output"`) with `nothing_changed: true`: say which cap stopped it.
-**Never run the same script with the same values on the same revision
-again** (it answers `not_run: true`); read less, make less per run, or split
-the job.
+**Never run the same script again with the same values on the same area and
+revision** (it answers `not_run: true`); read less, such as one level, make
+less per run, or split the job.
 
 ### Approve for this session (low risk only)
 

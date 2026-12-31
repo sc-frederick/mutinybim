@@ -616,11 +616,13 @@ async function keepScriptNow(store: ScriptPreviewStore | null, ownerId: string, 
   }
 }
 
-/** Runs that stopped on a cap, per thread: the same script, values and model revision is answered, not run again. */
+/** Runs that stopped on a cap, per thread: the same script, values and model content is answered, not run again. */
 const STOPPED = new Map<string, Map<string, Extract<ScriptRunResult, { ok: false }>>>();
 
-function stoppedKey(seed: string, values: unknown, revision: number): string {
-  return `${seed}\u0000${canonicalJson(values ?? {})}\u0000${revision}`;
+/** Everything the run receives, so any other area, branch or model is another run. A selection counts only for a script that reads it. */
+function stoppedKey(seed: string, values: unknown, slice: ModelSlice): string {
+  const read = slice.reads.ids === "selection" ? slice : { ...slice, selection: [] };
+  return createHash("sha384").update(canonicalJson([seed, values ?? {}, read])).digest("hex");
 }
 
 function inlineSeed(source: string, reads: ScriptReads): string {
@@ -963,7 +965,7 @@ interface RunOnModel extends ScriptInput {
   readonly branchBase?: { readonly ok: true; readonly base: BranchBase } | { readonly ok: false; readonly reason: string };
 }
 
-/** `skip`: answers instead of running (a run already stopped on a cap with this script, values and revision). */
+/** `skip`: answers instead of running (a run already stopped on a cap with this script, values and model content). */
 type Skip = (slice: ModelSlice) => ScriptRunResult | null;
 
 interface SurfaceReadScope {
@@ -2240,7 +2242,8 @@ function blockingDecisionFields(message: string, head?: ModelState, includePriva
 
 function stoppedBody(
   stopped: Extract<ScriptRunResult, { ok: false }>,
-  repeated: boolean,
+  /** Null where a stopped run isn't remembered: landing a preview or saving part types. */
+  repeated: boolean | null,
   scriptId?: string,
   head?: ModelState,
   includePrivateNotes = false,
@@ -2258,7 +2261,8 @@ function stoppedBody(
     ...(excerpt ? { excerpt } : {}),
     ...(stopped.code === "step_refused" ? { kernel_code: stopped.kernel_code, ...cappedElementIds(stopped.element_ids) } : {}),
     ...blockingDecisionFields(words, head, includePrivateNotes),
-    ...(cap ? { retry: "Change the script or its values first; this exact run will stop the same way and is not run again in this thread." } : {}),
+    ...(cap ? { retry: repeated === null ? "Change the script and preview it again; this exact run will stop the same way."
+      : "Change the script, its values or the area it reads first; this exact run will stop the same way and is not run again in this thread." } : {}),
     ...(repeated ? { not_run: true } : {}),
     ...(scriptId && machine ? { script_id: scriptId, retry_with: `script: { id: "${scriptId}" }` } : idPart(scriptId, true)),
     ...(!machine && scriptId && excerpt ? { fix_hint: inspectHint(scriptId) } : {}),
@@ -4418,10 +4422,10 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
           typeof args.script === "object" && args.script && "id" in args.script && args.script.id === sid && !("replace" in args.script);
         const runSeed = pinnedOutputHash(resolved.script.seed, pin);
         const conv = helpers.scope(extra, args.project_id).conversationId;
-        const stopped = STOPPED.get(conv) ?? new Map<string, Extract<ScriptRunResult, { ok: false }>>();
         let repeated = false;
         const run = await runScriptFor(helpers, extra, { ...args, model_id: effectiveModelId, ...(effectiveBranch !== undefined ? { branch: effectiveBranch } : {}), selection_context: pin }, resolved.script, values, (slice) => {
-          const before = stopped.get(stoppedKey(runSeed, values, slice.revision));
+          // Hashing the model takes time, so only a conversation with a stopped run pays for it.
+          const before = STOPPED.get(conv)?.get(stoppedKey(runSeed, values, slice));
           repeated = before !== undefined;
           return before ?? null;
         });
@@ -4437,8 +4441,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
         const allowPriv = run.slice.includePrivateNotes === true;
         if ("stopped" in got) {
           if (got.stopped.code.startsWith("cap_") && !repeated) {
-            stopped.set(stoppedKey(runSeed, values, run.slice.revision), got.stopped);
-            STOPPED.set(conv, stopped);
+            STOPPED.set(conv, (STOPPED.get(conv) ?? new Map<string, typeof got.stopped>()).set(stoppedKey(runSeed, values, run.slice), got.stopped));
           }
           return json(stoppedBody(got.stopped, repeated, sid, run.head, allowPriv, resolved.script.source));
         }
@@ -5396,7 +5399,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
           return json({ status: "refused", code: "selection_context_unsupported", message: "This model server cannot apply an edit pinned to a saved revision yet. Nothing changed.", nothing_changed: true, ...unattempted });
         const got = await checked(helpers, run, undefined, { extra, projectId: normArgs.project_id });
         const allowPriv = run.slice.includePrivateNotes === true;
-        if ("stopped" in got) return json({ ...stoppedBody(got.stopped, false, undefined, run.head, allowPriv, resolved.script.source), ...unattempted });
+        if ("stopped" in got) return json({ ...stoppedBody(got.stopped, null, undefined, run.head, allowPriv, resolved.script.source), ...unattempted });
         if ("refused" in got) return json({ status: "refused", message: clip(got.refused), kernel_code: got.kernel_code, ...cappedElementIds(got.element_ids), ...blockingDecisionFields(got.refused, run.head, allowPriv), ...nextField(got.next ?? kernelRefusalNext(got.kernel_code, got.element_ids)), nothing_changed: true, ...unattempted });
         if (got.output.kind === "edits" && got.output.showcase) {
           if (args.branch_creation_id || args.action_receipt_id) throw new ScriptToolRefusal("Run a showcase request separately.");
@@ -6348,7 +6351,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
         const run = await runScriptFor(helpers, extra, args, resolved.script, values);
         const got = await checked(helpers, run, undefined, { extra, projectId: args.project_id });
         const allowPriv = run.slice.includePrivateNotes === true;
-        if ("stopped" in got) return json(stoppedBody(got.stopped, false, undefined, run.head, allowPriv, resolved.script.source));
+        if ("stopped" in got) return json(stoppedBody(got.stopped, null, undefined, run.head, allowPriv, resolved.script.source));
         if ("refused" in got) return json({ status: "refused", message: clip(got.refused), kernel_code: got.kernel_code, ...cappedElementIds(got.element_ids), ...blockingDecisionFields(got.refused, run.head, allowPriv), ...nextField(got.next ?? kernelRefusalNext(got.kernel_code, got.element_ids)), nothing_changed: true });
         if (got.output.kind !== "part_types") return json({ status: "refused", message: "This script makes edits; land them with bim_apply_output.", next: NEXT_STEP.applyEdits, nothing_changed: true });
         if (got.hash !== args.output_hash) return json({ status: "stale_preview", message: "The script's output now differs from the preview, so nothing was saved.", next: RERUN_PREVIEW, nothing_changed: true });

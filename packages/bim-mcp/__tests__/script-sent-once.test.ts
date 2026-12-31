@@ -392,6 +392,42 @@ describe("script-sent-once", () => {
     await c.close();
   });
 
+  it("a run stopped on a cap is run again on a smaller area or another model, but not unchanged", async () => {
+    const c = await connect(localHost());
+    fixedRunner.answer = { ok: false, code: "cap_time", message: "the script ran past 30 s", ms: 30_012 };
+    const run = (args: Body) => c.call("bim_run_script", { script: { source: SOURCE, reads: { ...READS, ids: "selection" } }, ...args });
+    const areas: Body[] = [
+      { model_id: "demo" },
+      { model_id: "demo", level: "Level 1" },
+      { model_id: "demo", selection: ["level-1"] },
+      { model_id: "other" },
+    ];
+    for (const [i, area] of areas.entries()) {
+      expect(await run(area)).toMatchObject({ status: "stopped", code: "cap_time" });
+      expect(fixedRunner.runs).toHaveLength(i + 1);
+    }
+    for (const area of areas) expect(await run({ ...area, clashes: true })).toMatchObject({ status: "stopped", not_run: true });
+    // None of these changes what the script receives: the model has nothing but its level.
+    expect(await run({ model_id: "demo", selection: [] })).toMatchObject({ not_run: true });
+    expect(await run({ model_id: "demo", level: "Level 1", zone: "Z1" })).toMatchObject({ not_run: true });
+    expect(fixedRunner.runs).toHaveLength(areas.length);
+    // A script that doesn't read the selection isn't changed by one.
+    const plain = { model_id: "demo", script: { source: SOURCE, reads: READS } };
+    expect(await run(plain)).not.toHaveProperty("not_run");
+    expect(await run({ ...plain, selection: ["level-1"] })).toMatchObject({ not_run: true });
+    await c.close();
+  });
+
+  it("remembers two runs that stop on a cap at the same time", async () => {
+    const c = await connect(localHost());
+    fixedRunner.answer = { ok: false, code: "cap_time", message: "the script ran past 30 s", ms: 30_012 };
+    const sources = [SOURCE, `${SOURCE}\n// Another script`];
+    const run = (source: string) => c.call("bim_run_script", { model_id: "demo", script: { source, reads: READS } });
+    await Promise.all(sources.map(run));
+    for (const source of sources) expect(await run(source)).toMatchObject({ not_run: true });
+    await c.close();
+  });
+
   it("features complete titles once and keeps other titles out of the index", () => {
     const rows = [{ name: "one", title: 'Long "quoted" title' }, { name: "two", title: "OK" }, { name: "last-key", title: "Last key" }];
     const featured = ["last-key", "one", "missing"];
