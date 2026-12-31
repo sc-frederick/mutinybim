@@ -57,6 +57,8 @@ export const PROTOCOL_FEATURES = {
   savedSnapshotReceipts: "model:saved_snapshot_receipts",
   /** The client reads a large welcome in parts, so it can tell a slow download from a dead line. */
   welcomeParts: "model:welcome_parts",
+  /** Opt in only on a transport that passes binary frames to the welcome decoder. */
+  welcomeGzip: "model:welcome_gzip",
   /** The authority checks a reviewed batch's expected head at commit time. */
   scriptExactReview: "script:exact_action_review",
   /** Unknown or unreadable messages are answered with an `error` carrying `code` (never dropped). */

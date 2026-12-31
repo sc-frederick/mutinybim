@@ -8,6 +8,7 @@ import {
   commandSchema,
   draftElements,
   executeCommand,
+  modelEnvelopeSchema,
   parseBranchModelId,
   readModelSettings,
   sha256HexOf,
@@ -32,6 +33,7 @@ import { ASK_SERVER_TYPES, type AskApproval, type AskClientMessage, type AskRepo
 import { ASKS_FEATURE } from "./meetings/ask-protocol";
 import { MEETINGS_FEATURE, meetingServerMessageSchema, type MeetingAct, type MeetingServerMessage } from "./meetings/protocol";
 import { presenceSchema, type ClientMessage, type Presence, type ServerMessage, type WelcomeMessage } from "./protocol";
+import { readWelcomeChunk } from "./welcome-gzip";
 import { clientProtocol, peerHas, PROTOCOL_FEATURES, type Protocol } from "./protocol-version";
 import { commandDigest } from "./command-digest";
 import { decideWithUpgrades, sendsGroundRole } from "./upgrade-policy";
@@ -298,7 +300,10 @@ function withReadableSettings(model: ModelState): ModelState {
   }
 }
 
-const welcomeIdentity = z.object({ copyGeneration: z.string().uuid().optional() });
+const welcomeIdentity = z.looseObject({
+  copyGeneration: z.string().uuid().optional(),
+  model: modelEnvelopeSchema,
+});
 
 function isServerMessage(value: unknown): value is ServerMessage {
   if (typeof value !== "object" || value === null || !("type" in value)) return false;
@@ -386,8 +391,11 @@ export class SyncClient implements SyncAdapter {
   private readonly meter: SessionMeter | null;
   /** When each unanswered edit was first sent (monotonic ms), for commit latency. */
   private readonly sentAt = new Map<string, number>();
+  private binary = false;
+  private socketGeneration = 0;
+  private reading: Promise<void> | null = null;
   /** The parts of a large welcome received so far on this connection. */
-  private welcomeParts: { count: number; chunks: string[] } | null = null;
+  private welcomeParts: { count: number; chunks: string[]; length: number } | null = null;
   private helloAt: number | null = null;
   private welcomed = false;
   private reportTimer: ReturnType<typeof setInterval> | null = null;
@@ -470,7 +478,11 @@ export class SyncClient implements SyncAdapter {
   }
 
   /** Call when the transport opens (first connect or reconnect). */
-  opened(): void {
+  opened(binary = false): void {
+    this.socketGeneration++;
+    this.reading = null;
+    this.binary = binary && typeof DecompressionStream === "function" && typeof Blob !== "undefined"
+      && typeof Blob.prototype.stream === "function" && typeof TextDecoder === "function";
     this.copyGeneration = undefined;
     this.welcomeParts = null;
     this.headChecks = [];
@@ -484,7 +496,7 @@ export class SyncClient implements SyncAdapter {
       token: this.token,
       modelId: this.auth.modelId,
       interest: this.interest,
-      protocol: clientProtocol(),
+      protocol: clientProtocol(this.binary ? [PROTOCOL_FEATURES.welcomeGzip] : []),
     });
     if (this.heartbeat) clearInterval(this.heartbeat);
     // R6: periodic head check so a lost final broadcast is still recovered.
@@ -493,6 +505,8 @@ export class SyncClient implements SyncAdapter {
   }
 
   closed(): void {
+    this.socketGeneration++;
+    this.reading = null;
     this.copyGeneration = undefined;
     this.welcomeParts = null;
     if (this.heartbeat) clearInterval(this.heartbeat);
@@ -686,11 +700,16 @@ export class SyncClient implements SyncAdapter {
       return null;
     }
     if (parsed.type !== "welcome_part") return parsed;
-    const { count, index, text } = parsed;
+    return this.addPart(parsed, pending);
+  }
+
+  private addPart({ count, index, text }: { count: number; index: number; text: string }, pending: SyncClient["welcomeParts"]) {
+    this.welcomeParts = null;
     // Only consecutive parts of the same transfer can complete a welcome.
-    const transfer = index === 0 ? { count, chunks: [] as string[] } : pending;
+    const transfer = index === 0 ? { count, chunks: [] as string[], length: 0 } : pending;
     if (!transfer || !Number.isSafeInteger(count) || count < 2 || count !== transfer.count ||
         index !== transfer.chunks.length || typeof text !== "string" || !text.length) return null;
+    transfer.length += text.length;
     transfer.chunks.push(text);
     if (transfer.chunks.length < count) {
       this.welcomeParts = transfer;
@@ -708,6 +727,31 @@ export class SyncClient implements SyncAdapter {
     if (!isServerMessage(whole) || whole.type !== "welcome" || !whole.model) return null;
     this.events.onModelArriving?.(1);
     return whole;
+  }
+
+  /** Pass every frame from one binary-capable socket through here, including
+   * text. Closing or replacing the socket detaches its outstanding reads. */
+  receiveSocket(data: unknown, text: (raw: string) => void = raw => this.receive(raw)): void {
+    const generation = this.socketGeneration;
+    const previous = this.reading;
+    if (typeof data === "string" && !previous) return text(data);
+    const next = (previous ?? Promise.resolve()).then(async () => {
+      if (generation !== this.socketGeneration) return;
+      if (typeof data === "string") return text(data);
+      if (!this.binary || !(data instanceof ArrayBuffer)) throw new Error("Unexpected binary message");
+      const part = await readWelcomeChunk(data);
+      if (generation !== this.socketGeneration) return;
+      if ((part.index ? this.welcomeParts?.length ?? 0 : 0) + part.text.length > 512 * 1024 * 1024) throw new Error("Model too large");
+      const welcome = this.addPart(part, this.welcomeParts);
+      if (welcome) this.act(welcome);
+      else if (!this.welcomeParts) throw new Error("Invalid model transfer");
+    });
+    this.reading = next;
+    void next.then(() => {
+      if (this.reading === next) this.reading = null;
+    }, () => {
+      if (this.reading === next) this.transport.close();
+    });
   }
 
   receive(raw: string): void {
@@ -1379,6 +1423,8 @@ export class SyncClient implements SyncAdapter {
   }
 
   dispose(): void {
+    this.socketGeneration++;
+    this.reading = null;
     this.welcomeParts = null;
     if (this.heartbeat) clearInterval(this.heartbeat);
     if (this.reportTimer) clearInterval(this.reportTimer);
@@ -1451,7 +1497,7 @@ export class SyncClient implements SyncAdapter {
     if (this.resetFrom || !this.confirmed) return;
     this.dropForReset(refusedEdits);
     this.setStatus("catching_up");
-    this.send({ type: "hello", actor: this.actor, lastRevision: -1, token: this.token, modelId: this.auth.modelId, interest: this.interest, protocol: clientProtocol() });
+    this.send({ type: "hello", actor: this.actor, lastRevision: -1, token: this.token, modelId: this.auth.modelId, interest: this.interest, protocol: clientProtocol(this.binary ? [PROTOCOL_FEATURES.welcomeGzip] : []) });
   }
 
   private dropForReset(refusedEdits: number): void {

@@ -38,6 +38,7 @@ import {
   parseClientMessage,
   percentiles,
   presenceSender,
+  welcomeSender,
   type BranchRegistry,
   type ConnectionPrincipal,
   type MergeApprovalSource,
@@ -883,8 +884,8 @@ const PRE_AUTH_MAX_QUEUED = 8;
 const wss = new WebSocketServer({
   noServer: true,
   maxPayload: MAX_WS_PAYLOAD,
-  // A zone welcome is ~2 MB of JSON at 250k elements; compressed it crosses an ocean in far fewer round trips.
-  perMessageDeflate: { threshold: 1024, zlibDeflateOptions: { level: 1 }, serverNoContextTakeover: true, clientNoContextTakeover: true },
+  // Only outgoing welcomes use gzip. Never inflate a peer's messages.
+  perMessageDeflate: false,
 });
 
 function deny(socket: WebSocket, reason: string, code = 4003): void {
@@ -895,7 +896,6 @@ function deny(socket: WebSocket, reason: string, code = 4003): void {
 
 function onConnection(socket: WebSocket, req: IncomingMessage, urlModel: string | null, urlProject: string | null): void {
   counters.connections += 1;
-  if ((req.headers["sec-websocket-extensions"] ?? "").includes("permessage-deflate")) counters.compressed += 1;
   const id = randomUUID();
   let live: { runtime: ModelRuntime; conn: LiveConn } | null = null;
   let helloAt = 0;
@@ -914,15 +914,19 @@ function onConnection(socket: WebSocket, req: IncomingMessage, urlModel: string 
     clearTimeout(authTimer);
     authTimer = null;
   };
-  const send = presenceSender(socket, req.socket);
+  function sentWelcome(compressed: boolean) {
+    if (welcomed) return;
+    welcomed = true;
+    if (compressed) counters.compressed += 1;
+    sample(cold ? timings.joinColdMs : timings.joinWarmMs, performance.now() - helloAt);
+  }
+  const sender = welcomeSender(socket, presenceSender(socket, req.socket), () => sentWelcome(true));
   const hubConn = {
+    ...sender,
     id,
     send: (data: string) => {
-      if (!welcomed && data.startsWith('{"type":"welcome"')) {
-        welcomed = true;
-        sample(cold ? timings.joinColdMs : timings.joinWarmMs, performance.now() - helloAt);
-      }
-      send(data);
+      if (data.startsWith('{"type":"welcome"')) sentWelcome(false);
+      sender.send(data);
     },
   };
   let queue: Promise<void> = Promise.resolve();

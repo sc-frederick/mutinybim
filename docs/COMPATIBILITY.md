@@ -54,6 +54,21 @@ The kit currently follows the shared package version. There is no scheduled
   path and the proposed retirement release in the pull request. There is
   currently no fixed number of releases after which removal is automatic.
 
+### Large model downloads
+
+A client that reads `model:welcome_parts` can also offer `model:welcome_gzip`
+in `hello` when its socket accepts binary messages and it can decode gzip.
+Each binary message starts with the zero-based part index and part count
+(two unsigned 32-bit integers in network byte order). The rest is one gzip
+member containing a UTF-8 fragment of the authorized welcome JSON. Clients
+limit each inflated part to 1 MiB, join the fragments in order and require
+a single welcome. A broken transfer closes the connection.
+
+The server sends these messages only for a large welcome. Other messages
+and client requests stay text. A client or host without binary support
+uses the existing text protocol. No WebSocket compression extension is
+needed.
+
 ## Deprecation
 
 Keep a deprecated kit function callable while scripts migrate. Name the

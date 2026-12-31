@@ -40,7 +40,7 @@ import { ROOT_LINEAGE_ID } from "@permitzip/bim-kernel/lineages";
 import { missingAddOnsPolicy } from "@permitzip/bim-kernel/packs";
 import { createDemoModel, createPlacedDemoModel } from "@permitzip/bim-pack-mechanical/seed";
 import { captureSnapshot, issueFromSnapshot, renderSheetPdf } from "@permitzip/bim-sheets";
-import { eachInTurn, InMemoryBranchHost, kernelScheduleEvaluator, presenceSender, requireInstalledAddOns, type SyncHub } from "@permitzip/bim-sync";
+import { eachInTurn, InMemoryBranchHost, kernelScheduleEvaluator, presenceSender, welcomeSender, requireInstalledAddOns, type SyncHub } from "@permitzip/bim-sync";
 import { syncPrincipal } from "./screen-session";
 import { readRequestBody } from "./request-body";
 import { LocalMerges, handleLocalBranchMergeRequest, proposeLocalBranch } from "./local-merges";
@@ -764,7 +764,7 @@ async function main() {
 
   const wss = new WebSocketServer({ server, path: "/sync", maxPayload: 8 * 1024 * 1024 });
   wss.on("connection", (socket, request) => {
-    const conn = { id: randomUUID(), send: presenceSender(socket, request.socket), yieldAfterWalkJoin: true };
+    const conn = { id: randomUUID(), ...welcomeSender(socket, presenceSender(socket, request.socket)), yieldAfterWalkJoin: true };
     // One address serves Main and every branch (as the model server does): the first hello names the model.
     let joined: SyncHub | null = null;
     let queue: Promise<void> = Promise.resolve();

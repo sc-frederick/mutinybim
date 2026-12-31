@@ -6,12 +6,13 @@
  * an assistant, which is handed the records themselves. The model is large, so it goes out in parts.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { gunzipSync } from "node:zlib";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { ModelState } from "@permitzip/bim-kernel";
+import { projectModelForAudience, sliceModel, type Interest, type ModelState } from "@permitzip/bim-kernel";
 import { SyncClient } from "@permitzip/bim-sync";
 import { WebSocket } from "ws";
 import { createApp, type App } from "../src/app";
@@ -52,12 +53,21 @@ function large(): ModelState {
 
 interface Page { readonly role: Role; readonly frames: string[]; model(): ModelState | null; close(): void }
 /** A page's own line to the model server: every byte it is sent is kept. */
-function openPage(role: Role): Page {
+function openPage(role: Role, gzip = false, interest?: Interest): Page {
   const frames: string[] = [];
   const socket = new WebSocket(`${base.replace(/^http/, "ws")}/sync`, { headers: { cookie: people[role].cookie } });
-  const client = new SyncClient({ send: (data) => socket.send(data), close: () => socket.close() }, { id: people[role].id, name: role, kind: "human" }, {}, 0, { modelId });
-  socket.on("open", () => client.opened());
-  socket.on("message", (data) => { frames.push(data.toString()); client.receive(data.toString()); });
+  socket.binaryType = "arraybuffer";
+  const client = new SyncClient({ send: (data) => socket.send(data), close: () => socket.close() }, { id: people[role].id, name: role, kind: "human" }, {}, 0, { modelId, interest });
+  socket.on("open", () => client.opened(gzip));
+  socket.on("message", (data, binary) => {
+    if (binary && data instanceof ArrayBuffer) {
+      frames.push(gunzipSync(new Uint8Array(data, 8)).toString());
+      client.receiveSocket(data);
+    } else {
+      frames.push(data.toString());
+      client.receiveSocket(data.toString());
+    }
+  });
   return { role, frames, model: () => client.confirmedModel(), close: () => { client.closed(); socket.close(); } };
 }
 async function until(done: () => boolean): Promise<void> {
@@ -102,6 +112,24 @@ test.each([[["owner", "editor", "viewer"]], [["viewer", "editor", "owner"]]] as 
       expect(Object.keys(model()!.elements)).toEqual(Object.keys((await app.models.head(modelId)).elements));
     }
   } finally { pages.forEach((page) => page.close()); }
+}, 60_000);
+
+test("compressed and text sockets agree with the authorized head, including a scoped reader", async () => {
+  const head = await app.models.head(modelId);
+  const hash = (value: unknown) => createHash("sha384").update(JSON.stringify(value)).digest("hex");
+  for (const role of [...roles, "area"] as const) {
+    const interest = role === "area" ? { areas: [{ level: "L1" }] } : undefined;
+    const person = role === "area" ? "viewer" : role;
+    const pages = [openPage(person, false, interest), openPage(person, true, interest)];
+    try {
+      await until(() => pages.every(page => page.model() !== null));
+      const expected = sliceModel(person === "owner" ? head : projectModelForAudience(head), interest);
+      expect(pages[0]!.frames[0]).toMatch(/^\{"type":"welcome_part"/);
+      expect(pages[1]!.frames[0]).toMatch(/^\{"type":"welcome",/);
+      expect(pages.map(page => hash(page.model()))).toEqual([hash(expected), hash(expected)]);
+      for (const page of pages) expect(page.frames.join("").includes(SECRET)).toBe(person === "owner");
+    } finally { pages.forEach(page => page.close()); }
+  }
 }, 60_000);
 
 test("pages watching while a private note is saved", async () => {

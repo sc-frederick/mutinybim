@@ -10,6 +10,7 @@ export * from "./changeset-patch";
 export * from "./client";
 export * from "./hub";
 export * from "./presence-sender";
+export { welcomeSender } from "./welcome-gzip";
 export * from "./camera-presence";
 export * from "./agent-principal";
 export * from "./agent-session";

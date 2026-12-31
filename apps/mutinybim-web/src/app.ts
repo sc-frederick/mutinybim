@@ -73,7 +73,7 @@ import {
   preflightEpJson,
 } from "@permitzip/bim-pack-thermal";
 import { previewPart } from "@permitzip/bim-script-runner";
-import { presenceSender, principalForAgentKey, readClientMessage, type ClientMessage, type ConnectionPrincipal, type HubConnection } from "@permitzip/bim-sync";
+import { presenceSender, welcomeSender, principalForAgentKey, readClientMessage, type ClientMessage, type ConnectionPrincipal, type HubConnection } from "@permitzip/bim-sync";
 import { configuredRoomStudy, roomStudyRequest } from "../../../packages/bim-editor/demo/room-study";
 import { releasedRoomField } from "../../../packages/bim-editor/demo/room-field-store";
 import { createEditorDemo, type EditorDemo } from "../../../packages/bim-editor/demo/server";
@@ -4790,7 +4790,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     person: UserRow,
     actorId: string,
     modelFromUrl: string | null,
-    endpoint: ModelEndpoint & Pick<HubConnection, "yieldAfterWalkJoin">,
+    endpoint: ModelEndpoint & Pick<HubConnection, "yieldAfterWalkJoin" | "welcomeSender">,
     savedSnapshotReceipts: boolean | undefined,
     auth: ConnectionAuth,
     onJoined?: () => void,
@@ -4813,6 +4813,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       ...(handOver ? { inProcess: { privateNotes: seesPrivateNotes, receive: (welcome) => { if (entry?.active !== false) handOver(welcome); } } } : {}),
       waitingBytes: () => endpoint.waitingBytes?.() ?? 0,
       yieldAfterWalkJoin: endpoint.yieldAfterWalkJoin,
+      welcomeSender: endpoint.welcomeSender,
     };
     let joined: WebModelHub | null = null;
     async function authStillValid(binding: LiveModelConnection): Promise<boolean> {
@@ -5045,9 +5046,8 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       person.id,
       modelFromUrl,
       {
-        send: presenceSender(socket, stream),
+        ...welcomeSender(socket, presenceSender(socket, stream)),
         close: (code, reason) => socket.close(code, reason),
-        waitingBytes: () => socket.bufferedAmount,
         yieldAfterWalkJoin: true,
       },
       viaAgentKey ? true : undefined,
