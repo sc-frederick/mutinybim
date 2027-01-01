@@ -204,6 +204,36 @@ test("a shared revision keeps each reader's permissions and filtered content sep
   ]);
 });
 
+test("an edit reuses only unchanged authorized gzip groups from the previous revision", async () => {
+  const sequencer = await Sequencer.start(new InMemoryCommitStore(model));
+  const hub = new SyncHub(sequencer);
+  async function read() {
+    let finish!: () => void;
+    const done = new Promise<void>(resolve => { finish = resolve; });
+    const { conn, frames } = line(undefined, text => { if (text === "end") finish(); });
+    const start = jest.spyOn(conn.welcomeSender, "start");
+    hub.join(conn);
+    await hub.handle(conn, hello());
+    conn.send("end");
+    await done;
+    hub.leave(conn);
+    const parts = start.mock.calls[0]![0];
+    const copy = JSON.parse(frames.flatMap(f => typeof f === "string" ? [] : [gunzipSync(f.subarray(8)).toString()]).join(""));
+    return { copy, parts };
+  }
+  const before = await read();
+  const edited = { ...model, revision: asRevision(1), elements: {
+    ...model.elements, L0: { ...model.elements.L0!, name: "Updated" },
+  } };
+  jest.spyOn(sequencer, "headSnapshot").mockResolvedValue({ model: edited });
+  const after = await read();
+  expect(after.copy.model).toEqual(edited);
+  const matching = after.parts.slice(0, -1).filter((part, i) => part.text === before.parts[i]?.text);
+  expect(matching.length).toBeGreaterThan(1);
+  for (const part of matching) expect(before.parts.some(old => old.compressed === part.compressed)).toBe(true);
+  expect(after.parts.at(-1)).not.toBe(before.parts.at(-1));
+});
+
 test.each(["another member", "padding", "junk", "wrong checksum", "empty"])("reject a gzip part with %s", async kind => {
   const bytes = gzipSync(kind === "empty" ? "" : "abc");
   if (kind === "wrong checksum") bytes.writeUInt32LE(0, bytes.length - 8);

@@ -1527,7 +1527,9 @@ export class SyncHub {
       pauseAfterCopy(records, performance.now() - sliceStarted);
       return;
     }
-    const written = this.writeModel(head, model, principal?.privateNotesHidden === true, records);
+    const notesHidden = principal?.privateNotesHidden === true;
+    const previous = model === head ? this.modelTexts.get(notesHidden)?.gzip : undefined;
+    const written = this.writeModel(head, model, notesHidden, records);
     const { type: _type, model: _model, ...own } = welcome;
     const ending = JSON.stringify(own);
     const serialized = `${written.text},${ending.slice(1)}`;
@@ -1548,7 +1550,12 @@ export class SyncHub {
           const groups = modelGroups(written.pieces);
           const last = groups.pop();
           if (last) groups.push(last.slice(0, -1));
-          written.gzip = welcomeChunks(groups);
+          // A small edit leaves most groups intact. Carry only byte-identical
+          // groups forward after filtering, without retaining a second revision.
+          written.gzip = welcomeChunks(groups).map((part, i) => {
+            const old = previous?.[i];
+            return old?.text === part.text ? old : part;
+          });
         }
         const shared = written.gzip;
         gzip.start([...shared, ...welcomeChunks([`,${ending.slice(1)}`])]);
