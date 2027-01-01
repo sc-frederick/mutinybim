@@ -29,7 +29,7 @@ function partition(paths, shardCount) {
   return Array.from({ length: shardCount }, (_, i) => sequencer.shard(tests, { shardIndex: i + 1, shardCount }).map(relative));
 }
 
-const seconds = (shard) => shard.reduce((sum, file) => sum + (durations[file] ?? 1.4), 0);
+const seconds = (shard) => shard.reduce((sum, file) => sum + (durations[file] ?? 3), 0);
 
 it("is the sequencer Jest runs, with measured times for the longest suites", () => {
   expect(config.testSequencer).toBe("<rootDir>/tools/jest/sequencer.cjs");
@@ -77,6 +77,21 @@ it("starts the long suites first, after any that failed last time, and keeps Jes
   const sorted = sequencer.sort(asTests([others[0], scale, others[1], examples, others[2], assistant])).map(relative);
   expect(sorted.slice(0, 4)).toEqual([others[1], ...longestFirst(heavy)]);
   expect(sorted.slice(4).sort()).toEqual([others[0], others[2]]);
+});
+
+const sharing = ["showcase-service-networks-s649", "showcase-railing-pieces-g910", "showcase-shaded-order-g920"].map(name => `packages/bim-first-party/__tests__/${name}.test.ts`);
+
+it("puts the suites that share the Showcase's label findings on one shard", () => {
+  const shards = partition([...others, ...sharing, scale, assistant], 3);
+  expect(shards.filter(shard => shard.some(file => sharing.includes(file)))).toHaveLength(1);
+});
+
+it("gives the other workers suites that don't wait for the Showcase while the first one builds it, and starts one sharing suite before the rest", () => {
+  const [builder, second, third] = longestFirst(sharing);
+  const sorted = new Sequencer({ globalConfig: { maxWorkers: 2 } }).sort(asTests([...sharing, ...others.slice(0, 3), scale])).map(relative);
+  // scale-equivalence fills the wait by itself, so the short suites keep their place.
+  expect(sorted.slice(0, 4)).toEqual([builder, scale, second, third]);
+  expect(sorted).toHaveLength(7);
 });
 
 it("runs every suite Jest finds exactly once across CI's unit-test shards", () => {

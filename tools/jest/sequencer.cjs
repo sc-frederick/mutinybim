@@ -1,3 +1,4 @@
+const fs = require("node:fs");
 const path = require("node:path");
 const JestSequencer = require("@jest/test-sequencer").default;
 const DURATIONS = require("./durations.json");
@@ -6,13 +7,27 @@ const { complete, partOf, wholeOf } = require("./parts.cjs").default;
 // Seconds a suite missing from durations.json is counted as: about the mean CI time of the
 // suites under 5 s, which the file leaves out. New suites land here until the file is refreshed,
 // and since they are placed last, each on the shard with the least time so far, they spread evenly.
-const UNMEASURED = 1.4;
+const UNMEASURED = 3;
 // Suites at least this long start first on their shard, so none of them starts near the end.
 const LONG = 20;
+// About how long the Showcase takes to build on CI. Every test file that needs it waits for the first one to build it (shared-showcase.js).
+const SHOWCASE_BUILD = 100;
 
 const relative = (test) => path.relative(test.context.config.rootDir, test.path).split(path.sep).join("/");
 const seconds = (test) => DURATIONS[relative(test)] ?? UNMEASURED;
 const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+
+const sources = new Map();
+/** A test file's source; a part's is the whole file's. */
+function source(test) {
+  const file = wholeOf(test.path);
+  if (!sources.has(file)) sources.set(file, fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "");
+  return sources.get(file);
+}
+/** Whether a suite waits for the Showcase. */
+const usesShowcase = (test) => /\b(?:createShowcaseDemoModel|copyOfShowcase|withShowcaseFixture|guestStudy)\b/.test(source(test));
+/** Whether a suite waits for the findings that bim-first-party/testing/showcase.ts works out once per run. */
+const sharesLabels = (test) => path.basename(test.path).startsWith("showcase-") && /\b(?:checkAsBuilt|showcaseLabelFindings)\b/.test(source(test));
 
 /**
  * CI splits the unit tests by measured time, not by count. Jest's own split
@@ -23,14 +38,25 @@ const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
  * (tools/jest/durations.json: CI seconds per suite, refreshed from green runs
  * on pull requests with `node tools/jest/durations.cjs --from-ci`). Every runner
  * computes the same split from the same list, including filtered runs.
+ *
+ * Suites that share the Showcase's label findings go to one shard together, so
+ * one shard works them out instead of each.
  */
 module.exports = class TestSequencer extends JestSequencer {
+  constructor(options) {
+    super(options);
+    this.workers = options?.globalConfig?.maxWorkers ?? 1;
+  }
+
   shard(tests, options) {
     const { shardIndex, shardCount } = options;
     const load = new Array(shardCount).fill(0);
     const splitJobs = new Set();
     const mine = [];
-    const suites = tests.map((test) => ({ test, path: relative(test), seconds: seconds(test) }));
+    const alone = tests.filter((test) => !sharesLabels(test));
+    const together = tests.filter(sharesLabels).sort((a, b) => seconds(b) - seconds(a) || byPath(a, b));
+    const suites = alone.map((test) => ({ tests: [test], path: relative(test), seconds: seconds(test) }));
+    if (together.length) suites.push({ tests: together, path: relative(together[0]), seconds: together.reduce((sum, test) => sum + seconds(test), 0) });
     suites.sort((a, b) => b.seconds - a.seconds || byPath(a, b));
     for (const suite of suites) {
       // Split suites and the nested Jest run that checks their coverage can each
@@ -48,7 +74,7 @@ module.exports = class TestSequencer extends JestSequencer {
       }
       if (split) splitJobs.add(least);
       load[least] += suite.seconds;
-      if (least === shardIndex - 1) mine.push(suite.test);
+      if (least === shardIndex - 1) mine.push(...suite.tests);
     }
     return mine;
   }
@@ -78,11 +104,25 @@ module.exports = class TestSequencer extends JestSequencer {
   }
 
   // Jest's order (suites that failed last time first), except that long suites start right after those.
+  // While the first of them builds the Showcase, the other workers run suites that don't wait for it.
+  // Of the suites that share the label findings, one starts early and the rest wait until it has them.
   sort(tests) {
     const sorted = super.sort(tests);
-    const long = sorted.filter((test) => !this.hasFailed(test) && seconds(test) >= LONG).sort((a, b) => seconds(b) - seconds(a));
-    const moved = new Set(long);
     const failed = sorted.filter((test) => this.hasFailed(test));
-    return [...failed, ...long, ...sorted.filter((test) => !moved.has(test) && !this.hasFailed(test))];
+    const passed = sorted.filter((test) => !this.hasFailed(test));
+    const long = passed.filter((test) => seconds(test) >= LONG).sort((a, b) => seconds(b) - seconds(a));
+    const sharing = long.filter(sharesLabels).slice(1);
+    const builder = long.filter(usesShowcase).slice(0, 1);
+    const meanwhile = [];
+    if (builder.length) {
+      let left = SHOWCASE_BUILD * (this.workers - 1);
+      for (const test of [...long, ...passed.filter((one) => seconds(one) < LONG)]) {
+        if (left <= 0) break;
+        if (usesShowcase(test)) continue;
+        meanwhile.push(test);
+        left -= seconds(test);
+      }
+    }
+    return [...new Set([...failed, ...builder, ...meanwhile, ...long.filter((test) => !sharing.includes(test)), ...sharing, ...passed])];
   }
 };
