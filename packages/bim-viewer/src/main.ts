@@ -1,6 +1,6 @@
 /** Development baseline: the in-memory dev sequencer over its own WebSocket. */
 import type { Actor } from "@permitzip/bim-kernel";
-import { SyncClient } from "@permitzip/bim-sync";
+import { isLoopbackHost, SyncClient } from "@permitzip/bim-sync";
 import { startViewer } from "./app";
 
 const params = new URLSearchParams(location.search);
@@ -37,11 +37,12 @@ void startViewer({
     );
     const connect = async () => {
       const proto = location.protocol === "https:" ? "wss" : "ws";
-      socket = new WebSocket(`${proto}://${location.host}/sync`);
+      const url = new URL(`${proto}://${location.host}/sync`);
+      socket = new WebSocket(url);
       socket.binaryType = "arraybuffer";
       socket.addEventListener("open", () => {
         backoff = 500;
-        client.opened(true);
+        client.opened(!isLoopbackHost(url.hostname));
       });
       socket.addEventListener("message", (e) => client.receiveSocket(e.data));
       socket.addEventListener("close", () => {

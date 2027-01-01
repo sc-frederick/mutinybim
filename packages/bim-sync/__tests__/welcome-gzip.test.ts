@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import { gzipSync, gunzipSync } from "node:zlib";
 import { asElementId, asRevision, DEFAULT_SETTINGS, type ModelState } from "@permitzip/bim-kernel";
-import { clientProtocol, InMemoryCommitStore, PROTOCOL_FEATURES, Sequencer, SyncClient, SyncHub, welcomeSender } from "../src";
+import { AgentSession, clientProtocol, InMemoryCommitStore, PROTOCOL_FEATURES, Sequencer, SyncClient, SyncHub, welcomeSender } from "../src";
 import { readWelcomeChunk, WelcomeReads, welcomeChunks } from "../src/welcome-gzip";
 
 const actor = { id: "sam", kind: "human", name: "Sam" } as const;
@@ -291,4 +291,28 @@ test("a forged small trailer cannot bypass the streaming size check", async () =
   const frame = binaryPart("x".repeat(2 * 1024 * 1024), 0, 2);
   new DataView(frame).setUint32(frame.byteLength - 4, 1, true);
   await expect(readWelcomeChunk(frame)).rejects.toThrow();
+});
+
+test.each([
+  ["localhost", false], ["dev.LOCALHOST", false], ["127.0.0.1", false], ["[::1]", false],
+  ["localhost.example.com", true], ["models.example.com", true],
+] as const)("agent hello uses the socket destination %s to choose compression", async (host, gzip) => {
+  let hello = "";
+  const session = await AgentSession.open({
+    url: `ws://${host}:8080/sync`, modelId: model.modelId, actor, token: "test",
+    socketFactory(_url, handlers) {
+      queueMicrotask(() => handlers.onOpen());
+      return {
+        binary: true, close: jest.fn(),
+        send(raw) {
+          hello = raw;
+          queueMicrotask(() => handlers.onMessage(JSON.stringify({ type: "welcome", model })));
+        },
+      };
+    },
+  });
+  try {
+    expect(hello).toContain(PROTOCOL_FEATURES.welcomeParts);
+    expect(hello.includes(PROTOCOL_FEATURES.welcomeGzip)).toBe(gzip);
+  } finally { session.close(); }
 });

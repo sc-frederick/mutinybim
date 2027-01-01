@@ -58,6 +58,11 @@ The kit currently follows the shared package version. There is no scheduled
 
 A client that reads `model:welcome_parts` can also offer `model:welcome_gzip`
 in `hello` when its socket accepts binary messages and it can decode gzip.
+The editor, viewer and built-in agent use text for socket URLs on
+`localhost`, its subdomains, `127.0.0.1` and `[::1]`. The client checks
+the destination hostname because a reverse proxy can make remote clients
+look local to the server.
+
 Each binary message starts with the zero-based part index and part count
 (two unsigned 32-bit integers in network byte order). The rest is one gzip
 member with no optional header fields containing a UTF-8 fragment of

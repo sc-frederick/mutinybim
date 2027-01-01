@@ -8,7 +8,7 @@ import type { WelcomeMessage } from "./protocol";
 import { peerHas, PROTOCOL_FEATURES } from "./protocol-version";
 import { decideWithUpgrades } from "./upgrade-policy";
 import type { CommitOutcome } from "./store";
-import { syncUrlForModel } from "./sync-url";
+import { isLoopbackHost, syncUrlForModel } from "./sync-url";
 
 /**
  * Server-side agent connection to the authority. An agent edits through the
@@ -216,8 +216,9 @@ export class AgentSession {
         // One session per agent run: the run's own earlier edits are not competing intent; another run's are.
         { token: opts.token, modelId: opts.modelId, interest: opts.interest, clientSessionId: `run:${opts.actor.id}`.slice(0, 128) },
       );
-      const socket = factory(syncUrlForModel(opts.url, opts.modelId), {
-        onOpen: () => client.opened(socket.binary),
+      const url = syncUrlForModel(opts.url, opts.modelId);
+      const socket = factory(url, {
+        onOpen: () => client.opened(socket.binary && !isLoopbackHost(new URL(url).hostname)),
         onMessage: (data) => client.receiveSocket(data),
         onBinary: (data) => client.receiveSocket(data),
         onWelcome: (welcome) => client.receiveWelcome(welcome),

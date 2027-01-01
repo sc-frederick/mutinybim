@@ -14,6 +14,7 @@
   "description": "MutinyBIM sync layer: backend-neutral SyncAdapter, commit store contract (lease fencing, idempotency, atomic decide), sequencer, wire protocol, client with heartbeat catch-up. Must not import any host product's code.",
   "exports": {
     ".": "./src/index.ts",
+    "./sync-url": "./src/sync-url.ts",
     "./note-locks": "./src/note-locks.ts",
     "./meetings": "./src/meetings/protocol.ts",
     "./guest-client": "./src/guests/client.ts",

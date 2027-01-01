@@ -15,7 +15,7 @@ function connecting(takesMs: number | null) {
     static readonly OPEN = 1
     readyState = 1
     private readonly heard = new Map<string, (e: object) => void>()
-    constructor() {
+    constructor(readonly url: string) {
       sockets.push(this)
       setTimeout(() => this.emit('open'), 0)
       if (takesMs !== null) setTimeout(() => this.emit('message', { data: '{"type":"welcome"}' }), takesMs)

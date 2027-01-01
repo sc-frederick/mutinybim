@@ -194,3 +194,11 @@ it('ignores a late token from the old authority after switching', async () => {
   await jest.advanceTimersByTimeAsync(0)
   expect(sockets.map(s => s.url)).toEqual(['ws://example.test/new'])
 })
+
+it.each([['localhost', false], ['localhost.example.com', true]] as const)('chooses compression for the socket host %s', async (host, binary) => {
+  const { line } = make()
+  line.authority = { ...authority, url: `ws://${host}:8080/sync` }
+  await line.openSocket()
+  sockets[0]?.emit('open')
+  expect(line.client?.opened).toHaveBeenCalledWith(binary)
+})

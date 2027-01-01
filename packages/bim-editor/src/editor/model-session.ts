@@ -9,6 +9,7 @@
 import { gridArcOf, isReadonlyArray, branchApprovalsOf, coordinationPolicyEquals, coordinationPolicyOf, parseBranchModelId, type BranchApprovals, type CoordinationPolicy, FLEX_DOMAIN, ROUTING_PLUS_EVERY_RUN_FEATURE, branchClosedMessage, collectHeightChange, elementEntries, elementsOfKind, hostName, hostTopMm, openEndsNear, planOrthogonalLRoute, standsOnRow, standsOnWord, type BranchRef, type LegalRunAngles, type PartHost, branchReviewRulesOf, branchReviewRulesEdit, branchReviewRulesWords, sameBranchReviewRules, type BranchReviewRules } from "@permitzip/bim-kernel";
 import type { Actor, BimElement, Command, CommandRequest, Connection, DisplayContext, DuctInsulation, ElementId, FittingChoice, FittingSlot, IntakeChoice, Level, ModelState, ParamDef, ParamValue, PartInstance, PartMount, PartTypeDefinition, PartTypeElement, RouteEndpoint, RouteJoin, RunFitting, RunPoint, RunSegment, RunSize, SelectionScopeKind, SystemKind, Vec2, WorkFrame, ReferenceSnapCandidates } from '@permitzip/bim-kernel'
 import type { DesignLimitSources } from '@permitzip/bim-kernel/policy'
+import { isLoopbackHost } from '@permitzip/bim-sync/sync-url'
 import type { AskChange, AskPlace } from '@permitzip/bim-sync/meetings'
 import { askExample } from './meet/ask-example'
 import type { Shown } from './meet/proposed'
@@ -579,9 +580,7 @@ export const EDIT_NOT_UNDERSTOOD_LOCAL = "The model server needs a restart: it i
 
 /** The refusal for an edit an older model server couldn't read, worded for where the page runs. */
 export function editNotUnderstoodMessage(hostname: string): string {
-  const host = hostname.toLowerCase()
-  const local = host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1' || host === '[::1]'
-  return local ? EDIT_NOT_UNDERSTOOD_LOCAL : EDIT_NOT_UNDERSTOOD
+  return isLoopbackHost(hostname) ? EDIT_NOT_UNDERSTOOD_LOCAL : EDIT_NOT_UNDERSTOOD
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1963,7 +1962,7 @@ export class ModelSession {
       this.reconnectMs = RECONNECT_MIN_MS
       // A new connection answers only what is sent on it (the client resends waiting edits after welcome).
       this.unanswered = []
-      client.opened(true)
+      client.opened(!isLoopbackHost(new URL(socket.url).hostname))
       client.publishPresence({ kind: 'idle' })
     })
     socket.addEventListener('message', (e) => {
