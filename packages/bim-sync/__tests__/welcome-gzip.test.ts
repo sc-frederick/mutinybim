@@ -2,7 +2,7 @@
 import { gzipSync, gunzipSync } from "node:zlib";
 import { asElementId, asRevision, DEFAULT_SETTINGS, type ModelState } from "@permitzip/bim-kernel";
 import { clientProtocol, InMemoryCommitStore, PROTOCOL_FEATURES, Sequencer, SyncClient, SyncHub, welcomeSender } from "../src";
-import { readWelcomeChunk, welcomeChunks } from "../src/welcome-gzip";
+import { readWelcomeChunk, WelcomeReads, welcomeChunks } from "../src/welcome-gzip";
 
 const actor = { id: "sam", kind: "human", name: "Sam" } as const;
 const model: ModelState = {
@@ -211,4 +211,84 @@ test.each(["another member", "padding", "junk", "wrong checksum", "empty"])("rej
   const frame = Uint8Array.from(Buffer.concat([Buffer.alloc(8), bytes, extra]));
   frame[7] = 2;
   await expect(readWelcomeChunk(frame.buffer)).rejects.toThrow();
+});
+
+function binaryPart(text: string, index: number, count: number) {
+  const bytes = gzipSync(text);
+  const frame = new Uint8Array(8 + bytes.length);
+  const header = new DataView(frame.buffer);
+  header.setUint32(0, index);
+  header.setUint32(4, count);
+  frame.set(bytes, 8);
+  return frame.buffer;
+}
+
+test("a busy page starts all available reads before the first returns and joins them in order", async () => {
+  const start = jest.spyOn(WelcomeReads.prototype, "inflate");
+  let release!: (text: string) => void;
+  start.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const order: number[] = [];
+  const client = new SyncClient({ send: jest.fn(), close: jest.fn() }, actor, { onModelArriving: n => order.push(n) });
+  try {
+    client.opened(true);
+    const wanted = { ...model, elements: {} };
+    const raw = JSON.stringify({ type: "welcome", model: wanted });
+    const count = 84;
+    for (let i = 0; i < count; i++) {
+      client.receiveSocket(binaryPart(i === count - 1 ? raw.slice(i) : raw.charAt(i), i, count));
+    }
+    client.receiveSocket("after", () => order.push(2));
+    await Promise.resolve();
+    expect(start).toHaveBeenCalledTimes(count);
+    expect(order).toEqual([]);
+    release(raw.charAt(0));
+    await client["reading"];
+    expect(client.confirmedModel()).toEqual(wanted);
+    expect(order).toEqual([...Array.from({ length: count }, (_, i) => (i + 1) / count), 2]);
+  } finally { client.dispose(); }
+});
+
+test("a later decode failure is observed immediately, even when an old socket's first read is pending", async () => {
+  let release!: (text: string) => void;
+  jest.spyOn(WelcomeReads.prototype, "inflate").mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const close = jest.fn(), progress = jest.fn();
+  const client = new SyncClient({ send: jest.fn(), close }, actor, { onModelArriving: progress });
+  try {
+    client.opened(true);
+    client.receiveSocket(binaryPart("{", 0, 2));
+    client.receiveSocket(new ArrayBuffer(0));
+    const pending = client["reading"];
+    await new Promise<void>(resolve => setImmediate(resolve));
+    client.closed();
+    client.opened(true);
+    release("{");
+    await pending;
+    expect(close).not.toHaveBeenCalled();
+    expect(progress).not.toHaveBeenCalled();
+    expect(client["welcomeParts"]).toBeNull();
+  } finally { client.dispose(); }
+});
+
+test("in-flight and completed out-of-order parts share the assembled model's byte budget", async () => {
+  const reads = new WelcomeReads();
+  const part = binaryPart("a".repeat(1024), 0, 2);
+  const assembled = 512 * 1024 * 1024 - 1500;
+  const first = readWelcomeChunk(part, reads, assembled);
+  await expect(readWelcomeChunk(part, reads, assembled)).rejects.toThrow("Model too large");
+  expect((await first).bytes).toBe(1024);
+});
+
+test.each([undefined, "not json", ""])("legacy settings %p do not prevent opening a model", settings => {
+  const client = new SyncClient({ send: jest.fn(), close: jest.fn() }, actor);
+  try {
+    client.opened();
+    client.receive(JSON.stringify({ type: "welcome", model: { ...model, elements: {}, settings } }));
+    expect(client.confirmedModel()?.modelId).toBe(model.modelId);
+  } finally { client.dispose(); }
+});
+
+test("a forged small trailer cannot bypass the streaming size check", async () => {
+  const frame = binaryPart("x".repeat(2 * 1024 * 1024), 0, 2);
+  new DataView(frame).setUint32(frame.byteLength - 4, 1, true);
+  await expect(readWelcomeChunk(frame)).rejects.toThrow();
 });

@@ -60,9 +60,11 @@ A client that reads `model:welcome_parts` can also offer `model:welcome_gzip`
 in `hello` when its socket accepts binary messages and it can decode gzip.
 Each binary message starts with the zero-based part index and part count
 (two unsigned 32-bit integers in network byte order). The rest is one gzip
-member with no optional header fields containing a UTF-8 fragment of the authorized welcome JSON. Clients
-limit each inflated part to 1 MiB, join the fragments in order and require
-a single welcome. A broken transfer closes the connection.
+member with no optional header fields containing a UTF-8 fragment of
+the authorized welcome JSON. Clients limit each inflated part to 1 MiB.
+They reserve space for pending reads within a 512 MiB transfer budget,
+decode concurrently and join fragments in order. A broken transfer
+closes the connection.
 
 The server sends these messages only for a large welcome. Other messages
 and client requests stay text. A client or host without binary support

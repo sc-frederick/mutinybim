@@ -110,56 +110,79 @@ export function welcomeSender(socket: Socket, plain: (text: string) => void, onS
   };
 }
 
-/** Binary frames can carry only a fragment of a welcome. Bound output as it
- * streams, before allocating a string, and read to EOF for gzip integrity. */
-export async function readWelcomeChunk(data: ArrayBuffer) {
+/** One socket's outstanding work. Charge declared output before starting
+ * each stream and enforce it again on the actual decoded bytes. Completed
+ * parts keep their reservation until the client takes them in wire order. */
+export class WelcomeReads {
+  private pending = 0;
+  private active = 0;
+  private readonly waiting: (() => void)[] = [];
+  private stopped = false;
+
+  cancel(): void { this.stopped = true; }
+
+  release(part: { bytes: number; encoded: number }): void {
+    this.pending -= part.bytes + part.encoded;
+  }
+
+  async inflate(member: Uint8Array<ArrayBuffer>, bytes: number, assembled: number) {
+    this.pending += bytes + member.byteLength;
+    if (assembled + this.pending > 512 * 1024 * 1024) throw new Error("Model too large");
+    // Cap live zlib contexts even for thousands of tiny messages.
+    if (this.active >= 128) await new Promise<void>(resolve => this.waiting.push(resolve));
+    else this.active++;
+    try {
+      if (this.stopped) throw new Error("Model transfer cancelled");
+      return await inflate(member, bytes, () => this.stopped);
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.active--;
+    }
+  }
+}
+
+export async function readWelcomeChunk(data: ArrayBuffer, reads = new WelcomeReads(), assembled = 0) {
   if (data.byteLength <= HEADER || data.byteLength > MAX_PART_BYTES) throw new Error("Invalid model part size");
   const header = new DataView(data);
   const index = header.getUint32(0), count = header.getUint32(4);
   if (index >= count || count > 65536) throw new Error("Invalid model part index");
-  const text = await inflate(new Uint8Array(data, HEADER));
-  return { index, count, text };
-}
-
-async function inflate(member: Uint8Array<ArrayBuffer>) {
-  // The sender emits the fixed ten-byte gzip header without optional fields.
+  const member = new Uint8Array(data, HEADER);
   if (member.length < 20 || member[0] !== 31 || member[1] !== 139 || member[2] !== 8 || member[3] !== 0) {
     throw new Error("Invalid gzip header");
   }
-  if (typeof process !== "undefined" && typeof process.getBuiltinModule === "function") {
-    // Node 22 gunzip and DecompressionStream accept concatenated members.
-    // Stop at the first deflate end marker and verify its exact trailer.
-    const { createInflateRaw, crc32 } = process.getBuiltinModule("node:zlib");
-    const stream = createInflateRaw({ chunkSize: 64 * 1024 });
-    const body = member.subarray(10, -8);
-    const trailer = new DataView(member.buffer, member.byteOffset + member.length - 8);
-    stream.end(body);
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of stream) {
-      if (!Buffer.isBuffer(chunk) || (size += chunk.length) > MAX_PART_BYTES) throw new Error("Invalid model part size");
-      chunks.push(chunk);
-    }
-    const output = Buffer.concat(chunks, size);
-    if (stream.bytesWritten !== body.length || !size || size !== trailer.getUint32(4, true) || crc32(output) !== trailer.getUint32(0, true)) {
-      throw new Error("Invalid gzip trailer");
-    }
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(output);
-  }
-  const reader = new Blob([member]).stream().pipeThrough(new DecompressionStream("gzip")).getReader();
+  const bytes = new DataView(member.buffer, member.byteOffset + member.length - 4).getUint32(0, true);
+  if (!bytes || bytes > MAX_PART_BYTES) throw new Error("Invalid model part size");
+  const text = await reads.inflate(member, bytes, assembled);
+  return { index, count, text, bytes, encoded: member.byteLength };
+}
+
+async function inflate(member: Uint8Array<ArrayBuffer>, expected: number, stopped: () => boolean) {
+  // Feed bounded slices. A forged trailer must not let one write expand an
+  // entire compressed bomb before the first read can check the limit.
+  let at = 0;
+  const source = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    pull(controller) {
+      if (at >= member.length || stopped()) return controller.close();
+      controller.enqueue(member.subarray(at, at + 1024));
+      at += 1024;
+    },
+  });
+  const reader = source.pipeThrough(new DecompressionStream("gzip")).getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let text = "", bytes = 0;
   for (;;) {
     const chunk = await reader.read();
     if (chunk.done) break;
     bytes += chunk.value.byteLength;
-    if (bytes > MAX_PART_BYTES) {
+    if (stopped() || bytes > expected) {
       await reader.cancel();
-      throw new Error("Model part too large");
+      throw new Error("Invalid model part size");
     }
     text += decoder.decode(chunk.value, { stream: true });
   }
-  text += decoder.decode();
-  if (!text) throw new Error("Empty model part");
-  return text;
+  // Node 22 accepts concatenated members. ISIZE describes only the final
+  // member, so a preceding nonempty member cannot pass this check.
+  if (bytes !== expected) throw new Error("Invalid gzip trailer");
+  return text + decoder.decode();
 }

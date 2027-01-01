@@ -8,7 +8,6 @@ import {
   commandSchema,
   draftElements,
   executeCommand,
-  modelEnvelopeSchema,
   parseBranchModelId,
   readModelSettings,
   sha256HexOf,
@@ -33,7 +32,7 @@ import { ASK_SERVER_TYPES, type AskApproval, type AskClientMessage, type AskRepo
 import { ASKS_FEATURE } from "./meetings/ask-protocol";
 import { MEETINGS_FEATURE, meetingServerMessageSchema, type MeetingAct, type MeetingServerMessage } from "./meetings/protocol";
 import { presenceSchema, type ClientMessage, type Presence, type ServerMessage, type WelcomeMessage } from "./protocol";
-import { readWelcomeChunk } from "./welcome-gzip";
+import { readWelcomeChunk, WelcomeReads } from "./welcome-gzip";
 import { clientProtocol, peerHas, PROTOCOL_FEATURES, type Protocol } from "./protocol-version";
 import { commandDigest } from "./command-digest";
 import { decideWithUpgrades, sendsGroundRole } from "./upgrade-policy";
@@ -302,7 +301,14 @@ function withReadableSettings(model: ModelState): ModelState {
 
 const welcomeIdentity = z.looseObject({
   copyGeneration: z.string().uuid().optional(),
-  model: modelEnvelopeSchema,
+  // Legacy settings are read separately by withReadableSettings. Invalid
+  // settings disable length edits but must not prevent opening the model.
+  model: z.looseObject({
+    modelId: z.string(),
+    revision: z.number().int().nonnegative(),
+    elements: z.custom(value => typeof value === "object" && value !== null && !Array.isArray(value)),
+    connections: z.custom(Array.isArray),
+  }),
 });
 
 function isServerMessage(value: unknown): value is ServerMessage {
@@ -392,7 +398,7 @@ export class SyncClient implements SyncAdapter {
   /** When each unanswered edit was first sent (monotonic ms), for commit latency. */
   private readonly sentAt = new Map<string, number>();
   private binary = false;
-  private socketGeneration = 0;
+  private reads = new WelcomeReads();
   private reading: Promise<void> | null = null;
   /** The parts of a large welcome received so far on this connection. */
   private welcomeParts: { count: number; chunks: string[]; length: number } | null = null;
@@ -479,10 +485,9 @@ export class SyncClient implements SyncAdapter {
 
   /** Call when the transport opens (first connect or reconnect). */
   opened(binary = false): void {
-    this.socketGeneration++;
-    this.reading = null;
-    this.binary = binary && typeof DecompressionStream === "function" && typeof Blob !== "undefined"
-      && typeof Blob.prototype.stream === "function" && typeof TextDecoder === "function";
+    this.resetReads();
+    this.binary = binary && typeof DecompressionStream === "function" && typeof ReadableStream === "function"
+      && typeof TextDecoder === "function";
     this.copyGeneration = undefined;
     this.welcomeParts = null;
     this.headChecks = [];
@@ -505,8 +510,7 @@ export class SyncClient implements SyncAdapter {
   }
 
   closed(): void {
-    this.socketGeneration++;
-    this.reading = null;
+    this.resetReads();
     this.copyGeneration = undefined;
     this.welcomeParts = null;
     if (this.heartbeat) clearInterval(this.heartbeat);
@@ -705,13 +709,13 @@ export class SyncClient implements SyncAdapter {
     return welcome;
   }
 
-  private addPart({ count, index, text }: { count: number; index: number; text: string }, pending: SyncClient["welcomeParts"]) {
+  private addPart({ count, index, text }: { count: number; index: number; text: string }, pending: SyncClient["welcomeParts"], bytes?: number) {
     this.welcomeParts = null;
     // Only consecutive parts of the same transfer can complete a welcome.
     const transfer = index === 0 ? { count, chunks: [] as string[], length: 0 } : pending;
     if (!transfer || !Number.isSafeInteger(count) || count < 2 || count !== transfer.count ||
         index !== transfer.chunks.length || typeof text !== "string" || !text.length) return null;
-    transfer.length += text.length;
+    transfer.length += bytes ?? text.length;
     transfer.chunks.push(text);
     if (transfer.chunks.length < count) {
       this.welcomeParts = transfer;
@@ -729,32 +733,43 @@ export class SyncClient implements SyncAdapter {
     return whole;
   }
 
-  /** Pass every frame from one binary-capable socket through here, including
-   * text. Closing or replacing the socket detaches its outstanding reads. */
+  private resetReads(): void {
+    this.reads.cancel();
+    this.reads = new WelcomeReads();
+    this.reading = null;
+  }
+
+  /** Start decoding on arrival. Only assembly and dispatch wait for earlier
+   * messages. Observe each failure immediately, even if the line is replaced. */
   receiveSocket(data: unknown, text: (raw: string) => void = raw => this.receive(raw)): void {
-    const generation = this.socketGeneration;
+    const reads = this.reads;
     const previous = this.reading;
     if (typeof data === "string" && !previous) return text(data);
+    const raw = typeof data === "string" ? data : null;
+    const decoded = this.binary && data instanceof ArrayBuffer
+      ? readWelcomeChunk(data, reads, this.welcomeParts?.length ?? 0).catch((error: unknown) => ({ error }))
+      : null;
     const next = (previous ?? Promise.resolve()).then(async () => {
-      if (generation !== this.socketGeneration) return;
-      if (typeof data === "string") return text(data);
+      if (reads !== this.reads) return;
+      if (raw !== null) return text(raw);
+      const result = await decoded;
+      if (reads !== this.reads) return;
       let part, welcome;
       try {
-        if (!this.binary || !(data instanceof ArrayBuffer)) throw new Error("Unexpected binary message");
-        part = await readWelcomeChunk(data);
-        if (generation !== this.socketGeneration) return;
-        if ((part.index ? this.welcomeParts?.length ?? 0 : 0) + part.text.length > 512 * 1024 * 1024) throw new Error("Model too large");
-        welcome = this.addPart(part, this.welcomeParts);
+        if (!result) throw new Error("Unexpected binary message");
+        if ("error" in result) throw result.error;
+        part = result;
+        reads.release(part);
+        welcome = this.addPart(part, this.welcomeParts, part.bytes);
         if (!welcome && !this.welcomeParts) throw new Error("Invalid model transfer");
       } catch (error) {
-        if (generation !== this.socketGeneration) return;
         console.error("[bim-sync] failed to read the model transfer", error);
-        this.socketGeneration++;
+        this.resetReads();
         this.transport.close();
         return;
       }
       this.events.onModelArriving?.((part.index + 1) / part.count);
-      if (welcome) this.act(welcome);
+      if (welcome && reads === this.reads) this.act(welcome);
     }).catch(error => {
       // Surface listener failures like synchronous WebSocket callbacks. Keep
       // the read queue usable, since another download cannot fix a handler.
@@ -1436,8 +1451,7 @@ export class SyncClient implements SyncAdapter {
   }
 
   dispose(): void {
-    this.socketGeneration++;
-    this.reading = null;
+    this.resetReads();
     this.welcomeParts = null;
     if (this.heartbeat) clearInterval(this.heartbeat);
     if (this.reportTimer) clearInterval(this.reportTimer);
