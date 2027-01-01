@@ -37,9 +37,9 @@ it.each([
 
 it("runs examples-run.test.ts in parts, and whole when it's asked for by name", () => {
   const ofExamples = (files) => files.filter((file) => wholeOf(file) === examples);
-  const eight = parts(examples, 8);
-  expect(ofExamples(listed())).toEqual(eight);
-  expect(ofExamples(listed("--findRelatedTests", "packages/bim-script/src/examples.generated.ts"))).toEqual(eight);
+  const twelve = parts(examples, 12).sort();
+  expect(ofExamples(listed())).toEqual(twelve);
+  expect(ofExamples(listed("--findRelatedTests", "packages/bim-script/src/examples.generated.ts"))).toEqual(twelve);
   expect(listed(examples)).toEqual([examples]);
   expect(listed("--runTestsByPath", examples)).toEqual([examples]);
 }, 120_000);

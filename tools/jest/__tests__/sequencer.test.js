@@ -12,7 +12,7 @@ import Sequencer from "../sequencer.cjs";
 const rootDir = path.resolve(__dirname, "../../..");
 
 const scale = "packages/bim-kernel/__tests__/scale-equivalence.part-1-of-2.test.ts";
-const examples = "packages/bim-mcp/__tests__/examples-run.part-1-of-8.test.ts";
+const examples = "packages/bim-mcp/__tests__/examples-run.part-1-of-12.test.ts";
 const assistant = "apps/mutinybim-web/__tests__/assistant-scripts.part-1-of-3.test.ts";
 const heavy = [scale, examples, assistant];
 const longestFirst = (files) => [...files].sort((a, b) => durations[b] - durations[a]);
