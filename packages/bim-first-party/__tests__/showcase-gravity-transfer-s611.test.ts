@@ -11,6 +11,7 @@ import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { gravityTransferOf, gravityTransferSheetSpec } from "@permitzip/bim-pack-structural";
 import { createShowcaseDemoModel } from "../src/seed/showcase";
 import { GRAVITY_TRANSFER_GROUP, GRAVITY_TRANSFER_IDS, GRAVITY_TRANSFER_SHEET } from "../src/seed/showcase-gravity-transfer";
+import { withoutSheetLabels } from "../testing/showcase";
 
 const model = createShowcaseDemoModel("showcase-s611");
 const ids = GRAVITY_TRANSFER_IDS;
@@ -24,7 +25,7 @@ const read = (m: ModelState) => withModelStatePacks(m, () => gravityTransferOf(m
 const findings = (m: ModelState) => withModelStatePacks(m, () => {
   const engine = new LintEngine();
   engine.build(m, []);
-  return engine.check({ config: DEFAULT_LINT_CONFIG }).filter((f) => f.elementIds.includes(ids.transfer));
+  return engine.check({ config: withoutSheetLabels(DEFAULT_LINT_CONFIG) }).filter((f) => f.elementIds.includes(ids.transfer));
 });
 const lb = (n: number | undefined) => (n ?? 0) / LB;
 

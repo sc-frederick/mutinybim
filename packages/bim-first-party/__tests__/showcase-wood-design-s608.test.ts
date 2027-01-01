@@ -10,6 +10,7 @@ import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { cutList, FRAMING_KEYS, openingOverrideValues, saveWoodDesignCommand, wallFramingOf, WOOD_DESIGN_REVIEW_RULE_ID, woodDesignRecords, woodDesignSheetSpec, woodDesignState } from "@permitzip/bim-pack-structural";
 import { createShowcaseDemoModel } from "../src/seed/showcase";
 import { S608_HEADER_LOADS, S608_STUD_LOADS, WOOD_DESIGN_GROUP, WOOD_DESIGN_IDS, WOOD_DESIGN_SHEET } from "../src/seed/showcase-wood-design";
+import { withoutSheetLabels } from "../testing/showcase";
 
 const model = createShowcaseDemoModel("showcase-s608");
 const ids = WOOD_DESIGN_IDS;
@@ -30,7 +31,7 @@ describe("Showcase S-608: wood header and stud design", () => {
   const findings = (m: ModelState) => withModelStatePacks(m, () => {
     const engine = new LintEngine();
     engine.build(m, []);
-    return engine.check({ config: DEFAULT_LINT_CONFIG }).filter((f) => f.rule === WOOD_DESIGN_REVIEW_RULE_ID && f.elementIds.includes(ids.framing)).map((f) => `${f.severity}: ${f.message}`);
+    return engine.check({ config: withoutSheetLabels(DEFAULT_LINT_CONFIG) }).filter((f) => f.rule === WOOD_DESIGN_REVIEW_RULE_ID && f.elementIds.includes(ids.framing)).map((f) => `${f.severity}: ${f.message}`);
   });
   const edit = (m: ModelState, command: Command): ModelState => {
     // As a current model server takes it.

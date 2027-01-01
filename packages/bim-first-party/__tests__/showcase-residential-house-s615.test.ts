@@ -11,6 +11,7 @@ import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { connectorSetOf, fireBlockingOf, floorFramingOf, framingCutsOf, gravityTransferOf, lateralSheetSpec, lateralSystemOf, roofFramingOf, readWallBracingSettings, wallBracingOf, wallBracingValues, wallFramingOf, woodOrderOf } from "@permitzip/bim-pack-structural";
 import { createShowcaseDemoModel } from "../src/seed/showcase";
 import { HOUSE_IDS, HOUSE_SHEETS, HOUSE_VIEWS, houseFloorFraming, houseTransfer } from "../src/seed/showcase-residential-house";
+import { withoutSheetLabels } from "../testing/showcase";
 
 const model = createShowcaseDemoModel("showcase-s615");
 const ids = HOUSE_IDS;
@@ -101,7 +102,7 @@ describe("Showcase S-615 to S-618: the house", () => {
   });
   it("the full check's only errors are the four things the house leaves to settle", () => {
     const ours = new Set<string>([ids.lateral, ids.connectors, ids.fireBlocking, ids.bracing, ids.transfer, ids.floor, ids.roof, ids.floorFraming, ids.roofFraming, ...ids.wallFraming, ...ids.lower, ...ids.upper, ids.hall]);
-    const found = withModelStatePacks(model, () => { const e = new LintEngine(); e.build(model, []); return e.check({ config: DEFAULT_LINT_CONFIG }).filter((f) => f.severity === "error" && f.elementIds.some((id) => ours.has(id))); });
+    const found = withModelStatePacks(model, () => { const e = new LintEngine(); e.build(model, []); return e.check({ config: withoutSheetLabels(DEFAULT_LINT_CONFIG) }).filter((f) => f.severity === "error" && f.elementIds.some((id) => ours.has(id))); });
     const pairs = (rule: string) => found.filter((f) => f.rule === rule).map((f) => [...f.elementIds].sort().join(" + ")).sort();
     // The drain and the duct cut too much; the girder's ends and the ridge's end posts stand in the end walls' studs and plates.
     expect(pairs("struct.framing_cut_limits")).toEqual([`${ids.floorFraming} + ${ids.runs.duct}-s1`, `${ids.runs.drain}-s1 + ${ids.wallFraming[1]}`]);
@@ -199,7 +200,7 @@ describe("the sheets", () => {
     expect(leaks).toEqual([]);
   });
   it("name a wall line that comes up short, and a missing code record, in the model's own units", () => {
-    const found = (m: ModelState) => { const e = new LintEngine(); e.build(m, []); return e.check({ config: DEFAULT_LINT_CONFIG }).filter((f) => f.rule.startsWith("struct.wall_bracing") && f.elementIds.includes(ids.bracing)); };
+    const found = (m: ModelState) => { const e = new LintEngine(); e.build(m, []); return e.check({ config: withoutSheetLabels(DEFAULT_LINT_CONFIG) }).filter((f) => f.rule.startsWith("struct.wall_bracing") && f.elementIds.includes(ids.bracing)); };
     expect(found(house)).toEqual([]);
     const short = run(house, { type: "set_opening_size", elementIds: [ids.openings.patio], widthMm: 25 * 304.8 } as Command);
     expect(found(short).map((f) => f.message).join()).toMatch(/\d ft/);

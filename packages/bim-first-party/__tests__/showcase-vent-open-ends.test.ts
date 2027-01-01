@@ -12,6 +12,7 @@ import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { analyzeVentLayout } from "@permitzip/bim-pack-plumbing";
 import { createShowcaseDemoModel } from "../src/seed";
 import { VENT_WET_TUB, VENT_CAPPED_LAV, VENT_END_ATTIC, VENT_END_NO_ROOF, VENT_END_ROOM, VENT_OPEN_ENDS_ELEVATION, VENT_OPEN_ENDS_SHEET, VENT_OPEN_ENDS_SYSTEM, ventLinkedRoofRows } from "../src/seed/showcase-vent-open-ends";
+import { withoutSheetLabels } from "../testing/showcase";
 
 describe("Showcase P-119: vents that end open below the roof", () => {
   let m: ModelState;
@@ -30,7 +31,7 @@ describe("Showcase P-119: vents that end open below the roof", () => {
   it("reports the three open vents and the capped one, and nothing else in the Showcase", () => {
     const engine = new LintEngine();
     engine.build(m);
-    const findings = engine.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" } });
+    const findings = engine.check({ config: withoutSheetLabels({ ...DEFAULT_LINT_CONFIG, ruleset: "issue" }) });
     expect(findings.filter((f) => f.rule === "vent-roof-terminal")).toEqual([]);
     const found = findings.filter((f) => f.rule === "vent-roof-review");
     expect(found.map((f) => [f.severity, ...f.elementIds]).sort()).toEqual([["warning", `${VENT_END_ATTIC}-s1`], ["warning", `${VENT_END_ROOM}-s1`], ["warning", `${VENT_END_NO_ROOF}-s1`]]);

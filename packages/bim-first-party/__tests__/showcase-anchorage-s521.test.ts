@@ -14,6 +14,7 @@ import { ANCHOR_GEOMETRY_RULE_ID, ANCHOR_REVIEW_RULE_ID, ANCHOR_ROD_SCHEDULE, BA
 import { createShowcaseDemoModel } from "../src/seed";
 import { ANCHORAGE_CAST_IN, ANCHORAGE_DETAIL_TAGS, ANCHORAGE_DETAIL_VIEW, ANCHORAGE_PLATE_IDS, ANCHORAGE_PLATE_SCHEDULE_VIEW, ANCHORAGE_ROD_SCHEDULE_VIEW, ANCHORAGE_SECTION_VIEW, ANCHORAGE_SHEET, ANCHORAGE_SUPPORT_IDS } from "../src/seed/showcase-anchorage";
 import { PAD_DESIGN_GROUP, PAD_HSS_GROUP } from "../src/seed/showcase-pad-footing";
+import { withoutSheetLabels } from "../testing/showcase";
 
 const IN = 25.4;
 const model: ModelState = createShowcaseDemoModel("showcase-s521");
@@ -109,7 +110,7 @@ it("reports a rod pushed off its plate as an error", () => {
     const after: ModelState = { ...model, elements: { ...model.elements, [bp1]: { ...el, values: { ...el.values, "struct.rod_coordinates": "[[500,0],[-100,0]]", "struct.rod_count": 2 } } } };
     const engine = new LintEngine();
     engine.build(after, []);
-    const errors = engine.check({ config: DEFAULT_LINT_CONFIG }).filter((f) => f.rule === ANCHOR_GEOMETRY_RULE_ID && f.elementIds.includes(bp1));
+    const errors = engine.check({ config: withoutSheetLabels(DEFAULT_LINT_CONFIG) }).filter((f) => f.rule === ANCHOR_GEOMETRY_RULE_ID && f.elementIds.includes(bp1));
     expect(errors.map((f) => f.severity)).toContain("error");
   });
 });

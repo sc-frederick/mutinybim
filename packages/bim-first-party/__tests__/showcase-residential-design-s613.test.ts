@@ -9,7 +9,7 @@ import { withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { buildSheetSceneFor, buildSheetBaseScene, buildViewScene, commandSchema, executeCommand, playCopy, sheetProof, updatePlayCopy, withUpgradePolicy, type BimElement, type Command, type ModelState } from "@permitzip/bim-kernel";
 import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { connectorSetOf, fireBlockingOf, lateralSheetSpec, lateralSystemOf } from "@permitzip/bim-pack-structural";
-import { blocksOver, GUEST_STUDY, guestStudy } from "../testing/showcase";
+import { blocksOver, GUEST_STUDY, guestStudy, withoutSheetLabels } from "../testing/showcase";
 import { RESIDENTIAL_DESIGN_GROUP, RESIDENTIAL_DESIGN_IDS, RESIDENTIAL_DESIGN_SHEETS } from "../src/seed/showcase-residential-design";
 
 const model = guestStudy("showcase-s613", RESIDENTIAL_DESIGN_GROUP);
@@ -83,7 +83,7 @@ describe("Showcase S-613 and S-614", () => {
   });
   it("the full check finds no error in the house", () => {
     const ours = new Set<string>([ids.lateral, ids.connectors, ids.fireBlocking, ids.floorFraming, ids.transfer, ...ids.walls, ...ids.wallFraming]);
-    const found = withModelStatePacks(model, () => { const e = new LintEngine(); e.build(model, []); return e.check({ config: DEFAULT_LINT_CONFIG }).filter((f) => f.elementIds.some((id) => ours.has(id))); });
+    const found = withModelStatePacks(model, () => { const e = new LintEngine(); e.build(model, []); return e.check({ config: withoutSheetLabels(DEFAULT_LINT_CONFIG) }).filter((f) => f.elementIds.some((id) => ours.has(id))); });
     expect(found.filter((f) => f.severity === "error").map((f) => `${f.rule}: ${f.message}`)).toEqual([]);
   });
   it("draws hangers and fire blocks on the Level 2 plans", () => {

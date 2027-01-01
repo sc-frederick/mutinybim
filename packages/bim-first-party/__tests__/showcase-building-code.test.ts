@@ -9,6 +9,7 @@ import { storedViewportOverhangs } from "@permitzip/bim-kernel";
 import { withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { createShowcaseDemoModel } from "../src/seed/showcase";
+import { withoutSheetLabels } from "../testing/showcase";
 
 describe("Showcase A-1080: building code check", () => {
   const model = createShowcaseDemoModel();
@@ -36,7 +37,7 @@ describe("Showcase A-1080: building code check", () => {
     const findings = withModelStatePacks(model, () => {
       const engine = new LintEngine();
       engine.build(model, []);
-      return engine.check({ config: DEFAULT_LINT_CONFIG });
+      return engine.check({ config: withoutSheetLabels(DEFAULT_LINT_CONFIG) });
     }).filter((f) => f.rule.startsWith("architecture.") && f.elementIds.some((id) => String(id).startsWith("a1080-")));
     expect(findings.map((f) => `${f.rule} ${f.severity} ${[...f.elementIds].sort().join(",")}`).sort()).toEqual([
       "architecture.garage_clear_height error a1080-deck-p1,a1080-soffit",

@@ -10,7 +10,7 @@ import { withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { buildSheetSceneFor, buildViewScene, commandSchema, executeCommand, playCopy, sheetProof, withUpgradePolicy, type BimElement, type Command, type ModelState } from "@permitzip/bim-kernel";
 import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { CFS_WALL_CATEGORY, CFS_WALL_CLASS, cfsKeptSearch, cfsSolids, cfsWallOf, compareCfsFraming, cfsWallValues, readCfsWallSettings, wallFramingOf, type CfsWallSettingsInput } from "@permitzip/bim-pack-structural";
-import { blocksOver, GUEST_STUDY, guestStudy } from "../testing/showcase";
+import { blocksOver, GUEST_STUDY, guestStudy, withoutSheetLabels } from "../testing/showcase";
 import { STEEL_FRAMING_GROUP, STEEL_FRAMING_IDS, STEEL_FRAMING_SHEET } from "../src/seed/showcase-steel-framing";
 
 const model = guestStudy("showcase-s631", STEEL_FRAMING_GROUP);
@@ -23,7 +23,7 @@ const run = (m: ModelState, ...cmds: Command[]): ModelState => withUpgradePolicy
   return r.model;
 }, m));
 const steel = (m: ModelState, id: string = south) => withModelStatePacks(m, () => cfsWallOf(m.elements, el(m, id), "imperial")!);
-const lint = (m: ModelState) => withModelStatePacks(m, () => { const e = new LintEngine(); e.build(m, []); return e.check({ config: DEFAULT_LINT_CONFIG }).filter((f) => f.elementIds.some((id) => (ids.steel as readonly string[]).includes(id))); });
+const lint = (m: ModelState) => withModelStatePacks(m, () => { const e = new LintEngine(); e.build(m, []); return e.check({ config: withoutSheetLabels(DEFAULT_LINT_CONFIG) }).filter((f) => f.elementIds.some((id) => (ids.steel as readonly string[]).includes(id))); });
 const change = (m: ModelState, edit: (s: CfsWallSettingsInput) => CfsWallSettingsInput, id: string = south): ModelState => {
   const { settings: s } = readCfsWallSettings(el(m, id));
   const out = cfsWallValues(edit({ wallId: s.wallId!, layout: s.layout!, design: s.design!, products: s.products, ...(s.rollFormer ? { rollFormer: s.rollFormer } : {}), ...(s.fasteners ? { fasteners: s.fasteners } : {}), ...(s.systems ? { systems: s.systems } : {}) }));

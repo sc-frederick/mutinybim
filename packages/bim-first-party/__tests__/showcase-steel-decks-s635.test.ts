@@ -9,7 +9,7 @@ import { withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { buildSheetSceneFor, commandSchema, executeCommand, lineJoinsOf, playCopy, sheetProof, signedPolygonArea, withUpgradePolicy, type BimElement, type Command, type ModelState } from "@permitzip/bim-kernel";
 import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { cfsDeckOf, cfsDeckValues, cfsKeptSearch, compareCfsFraming, readCfsDeckSettings, type CfsFloorSettingsInput } from "@permitzip/bim-pack-structural";
-import { blocksOver, GUEST_STUDY, guestStudy } from "../testing/showcase";
+import { blocksOver, GUEST_STUDY, guestStudy, withoutSheetLabels } from "../testing/showcase";
 import { STEEL_DECK_CHOICES, STEEL_DECKS, STEEL_DECKS_GROUP, STEEL_DECK_SETTINGS, STEEL_DECK_SHEETS, STEEL_TRUSSES } from "../src/seed/showcase-steel-decks";
 
 const model = guestStudy("showcase-s635", STEEL_DECKS_GROUP);
@@ -25,7 +25,7 @@ const deck = (m: ModelState, key: Key) => withModelStatePacks(m, () => cfsDeckOf
 const lint = (m: ModelState) => {
   const mine = new Set<string>(Object.values(STEEL_DECKS).flatMap((d) => [d.host, d.set, ...d.supports]));
   for (const id of STEEL_TRUSSES) mine.add(id);
-  return withModelStatePacks(m, () => { const e = new LintEngine(); e.build(m, []); return e.check({ config: DEFAULT_LINT_CONFIG }).filter((f) => f.elementIds.some((id) => mine.has(id))); });
+  return withModelStatePacks(m, () => { const e = new LintEngine(); e.build(m, []); return e.check({ config: withoutSheetLabels(DEFAULT_LINT_CONFIG) }).filter((f) => f.elementIds.some((id) => mine.has(id))); });
 };
 const without = (id: string) => run(model, { type: "delete_elements", ids: [id], policy: "disconnect" } as Command);
 

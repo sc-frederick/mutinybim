@@ -11,7 +11,7 @@ import { openScheduleWithFallback } from "@permitzip/bim-kernel/schedules";
 import { buildSheetBaseScene, buildViewScene, commandSchema, executeCommand, playCopy, sheetProof, updatePlayCopy, withUpgradePolicy, type BimElement, type Command, type ModelState } from "@permitzip/bim-kernel";
 import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { LATERAL_KEYS, LATERAL_SYSTEM_BODY, lateralReviewValues, lateralSheetSpec, lateralSystemOf, readLateralSettings, lateralSettingValues } from "@permitzip/bim-pack-structural";
-import { GUEST_STUDY, guestStudy } from "../testing/showcase";
+import { GUEST_STUDY, guestStudy, withoutSheetLabels } from "../testing/showcase";
 import { LATERAL_SHOWCASE_GROUP, LATERAL_SHOWCASE_IDS, LATERAL_SHOWCASE_SHEET, showcaseLateralValues } from "../src/seed/showcase-lateral";
 
 const model = guestStudy("showcase-s612", LATERAL_SHOWCASE_GROUP);
@@ -39,7 +39,7 @@ const setValues = (m: ModelState, values: Readonly<Record<string, string | null>
 const findings = (m: ModelState) => withModelStatePacks(m, () => {
   const engine = new LintEngine();
   engine.build(m, []);
-  return engine.check({ config: DEFAULT_LINT_CONFIG }).filter((f) => f.elementIds.includes(ids.system));
+  return engine.check({ config: withoutSheetLabels(DEFAULT_LINT_CONFIG) }).filter((f) => f.elementIds.includes(ids.system));
 });
 const lb = (n: number) => n / LB;
 const errors = (m: ModelState) => read(m).findings.filter((f) => f.severity === "error").map((f) => f.code);

@@ -7,7 +7,7 @@ import { commandSchema, executeCommand, playCopy, sheetProof, withUpgradePolicy,
 import { withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { connectorSetOf, connectorSettingValues, lateralSystemOf, readConnectorSettings, woodDesignRecords, woodDesignState } from "@permitzip/bim-pack-structural";
-import { GUEST_STUDY, guestStudy } from "../testing/showcase";
+import { GUEST_STUDY, guestStudy, withoutSheetLabels } from "../testing/showcase";
 import { RESIDENTIAL_DESIGN_IDS } from "../src/seed/showcase-residential-design";
 import { WOOD_PRODUCTS_GROUP, WOOD_PRODUCTS_IDS as ids, WOOD_PRODUCTS_SHEET, woodProductsCatalogValues, woodProductsJoist } from "../src/seed/showcase-wood-products";
 
@@ -53,7 +53,7 @@ describe("Showcase S-626: wood products and connections", () => {
     ] });
     if ("refused" in encoded) throw new Error(encoded.refused);
     const anchorages = Object.fromEntries(Object.entries(encoded.values).filter(([k]) => k.startsWith("struct.connector_anchorages")));
-    const found = (m: ModelState) => withModelStatePacks(m, () => { const e = new LintEngine(); e.build(m, []); return e.check({ config: DEFAULT_LINT_CONFIG }).filter((f) => f.rule.startsWith("struct.wood_connector_") && f.elementIds.includes(ids.connectors)).map((f) => f.message); });
+    const found = (m: ModelState) => withModelStatePacks(m, () => { const e = new LintEngine(); e.build(m, []); return e.check({ config: withoutSheetLabels(DEFAULT_LINT_CONFIG) }).filter((f) => f.rule.startsWith("struct.wood_connector_") && f.elementIds.includes(ids.connectors)).map((f) => f.message); });
     expect(found(model)).toEqual([]);
     const said = found(run(model, { type: "set_element_values", elementIds: [ids.connectors], values: anchorages } as Command)).join("\n");
     expect(said).toMatch(/Anchors AB1: Concrete breakout in tension is over/);

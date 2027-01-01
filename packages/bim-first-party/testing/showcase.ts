@@ -1,4 +1,5 @@
 import { copyOfShowcase } from "@permitzip/bim-first-party/seed";
+import type { LintConfig } from "@permitzip/bim-lint";
 import { buildSheetSceneFor, commandSchema, executeCommand, UNDERLAY_VECTORS_KIND, underlayVectorsIdOf, withUpgradePolicy, type ModelState } from "@permitzip/bim-kernel";
 
 /** Construct the full campus once per suite, in a hook rather than inside a
@@ -58,4 +59,15 @@ export function blocksOver(model: ModelState, sheetId: string): string[] {
   return boxes.flatMap(([a, p], i) => boxes.slice(i + 1).flatMap(([b, q]) => (
     Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x) > 0.1 && Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y) > 0.1 ? [`${a} and ${b}`] : []
   )));
+}
+
+/**
+ * `config` without the two checks that print every sheet to read its labels. On the Showcase they are most of a full
+ * check's time. Every other check still runs, and neither of these settles or softens another's finding, so the rest
+ * are what a full check gives. For a test that reads only other rules' findings, or only errors: these two warn.
+ * sheet-label-checks.test.ts holds both claims.
+ */
+export const SHEET_LABEL_RULES = ["labels-collide-on-sheet", "label-outside-room"] as const;
+export function withoutSheetLabels(config: LintConfig): LintConfig {
+  return { ...config, disabled_rules: [...config.disabled_rules, ...SHEET_LABEL_RULES] };
 }

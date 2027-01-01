@@ -11,6 +11,7 @@ import { DEFAULT_LINT_CONFIG, LintEngine, type Finding } from "@permitzip/bim-li
 import { LATERAL_BLOCK_DEPENDENCY, lateralSettingValues, lateralSystemOf, readLateralSettings } from "@permitzip/bim-pack-structural";
 import { createShowcaseDemoModel } from "../src/seed/showcase";
 import { LATERAL_SHOWCASE_IDS } from "../src/seed/showcase-lateral";
+import { withoutSheetLabels } from "../testing/showcase";
 
 const model = createShowcaseDemoModel("showcase-s612-live");
 const ids = LATERAL_SHOWCASE_IDS;
@@ -25,7 +26,7 @@ const lateral = (fs: readonly Finding[]) => fs.filter((f) => f.rule.startsWith("
 const fresh = (m: ModelState) => withModelStatePacks(m, () => {
   const engine = new LintEngine();
   engine.build(m, []);
-  return lateral(engine.check({ config: DEFAULT_LINT_CONFIG }));
+  return lateral(engine.check({ config: withoutSheetLabels(DEFAULT_LINT_CONFIG) }));
 });
 const freshCache = new Map<ModelState, readonly string[]>();
 const freshOnce = (m: ModelState) => {

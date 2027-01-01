@@ -12,6 +12,7 @@ import { parts, units } from "@permitzip/bim-script";
 import { nodeManifoldEngine } from "../../bim-geometry/testing/node-manifold";
 import { createShowcaseDemoModel } from "../src/seed";
 import { PARTS_ON_SIDE_3D_VIEW, PARTS_ON_SIDE_HOLLOW, PARTS_ON_SIDE_PANELS, PARTS_ON_SIDE_PANEL_PIPE, PARTS_ON_SIDE_RAFTER, PARTS_ON_SIDE_SECTION_VIEW, PARTS_ON_SIDE_SHEET, PARTS_ON_SIDE_TRANSITION, PARTS_ON_SIDE_TRANSITION_TYPE, PARTS_ON_SIDE_X0, PARTS_ON_SIDE_Y0 } from "../src/seed/showcase-parts-on-side";
+import { withoutSheetLabels } from "../testing/showcase";
 
 const model: ModelState = createShowcaseDemoModel("showcase-g909");
 
@@ -64,7 +65,7 @@ it("turns the pipe out of the corner with a continuous PEX field bend", () => {
 it("reports no clash for the pipe in the L's open corner", () => withSolids(() => {
   const engine = new LintEngine();
   engine.build(model, []);
-  const findings = engine.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" } }).filter((f) => f.rule.startsWith("clash") && f.elementIds.some((id) => id.startsWith("g909-")));
+  const findings = engine.check({ config: withoutSheetLabels({ ...DEFAULT_LINT_CONFIG, ruleset: "issue" }) }).filter((f) => f.rule.startsWith("clash") && f.elementIds.some((id) => id.startsWith("g909-")));
   expect(findings).toEqual([]);
 }), 60_000);
 
@@ -72,7 +73,7 @@ it("reports no clash for the pipe through HB-1's opening, whether or not the sol
   const found = () => {
     const engine = new LintEngine();
     engine.build(model, []);
-    return engine.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" } }).filter((f) => f.rule.startsWith("clash") && f.elementIds.includes(PARTS_ON_SIDE_HOLLOW)).map((f) => f.message);
+    return engine.check({ config: withoutSheetLabels({ ...DEFAULT_LINT_CONFIG, ruleset: "issue" }) }).filter((f) => f.rule.startsWith("clash") && f.elementIds.includes(PARTS_ON_SIDE_HOLLOW)).map((f) => f.message);
   };
   expect(found()).toEqual([]);
   await withSolids(() => expect(found()).toEqual([]));

@@ -14,6 +14,7 @@ import {
   TYPE_EDIT_REACH_CORNICE, TYPE_EDIT_REACH_PERGOLA_TYPE, TYPE_EDIT_REACH_PG1, TYPE_EDIT_REACH_PG2, TYPE_EDIT_REACH_SHEET,
   TYPE_EDIT_REACH_X0, TYPE_EDIT_REACH_Y0,
 } from "../src/seed/showcase-type-edit-reach";
+import { withoutSheetLabels } from "../testing/showcase";
 
 const model: ModelState = createShowcaseDemoModel("showcase-g911");
 const g911 = (ids: readonly string[]) => ids.some((id) => id.startsWith("g911-") || id === TYPE_EDIT_REACH_SHEET);
@@ -40,7 +41,7 @@ it("lowering the type's beam 300 mm puts PG-1's beam in the cornice and leaves P
   expect(saved.changedIds).toEqual([TYPE_EDIT_REACH_PERGOLA_TYPE]);
   const engine = new LintEngine();
   engine.build(saved.model, []);
-  const hits = engine.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "coordination" } }).filter((f) => f.rule === "clash-hard" && g911(f.elementIds));
+  const hits = engine.check({ config: withoutSheetLabels({ ...DEFAULT_LINT_CONFIG, ruleset: "coordination" }) }).filter((f) => f.rule === "clash-hard" && g911(f.elementIds));
   expect(hits.map((f) => [...f.elementIds].sort())).toEqual([[TYPE_EDIT_REACH_CORNICE, TYPE_EDIT_REACH_PG1]]);
 });
 

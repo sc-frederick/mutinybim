@@ -10,6 +10,7 @@ import { LINT_SETTINGS_FIRM_ID, LINT_SETTINGS_PROJECT_ID, type ModelState } from
 import { withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { ALL_RULES, DEFAULT_LINT_CONFIG, LintEngine, activeLintRules, effectiveLintConfig, inspectLintRules, ruleSettingSources, storedRuleOverrides } from "@permitzip/bim-lint";
 import { SHOWCASE_RULE_SETTINGS, createShowcaseDemoModel } from "../src/seed/showcase";
+import { withoutSheetLabels } from "../testing/showcase";
 
 const STALE = "linked-detail-stale";
 const DRIFT = "equipment-requirements-drift";
@@ -18,7 +19,8 @@ function check(model: ModelState) {
   return withModelStatePacks(model, () => {
     const engine = new LintEngine();
     engine.build(model, []);
-    return engine.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "documents" } });
+    // The settings name neither label check (sheet-label-checks.test.ts), so they can't change what those find.
+    return engine.check({ config: withoutSheetLabels({ ...DEFAULT_LINT_CONFIG, ruleset: "documents" }) });
   });
 }
 

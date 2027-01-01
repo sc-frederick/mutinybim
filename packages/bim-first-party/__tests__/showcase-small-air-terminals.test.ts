@@ -20,6 +20,7 @@ import {
   SMALL_AIR_TERMINALS_SCHEMATIC,
   SMALL_AIR_TERMINALS_SHEET,
 } from "../src/seed/showcase-small-air-terminals";
+import { withoutSheetLabels } from "../testing/showcase";
 
 describe("Showcase M-403: small air terminals, exterior wall caps and intake hood", () => {
   const m = createShowcaseDemoModel();
@@ -74,7 +75,7 @@ describe("Showcase M-403: small air terminals, exterior wall caps and intake hoo
   it("each cap, hood and the register passes its wall through the opening cut for it: no hard clash", () => {
     const engine = new LintEngine();
     engine.build(m);
-    const found = engine.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" } }).filter((f) => f.elementIds.some((id) => id.startsWith("m403-")));
+    const found = engine.check({ config: withoutSheetLabels({ ...DEFAULT_LINT_CONFIG, ruleset: "issue" }) }).filter((f) => f.elementIds.some((id) => id.startsWith("m403-")));
     expect(found.filter((f) => f.rule === "clash-hard").map((f) => f.message)).toEqual([]);
     for (const id of ["m403-wo-1", "m403-wo-2", "m403-wo-3", "m403-wo-4"]) expect(m.elements[id]).toMatchObject({ kind: "opening" });
   });
