@@ -20,6 +20,7 @@ import { HSS_TUBE_IDS } from "../src/seed/showcase-hss-tubes";
 import { SHELL_CROSSINGS_IDS } from "../src/seed/showcase-shell-crossings";
 import { STUD_SPACE_IDS } from "../src/seed/showcase-stud-space";
 import { POST_ON_BEAM_CALC_BLOCK, POST_ON_BEAM_IDS, POST_ON_BEAM_SCHEDULE, POST_ON_BEAM_SHEET } from "../src/seed/showcase-post-on-beam";
+import { checkAsBuilt } from "../testing/showcase";
 
 const model: ModelState = createShowcaseDemoModel("showcase-s508");
 const options = { config: DEFAULT_LINT_CONFIG, onlyRules: ["struct.footing_unsupported", "struct.column_on_beam"] };
@@ -40,7 +41,7 @@ it("reports the one post on a beam and preserves the eighteen unsupported column
       ["struct.column_on_beam", "warning", "TP-9 stands on TB-1; check the transfer beam and bearing seat"],
     ]);
     const mine = new Set<string>(Object.values(POST_ON_BEAM_IDS).flat());
-    expect(engine.check({ config: DEFAULT_LINT_CONFIG }).filter((f) => f.rule !== "struct.column_on_beam" && f.elementIds.some((id) => mine.has(id))).map((f) => f.message)).toEqual([]);
+    expect(checkAsBuilt(engine, { config: DEFAULT_LINT_CONFIG }).filter((f) => f.rule !== "struct.column_on_beam" && f.elementIds.some((id) => mine.has(id))).map((f) => f.message)).toEqual([]);
   });
 });
 

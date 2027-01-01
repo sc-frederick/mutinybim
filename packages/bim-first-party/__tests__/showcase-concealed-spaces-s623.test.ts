@@ -8,7 +8,7 @@ import { withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { buildSheetSceneFor, commandSchema, executeCommand, playCopy, sceneToSvg, sheetProof, withUpgradePolicy, type Command, type ModelState } from "@permitzip/bim-kernel";
 import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { fireBlockingOf } from "@permitzip/bim-pack-structural";
-import { GUEST_STUDY, guestStudy } from "../testing/showcase";
+import { GUEST_STUDY, checkAsBuilt, checkEdited, guestStudy } from "../testing/showcase";
 import { CONCEALED_SPACES_GROUP, CONCEALED_SPACES_IDS as ids, CONCEALED_SPACES_SHEET, concealedSpacesValues } from "../src/seed/showcase-concealed-spaces";
 
 const model = guestStudy("showcase-s623", CONCEALED_SPACES_GROUP);
@@ -18,7 +18,7 @@ const run = (m: ModelState, ...cmds: Command[]): ModelState => withUpgradePolicy
   return r.model;
 }, m));
 const read = (m: ModelState) => withModelStatePacks(m, () => fireBlockingOf(m.elements, m.elements[ids.fireBlocking]!)!);
-const lint = (m: ModelState) => withModelStatePacks(m, () => { const e = new LintEngine(); e.build(m, []); return e.check({ config: DEFAULT_LINT_CONFIG }); }).filter((f) => f.elementIds.includes(ids.fireBlocking));
+const lint = (m: ModelState) => withModelStatePacks(m, () => { const e = new LintEngine(); e.build(m, []); return m === model ? checkAsBuilt(e, { config: DEFAULT_LINT_CONFIG }) : checkEdited(e, { config: DEFAULT_LINT_CONFIG }, CONCEALED_SPACES_SHEET); }).filter((f) => f.elementIds.includes(ids.fireBlocking));
 
 describe("Showcase S-623: concealed spaces", () => {
   it("closes every space it states, each with its own kind of closure", () => {

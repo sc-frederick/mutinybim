@@ -12,7 +12,7 @@ import { parts, units } from "@permitzip/bim-script";
 import { nodeManifoldEngine } from "../../bim-geometry/testing/node-manifold";
 import { createShowcaseDemoModel } from "../src/seed";
 import { PARTS_ON_SIDE_3D_VIEW, PARTS_ON_SIDE_HOLLOW, PARTS_ON_SIDE_PANELS, PARTS_ON_SIDE_PANEL_PIPE, PARTS_ON_SIDE_RAFTER, PARTS_ON_SIDE_SECTION_VIEW, PARTS_ON_SIDE_SHEET, PARTS_ON_SIDE_TRANSITION, PARTS_ON_SIDE_TRANSITION_TYPE, PARTS_ON_SIDE_X0, PARTS_ON_SIDE_Y0 } from "../src/seed/showcase-parts-on-side";
-import { withoutSheetLabels } from "../testing/showcase";
+import { checkAsBuilt, withoutSheetLabels } from "../testing/showcase";
 
 const model: ModelState = createShowcaseDemoModel("showcase-g909");
 
@@ -181,7 +181,7 @@ it("adds no model problems: no lint finding on any G-909 element or the sheet, a
   const engine = new LintEngine();
   engine.build(model, []);
   const g909 = (ids: readonly string[]) => ids.some((id) => id.startsWith("g909-") || id === PARTS_ON_SIDE_SHEET || id === PARTS_ON_SIDE_RAFTER);
-  const findings = engine.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" }, projectName: "Showcase" }).filter((f) => g909(f.elementIds));
+  const findings = checkAsBuilt(engine, { config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" }, projectName: "Showcase" }).filter((f) => g909(f.elementIds));
   expect(findings.map((f) => `${f.rule}: ${f.message}`)).toEqual([]);
   expect(validateModel(model).filter((i) => g909(i.elementIds ?? []))).toEqual([]);
 }), 60_000);

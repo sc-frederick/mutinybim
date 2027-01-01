@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { wholeOf } = require("./parts.cjs").default;
+const sharedBuild = require("./shared-build.cjs").default;
 
 const hasDom = typeof window !== "undefined";
 let cleanup = () => {};
@@ -36,6 +37,9 @@ afterEach(() => {
     console.error("[jest setup] clearAllTimers failed", err);
   }
 });
+
+// A slow result several test files need, worked out by the first to ask. It's stored as JSON, so every file reads its own copy.
+globalThis.oncePerRun = (name, make) => JSON.parse(sharedBuild(path.join(process.env.MUTINYBIM_JEST_RUN_FOLDER, name), (file) => fs.writeFileSync(file, JSON.stringify(make()))).toString("utf8"));
 
 // The first createShowcaseDemoModel() of a run builds the Showcase; the rest get exact copies of it.
 require("./shared-showcase.js");

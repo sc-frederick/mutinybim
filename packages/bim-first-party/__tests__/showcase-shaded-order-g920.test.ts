@@ -5,6 +5,7 @@ import { buildSheetSceneFor, buildViewScene, cameraFrame, elementsAabb, modelToP
 import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { createShowcaseDemoModel } from "../src/seed";
 import { SHADED_ORDER_FLOOR, SHADED_ORDER_SHEET, SHADED_ORDER_VIEWS } from "../src/seed/showcase-shaded-order";
+import { checkAsBuilt } from "../testing/showcase";
 
 const model = createShowcaseDemoModel("showcase-g920");
 const MATS = ["g920-mat-1", "g920-mat-2", "g920-mat-3"];
@@ -45,7 +46,7 @@ it("holds both views and the note, with nothing to fix on the sheet or in its pa
   const engine = new LintEngine();
   engine.build(model, []);
   const mine = (ids: readonly string[]) => ids.some((id) => id.startsWith("g920-") || id === SHADED_ORDER_SHEET);
-  const findings = engine.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" }, projectName: "Showcase" })
+  const findings = checkAsBuilt(engine, { config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" }, projectName: "Showcase" })
     // One finding lists every Showcase floor outside the lot, demonstration floors included.
     .filter((f) => f.rule !== "civil.setback_encroachment" && mine(f.elementIds));
   expect(findings.map((f) => `${f.rule}: ${f.message}`)).toEqual([]);

@@ -28,6 +28,7 @@ import {
   WALL_OPENINGS_SHEET,
   WALL_OPENINGS_WALL,
 } from "../src/seed/showcase-wall-openings";
+import { checkAsBuilt } from "../testing/showcase";
 
 describe("Showcase M-211: ducts through wall openings", () => {
   let m: ModelState;
@@ -37,7 +38,7 @@ describe("Showcase M-211: ducts through wall openings", () => {
     m = createShowcaseDemoModel();
     const engine = new LintEngine();
     engine.build(m);
-    found = engine.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" } }).filter((f) => f.elementIds.some((id) => id.startsWith("m211-")));
+    found = checkAsBuilt(engine, { config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" } }).filter((f) => f.elementIds.some((id) => id.startsWith("m211-")));
   });
 
   it("lists each duct as a penetration at its opening, not a hard clash with the layered wall", () => {

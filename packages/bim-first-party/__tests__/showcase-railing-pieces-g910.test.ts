@@ -9,6 +9,7 @@ import { buildSheetSceneFor, buildViewScene, elementsAabb, LEGACY_PART_GEOMETRY_
 import { LintEngine, DEFAULT_LINT_CONFIG } from "@permitzip/bim-lint";
 import { createShowcaseDemoModel, showcaseInUnits } from "../src/seed";
 import { RAILING_PIECES_RAMP_SECTION_VIEW, RAILING_PIECES_SHEET, RAILING_PIECES_X0, RAILING_PIECES_Y0 } from "../src/seed/showcase-railing-pieces";
+import { checkAsBuilt } from "../testing/showcase";
 
 const model: ModelState = createShowcaseDemoModel("showcase-g910");
 const solidsOf = (id: string) => {
@@ -77,7 +78,7 @@ it("adds no model problems: no lint finding on any G-910 element or the sheet, a
   const engine = new LintEngine();
   engine.build(model, []);
   const g910 = (ids: readonly string[]) => ids.some((id) => id.startsWith("g910-") || id === RAILING_PIECES_SHEET);
-  const findings = engine.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" }, projectName: "Showcase" }).filter((f) => g910(f.elementIds));
+  const findings = checkAsBuilt(engine, { config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" }, projectName: "Showcase" }).filter((f) => g910(f.elementIds));
   expect(findings.map((f) => `${f.rule}: ${f.message}`)).toEqual([]);
   expect(validateModel(model).filter((i) => g910(i.elementIds ?? []))).toEqual([]);
 });

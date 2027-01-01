@@ -12,13 +12,14 @@ import { ANALYTICAL_STAND_IN_KEY, analyticalSourceOf, buildSheetSceneFor, execut
 import { LintEngine, DEFAULT_LINT_CONFIG } from "@permitzip/bim-lint";
 import { createShowcaseDemoModel } from "../src/seed";
 import { THERMAL_SHELL_LINK, THERMAL_SHELL_LINKED_ROOMS, THERMAL_SHELL_POST, THERMAL_SHELL_SHEET, THERMAL_SHELL_X0, THERMAL_SHELL_Y0, showcaseThermalShellPlan, showcaseThermalShellRooms } from "../src/seed/showcase-thermal-shell";
+import { checkAsBuilt, withoutSheetLabels } from "../testing/showcase";
 
 const model: ModelState = createShowcaseDemoModel("showcase-m307");
 const mine = (id: string): boolean => id.startsWith("m307-");
 const findingsOf = (m: ModelState) => {
   const engine = new LintEngine();
   engine.build(m, []);
-  return engine.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" }, projectName: "Showcase" });
+  return (m === model ? checkAsBuilt(engine, { config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" }, projectName: "Showcase" }) : engine.check({ config: withoutSheetLabels({ ...DEFAULT_LINT_CONFIG, ruleset: "issue" }), projectName: "Showcase" }));
 };
 const findings = findingsOf(model);
 

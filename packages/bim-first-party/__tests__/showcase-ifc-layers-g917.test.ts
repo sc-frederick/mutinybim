@@ -10,6 +10,7 @@ import { IMPORTED_MATERIAL_COLOR, buildSheetSceneFor, buildViewScene, layerSetOf
 import { LintEngine, DEFAULT_LINT_CONFIG } from "@permitzip/bim-lint";
 import { createShowcaseDemoModel } from "../src/seed";
 import { IFC_LAYERS_3D_VIEW, IFC_LAYERS_PLAN_VIEW, IFC_LAYERS_SECTION_VIEW, IFC_LAYERS_SHEET, IFC_LAYERS_SLAB_FILL_VIEW, IFC_LAYERS_WALL_FILL_VIEW, IFC_LAYERS_X0, IFC_LAYERS_Y0, landIfcLayers } from "../src/seed/showcase-ifc-layers";
+import { checkAsBuilt } from "../testing/showcase";
 
 const model: ModelState = createShowcaseDemoModel("showcase-g917");
 const el = (id: string): BimElement => {
@@ -114,7 +115,7 @@ it("adds no model problems: no lint finding on any G-917 element or the sheet, a
   // The campus setback finding lists every far-off witness footprint; it is not about these elements. An imported
   // slab lands without a level placement (as every IFC slab does today, unchanged here), so the guard check says it
   // could not measure it: a note that it wasn't checked, not a problem found.
-  const findings = engine.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" }, projectName: "Showcase" })
+  const findings = checkAsBuilt(engine, { config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" }, projectName: "Showcase" })
     .filter((f) => f.rule !== "civil.setback_encroachment" && !(f.rule === "architecture.building_code_unverified" && /^Guards not checked on imp\.g917\.g917-s1: it has no level/.test(f.message)))
     .filter((f) => g917(f.elementIds));
   expect(findings.map((f) => `${f.rule}: ${f.message}`)).toEqual([]);

@@ -11,6 +11,7 @@ import { asStair, stairGeometry, stairLayout } from "@permitzip/bim-pack-archite
 import { createShowcaseDemoModel } from "../src/seed/showcase";
 import { GIVEN_STAIR } from "../src/seed/showcase-stair-given-sizes";
 import { isShowcaseStudyGroup } from "../src/seed/showcase-takeoff";
+import { checkAsBuilt } from "../testing/showcase";
 
 const IN = 25.4;
 
@@ -61,7 +62,7 @@ describe("Showcase A-1118: an existing stair as measured", () => {
     const findings = withModelStatePacks(model, () => {
       const engine = new LintEngine();
       engine.build(model, []);
-      return engine.check({ config: DEFAULT_LINT_CONFIG });
+      return checkAsBuilt(engine, { config: DEFAULT_LINT_CONFIG });
     }).filter((f) => f.severity !== "info" && f.elementIds.some((id) => String(id) === GIVEN_STAIR));
     expect(findings.map((f) => `${f.rule} ${f.subject}`).sort()).toEqual(["architecture.stair_riser_tread flight 1", "architecture.stair_riser_tread flight 2"]);
   });

@@ -10,6 +10,7 @@ import { serviceContactsOf } from "@permitzip/bim-pack-structural";
 import { defineScript, runScript, sliceModel, structural, units, type NetworkRouteSuggestions } from "@permitzip/bim-script";
 import { createShowcaseDemoModel } from "../src/seed/showcase";
 import { S649_CLEARANCE_IN, S649_STEPS, SERVICE_NETWORKS_IDS as ids, SERVICE_NETWORKS_SHEET, SERVICE_SHAPES_SHEET } from "../src/seed/showcase-service-networks";
+import { checkAsBuilt } from "../testing/showcase";
 
 const model = createShowcaseDemoModel("showcase-s649");
 const hosts: readonly string[] = [...ids.floors, ids.studs, ids.studWall];
@@ -44,7 +45,7 @@ describe("Showcase S-649 and S-650", () => {
   it("reads the I-joists by their outline and the wall by its studs, each once", () => {
     expect(worst(ids.floors[2])).toEqual({ [ids.shapes.flange]: "prohibited_cut", [ids.shapes.duct]: "permitted", [ids.shapes.conduit]: "clearance" });
     expect(worst(ids.studs)).toEqual({ [ids.shapes.large]: "prohibited_cut", [ids.shapes.small]: "permitted" });
-    const found = withModelStatePacks(model, () => { const e = new LintEngine(); e.build(model, []); return e.check({ config: DEFAULT_LINT_CONFIG }); })
+    const found = withModelStatePacks(model, () => { const e = new LintEngine(); e.build(model, []); return checkAsBuilt(e, { config: DEFAULT_LINT_CONFIG }); })
       .filter((f) => f.elementIds.some((id) => hosts.includes(id)) && f.elementIds.some((id) => /^s6(?:49|50)-.*-[sf]\d+$/.test(id)));
     // The way was asked for 1/2 in clear, and the clash check's own clearance is more. The drain's cut joists and those that only need a shield plate are different joists.
     expect(found.map((f) => `${f.rule} ${f.elementIds.find((id) => !hosts.includes(id))?.replace(/-[sf]\d+$/, "")}`).sort()).toEqual([

@@ -8,7 +8,7 @@ import { withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { commandSchema, executeCommand, playCopy, sheetProof, withUpgradePolicy, type Command, type ModelState } from "@permitzip/bim-kernel";
 import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { FND_KEYS, FND_THICKNESS_KEY, readWallBracingSettings, WALL_BRACING_PLAN_GRAPHICS, WALL_BRACING_SHEET_ID, wallBracingOf, wallBracingSheetSpec, wallBracingValues, type PanelConstruction, type WallBracingLine } from "@permitzip/bim-pack-structural";
-import { GUEST_STUDY, guestStudy } from "../testing/showcase";
+import { GUEST_STUDY, checkAsBuilt, checkEdited, guestStudy } from "../testing/showcase";
 import { PORTAL_FRAMES_GROUP, PORTAL_FRAMES_IDS as ids, PORTAL_FRAMES_SHEET } from "../src/seed/showcase-portal-frames";
 
 const model = guestStudy("showcase-s622", PORTAL_FRAMES_GROUP);
@@ -39,7 +39,7 @@ describe("Showcase S-622: portal frames", () => {
     expect(read(model).findings.filter((f) => f.severity !== "info").map((f) => [f.line, f.code, f.message])).toEqual([["1", "panel-details", expect.stringMatching(/doesn't count as built. anchor in the concrete: unresolved: no calculation is named/)]]);
     expect(line(model, "1")).toMatchObject({ status: "ok", providedFt: expect.closeTo(14, 6) });
     expect(line(model, "1").panels.map((p) => [p.method, p.counted, p.checks.filter((c) => c.status !== "met").map((c) => c.key)])).toEqual([["WSP", true, expect.anything()], ["ABW", false, ["anchor"]]]);
-    const found = withModelStatePacks(model, () => { const e = new LintEngine(); e.build(model, []); return e.check({ config: DEFAULT_LINT_CONFIG }); }).filter((f) => f.elementIds.includes(ids.bracing));
+    const found = withModelStatePacks(model, () => { const e = new LintEngine(); e.build(model, []); return checkAsBuilt(e, { config: DEFAULT_LINT_CONFIG }); }).filter((f) => f.elementIds.includes(ids.bracing));
     expect(found.map((f) => f.message).join()).toMatch(/anchor in the concrete/);
     // Name its calculation and the panel counts as 48 in.
     const fixed = restate((l) => l, {}, (c) => (c.id === "NO-ANCHOR" ? { ...c, details: { ...c.details, holdDowns: { ...c.details!.holdDowns!, anchor: { allowableLb: 1900, calcEdgeIn: 5, calcEmbedIn: 8, edgeIn: 5, embedIn: 8, source: "test" } } } } : c));
@@ -73,7 +73,7 @@ describe("Showcase S-622: portal frames", () => {
   it("widening the door past what the strap was read for stops the piers counting, and the model check says so", () => {
     const wide = run(model, { type: "set_opening_size", elementIds: [ids.openings.garage], widthMm: 17 * 304.8 } as Command);
     expect(codes(wide, "A")).toEqual(["alternate-limit", "no-panels", "short"]);
-    const found = withModelStatePacks(wide, () => { const e = new LintEngine(); e.build(wide, []); return e.check({ config: DEFAULT_LINT_CONFIG }); }).filter((f) => f.elementIds.includes(ids.bracing));
+    const found = withModelStatePacks(wide, () => { const e = new LintEngine(); e.build(wide, []); return checkEdited(e, { config: DEFAULT_LINT_CONFIG }, PORTAL_FRAMES_SHEET); }).filter((f) => f.elementIds.includes(ids.bracing));
     expect(found.map((f) => f.message).join()).toMatch(/strap was read for an opening of 16/);
   });
   it("a pier stops counting when an item of its figure is short or not stated, and the model check names the item", () => {
@@ -82,7 +82,7 @@ describe("Showcase S-622: portal frames", () => {
     expect(line(shallow, "A").panels.map((p) => [p.counted, p.standing.geometry, p.standing.detailing, p.standing.capacity])).toEqual([[false, "checked", "fails", "checked"], [false, "checked", "fails", "checked"]]);
     const unbolted = restate((l) => l, {}, ({ bolts: _b, ...c }) => c);
     expect([line(unbolted, "A").status, line(unbolted, "2").status, line(unbolted, "2").panels[0]!.standing.detailing]).toEqual(["short", "short", "not_verified"]);
-    const found = withModelStatePacks(shallow, () => { const e = new LintEngine(); e.build(shallow, []); return e.check({ config: DEFAULT_LINT_CONFIG }); }).filter((f) => f.elementIds.includes(ids.bracing));
+    const found = withModelStatePacks(shallow, () => { const e = new LintEngine(); e.build(shallow, []); return checkEdited(e, { config: DEFAULT_LINT_CONFIG }, PORTAL_FRAMES_SHEET); }).filter((f) => f.elementIds.includes(ids.bracing));
     expect(found.map((f) => f.message).join()).toMatch(/3 x 9.25 in/);
   });
   it("the front elevation draws each panel, its hold-downs, straps and bolt, and drops them when the pier stops counting", () => {

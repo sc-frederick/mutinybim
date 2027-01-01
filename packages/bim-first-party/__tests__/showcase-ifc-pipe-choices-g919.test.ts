@@ -10,6 +10,7 @@ import { buildSheetSceneFor, sheetDrawingArea, sheetProof, validateModel, type M
 import { LintEngine, DEFAULT_LINT_CONFIG } from "@permitzip/bim-lint";
 import { createShowcaseDemoModel } from "../src/seed";
 import { IFC_PIPE_CHOICES_SHEET, IFC_PIPE_CHOICES_X0, IFC_PIPE_CHOICES_Y0, landIfcPipeChoices } from "../src/seed/showcase-ifc-pipe-choices";
+import { checkAsBuilt } from "../testing/showcase";
 
 const model: ModelState = createShowcaseDemoModel("showcase-g919");
 const run = (id: string): RunSegment => {
@@ -61,7 +62,7 @@ it("adds no model problems but the open ends of its five pipes, and nothing inva
   const engine = new LintEngine();
   engine.build(model, []);
   const g919 = (ids: readonly string[]) => ids.some(isG919);
-  const findings = engine.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" }, projectName: "Showcase" })
+  const findings = checkAsBuilt(engine, { config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" }, projectName: "Showcase" })
     .filter((f) => f.rule !== "civil.setback_encroachment")
     .filter((f) => g919(f.elementIds));
   // Three pipes standing alone and two joined only to each other, as the file draws them: their open ends are a true finding, and the only one.

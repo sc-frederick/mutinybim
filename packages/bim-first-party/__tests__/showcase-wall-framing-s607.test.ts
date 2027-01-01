@@ -10,6 +10,7 @@ import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { cutList, FRAMING_KEYS, WALL_FRAMING_ERRORS_RULE_ID, WALL_FRAMING_REVIEW_RULE_ID, wallFramingOf } from "@permitzip/bim-pack-structural";
 import { createShowcaseDemoModel } from "../src/seed/showcase";
 import { WALL_FRAMING_GROUP, WALL_FRAMING_IDS, WALL_FRAMING_SHEET, WALL_FRAMING_TEMPLATE, WALL_FRAMING_VIEWS } from "../src/seed/showcase-wall-framing";
+import { checkAsBuilt, checkEdited } from "../testing/showcase";
 
 const model = createShowcaseDemoModel("showcase-s607");
 
@@ -43,7 +44,7 @@ describe("Showcase S-607: wood wall framing", () => {
     const engine = new LintEngine();
     engine.build(m, []);
     const mine = new Set<string>(WALL_FRAMING_IDS.framing);
-    return engine.check({ config: DEFAULT_LINT_CONFIG }).filter((f) => f.elementIds.some((id) => mine.has(id)));
+    return (m === model ? checkAsBuilt(engine, { config: DEFAULT_LINT_CONFIG }) : checkEdited(engine, { config: DEFAULT_LINT_CONFIG }, WALL_FRAMING_SHEET)).filter((f) => f.elementIds.some((id) => mine.has(id)));
   });
 
   it("the checks find nothing on the sheet's complete framing", () => {

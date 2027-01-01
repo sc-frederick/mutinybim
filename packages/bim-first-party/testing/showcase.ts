@@ -1,5 +1,5 @@
-import { copyOfShowcase } from "@permitzip/bim-first-party/seed";
-import type { LintConfig } from "@permitzip/bim-lint";
+import { copyOfShowcase, createShowcaseDemoModel } from "@permitzip/bim-first-party/seed";
+import { DEFAULT_LINT_CONFIG, LintEngine, type Finding, type LintConfig, type LintRunOptions } from "@permitzip/bim-lint";
 import { buildSheetSceneFor, commandSchema, executeCommand, UNDERLAY_VECTORS_KIND, underlayVectorsIdOf, withUpgradePolicy, type ModelState } from "@permitzip/bim-kernel";
 
 /** Construct the full campus once per suite, in a hook rather than inside a
@@ -70,4 +70,28 @@ export function blocksOver(model: ModelState, sheetId: string): string[] {
 export const SHEET_LABEL_RULES = ["labels-collide-on-sheet", "label-outside-room"] as const;
 export function withoutSheetLabels(config: LintConfig): LintConfig {
   return { ...config, disabled_rules: [...config.disabled_rules, ...SHEET_LABEL_RULES] };
+}
+
+declare global {
+  /** `make()`, worked out by the first test file of a Jest run to ask for `name` and read by the others. Set by tools/jest/setup.cjs. */
+  var oncePerRun: <T>(name: string, make: () => T) => T;
+}
+
+/** What the two label checks find on the Showcase as built. Worked out once per Jest run, because it prints every sheet. */
+export function showcaseLabelFindings(): readonly Finding[] {
+  return globalThis.oncePerRun("label-findings", () => {
+    const engine = new LintEngine();
+    engine.build(createShowcaseDemoModel(), []);
+    return engine.check({ config: DEFAULT_LINT_CONFIG, onlyRules: SHEET_LABEL_RULES, projectName: "Showcase" });
+  });
+}
+
+/** A full check by an engine that has read the Showcase as built. A changed model needs `checkEdited`. */
+export function checkAsBuilt(engine: LintEngine, options: LintRunOptions): Finding[] {
+  return [...engine.check({ ...options, config: withoutSheetLabels(options.config) }), ...showcaseLabelFindings()];
+}
+
+/** A full check by an engine that has read a changed Showcase, except that only `sheetId` is printed to read its labels. */
+export function checkEdited(engine: LintEngine, options: LintRunOptions, sheetId: string): Finding[] {
+  return [...engine.check({ ...options, config: withoutSheetLabels(options.config) }), ...engine.check({ ...options, onlyRules: SHEET_LABEL_RULES, ids: [sheetId] })];
 }

@@ -79,3 +79,12 @@ it("hands each reader the original bytes without running another builder", () =>
   expect(build).toHaveBeenCalledTimes(1);
   expect(fs.readdirSync(folder)).toEqual(["showcase"]);
 });
+
+it("gives test files a result worked out once per run, each its own copy", () => {
+  const make = jest.fn(() => [{ rule: "labels-collide-on-sheet" }]);
+  const name = `once-per-run-test-${process.pid}`;
+  const [first, second] = [globalThis.oncePerRun(name, make), globalThis.oncePerRun(name, make)];
+  expect(make).toHaveBeenCalledTimes(1);
+  expect(second).toEqual([{ rule: "labels-collide-on-sheet" }]);
+  expect(second).not.toBe(first);
+});

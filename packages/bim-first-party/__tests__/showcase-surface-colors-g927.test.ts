@@ -5,6 +5,7 @@ import { buildSheetSceneFor, buildViewScene, sheetProof, validateModel, type Pri
 import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { createShowcaseDemoModel } from "../src/seed";
 import { SURFACE_COLORS_SHEET } from "../src/seed/showcase-surface-colors";
+import { checkAsBuilt } from "../testing/showcase";
 
 const model = createShowcaseDemoModel("showcase-g927");
 type Fill = Extract<Primitive, { kind: "fill" }>;
@@ -28,7 +29,7 @@ it("has nothing to fix on the sheet or in its part, and gives no other sample a 
   const engine = new LintEngine();
   engine.build(model, []);
   const mine = (ids: readonly string[]) => ids.some((id) => id.startsWith("g927-") || id === SURFACE_COLORS_SHEET);
-  const findings = engine.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" }, projectName: "Showcase" }).filter((f) => mine(f.elementIds));
+  const findings = checkAsBuilt(engine, { config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" }, projectName: "Showcase" }).filter((f) => mine(f.elementIds));
   expect(findings.map((f) => `${f.rule}: ${f.message}`)).toEqual([]);
   expect(validateModel(model).filter((i) => mine(i.elementIds ?? []))).toEqual([]);
   // A floor within 200 ft of a part is read as its building.

@@ -8,6 +8,7 @@ import { structuralLoadPath } from "@permitzip/bim-pack-structural";
 import { to } from "@permitzip/bim-units";
 import { createShowcaseDemoModel } from "../src/seed";
 import { RAFTER_PLATES_IDS, RAFTER_PLATES_SHEET } from "../src/seed/showcase-rafter-plates";
+import { checkAsBuilt, checkEdited } from "../testing/showcase";
 
 const model: ModelState = createShowcaseDemoModel("showcase-s535");
 const mine = new Set<string>(Object.values(RAFTER_PLATES_IDS).flat());
@@ -16,7 +17,9 @@ const [first] = RAFTER_PLATES_IDS.rafters;
 const findings = (m: ModelState, onlyRules?: readonly string[]) => withModelStatePacks(m, () => {
   const engine = new LintEngine();
   engine.build(m, []);
-  return engine.check({ config: DEFAULT_LINT_CONFIG, ...(onlyRules ? { onlyRules } : {}) }).filter((f) => onlyRules || f.elementIds.some((id) => mine.has(id))).map((f) => `${f.rule}: ${f.message}`);
+  const options = { config: DEFAULT_LINT_CONFIG };
+  const found = onlyRules ? engine.check({ ...options, onlyRules }) : m === model ? checkAsBuilt(engine, options) : checkEdited(engine, options, RAFTER_PLATES_SHEET);
+  return found.filter((f) => onlyRules || f.elementIds.some((id) => mine.has(id))).map((f) => `${f.rule}: ${f.message}`);
 });
 
 it("gives each rafter end to the stud the note names", () => {

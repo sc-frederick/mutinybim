@@ -11,7 +11,7 @@ import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { FLOOR_KEYS, floorFramingOf, floorFramingSheetSpec, floorSchedule, woodDesignRecords, woodDesignSheetSpec, woodDesignState } from "@permitzip/bim-pack-structural";
 import { createShowcaseDemoModel } from "../src/seed/showcase";
 import { FLOOR_FRAMING_GROUP, FLOOR_FRAMING_IDS, FLOOR_FRAMING_SHEET, S609_HEADER, S609_JOIST } from "../src/seed/showcase-floor-framing";
-import { withoutSheetLabels } from "../testing/showcase";
+import { checkAsBuilt, checkEdited, withoutSheetLabels } from "../testing/showcase";
 
 const model = createShowcaseDemoModel("showcase-s609");
 const ids = FLOOR_FRAMING_IDS;
@@ -20,14 +20,13 @@ const el = (m: ModelState, id: string): BimElement => {
   if (!e) throw new Error(`${id} missing`);
   return e;
 };
-const FRAMING_ONLY = withoutSheetLabels(DEFAULT_LINT_CONFIG);
 const read = (m: ModelState) => withModelStatePacks(m, () => floorFramingOf(m.elements, el(m, ids.framing)));
 const withEl = (m: ModelState, e: BimElement): ModelState => ({ ...m, elements: { ...m.elements, [e.id]: e } });
 
-const findings = (m: ModelState, config = DEFAULT_LINT_CONFIG) => withModelStatePacks(m, () => {
+const findings = (m: ModelState) => withModelStatePacks(m, () => {
   const engine = new LintEngine();
   engine.build(m, []);
-  return engine.check({ config }).filter((f) => f.elementIds.includes(ids.framing));
+  return (m === model ? checkAsBuilt(engine, { config: DEFAULT_LINT_CONFIG }) : checkEdited(engine, { config: DEFAULT_LINT_CONFIG }, FLOOR_FRAMING_SHEET)).filter((f) => f.elementIds.includes(ids.framing));
 });
 
 describe("Showcase S-609: wood floor framing", () => {
@@ -53,11 +52,11 @@ describe("Showcase S-609: wood floor framing", () => {
     const f = el(model, ids.framing);
     if (f.kind !== "component") throw new Error("S-609 framing changed kind");
     const { [FLOOR_KEYS.spacing]: _gone, ...rest } = f.values ?? {};
-    const noSpacing = findings(withEl(model, { ...f, values: rest }), FRAMING_ONLY);
+    const noSpacing = findings(withEl(model, { ...f, values: rest }));
     expect(noSpacing.find((x) => x.rule === "struct.floor_framing_inputs")?.message).toMatch(/State joist spacing/);
     const w = el(model, ids.walls[1]);
     if (w.kind !== "wall") throw new Error("S-609 wall changed kind");
-    const low = findings(withEl(model, { ...w, height: w.height - 2 * 25.4 }), FRAMING_ONLY);
+    const low = findings(withEl(model, { ...w, height: w.height - 2 * 25.4 }));
     expect(low.find((x) => x.rule === "struct.floor_framing_review")?.message).toMatch(/s609-w-east is 0'-2" below the underside of the joists/);
   });
 
@@ -70,7 +69,7 @@ describe("Showcase S-609: wood floor framing", () => {
     } as Command));
     if (!res.ok) throw new Error(res.error.message);
     const withBeam = res.model;
-    const clash = findings(withBeam, FRAMING_ONLY).filter((x) => x.rule === "struct.floor_framing_clash");
+    const clash = findings(withBeam).filter((x) => x.rule === "struct.floor_framing_clash");
     expect(clash.length).toBeGreaterThan(0);
     expect(clash[0]?.message).toMatch(/^Floor framing member J\d+:s609-w-west>G1 \(joist, 2x10\) overlaps/);
     expect(read(withBeam)?.members.length).toBe(read(model)?.members.length);

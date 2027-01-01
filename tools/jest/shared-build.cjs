@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 const fs = require("node:fs");
+const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { performance } = require("node:perf_hooks");
 
@@ -39,7 +40,7 @@ module.exports = function sharedBuild(file, buildInto, waitMs = 15 * 60_000) {
         fs.linkSync(claim, lock);
       } catch (error) {
         if (error.code !== "EEXIST") throw error;
-        if (performance.now() >= deadline) throw new Error("Timed out waiting for another worker to build the Showcase.");
+        if (performance.now() >= deadline) throw new Error(`Timed out waiting for another worker to make ${path.basename(file)}.`);
         // Never unlink a peer's lock. If it died, all waiters advance to
         // the same next slot. A surviving child can only write its stage.
         if (abandoned(lock)) { generation++; continue; }

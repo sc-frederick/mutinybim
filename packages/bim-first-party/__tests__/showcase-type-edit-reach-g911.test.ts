@@ -14,7 +14,7 @@ import {
   TYPE_EDIT_REACH_CORNICE, TYPE_EDIT_REACH_PERGOLA_TYPE, TYPE_EDIT_REACH_PG1, TYPE_EDIT_REACH_PG2, TYPE_EDIT_REACH_SHEET,
   TYPE_EDIT_REACH_X0, TYPE_EDIT_REACH_Y0,
 } from "../src/seed/showcase-type-edit-reach";
-import { withoutSheetLabels } from "../testing/showcase";
+import { checkAsBuilt, withoutSheetLabels } from "../testing/showcase";
 
 const model: ModelState = createShowcaseDemoModel("showcase-g911");
 const g911 = (ids: readonly string[]) => ids.some((id) => id.startsWith("g911-") || id === TYPE_EDIT_REACH_SHEET);
@@ -27,7 +27,7 @@ it("places both frames from the one type, with the cornice over PG-1", () => {
 it("adds no model problems: no lint finding on any G-911 element or the sheet, and nothing invalid", () => {
   const engine = new LintEngine();
   engine.build(model, []);
-  const findings = engine.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" }, projectName: "Showcase" }).filter((f) => g911(f.elementIds));
+  const findings = checkAsBuilt(engine, { config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" }, projectName: "Showcase" }).filter((f) => g911(f.elementIds));
   expect(findings.map((f) => `${f.rule}: ${f.message}`)).toEqual([]);
   expect(validateModel(model).filter((i) => g911(i.elementIds ?? []))).toEqual([]);
 });

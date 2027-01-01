@@ -14,7 +14,7 @@ import { ANCHOR_GEOMETRY_RULE_ID, ANCHOR_REVIEW_RULE_ID, ANCHOR_ROD_SCHEDULE, BA
 import { createShowcaseDemoModel } from "../src/seed";
 import { ANCHORAGE_CAST_IN, ANCHORAGE_DETAIL_TAGS, ANCHORAGE_DETAIL_VIEW, ANCHORAGE_PLATE_IDS, ANCHORAGE_PLATE_SCHEDULE_VIEW, ANCHORAGE_ROD_SCHEDULE_VIEW, ANCHORAGE_SECTION_VIEW, ANCHORAGE_SHEET, ANCHORAGE_SUPPORT_IDS } from "../src/seed/showcase-anchorage";
 import { PAD_DESIGN_GROUP, PAD_HSS_GROUP } from "../src/seed/showcase-pad-footing";
-import { withoutSheetLabels } from "../testing/showcase";
+import { checkAsBuilt, withoutSheetLabels } from "../testing/showcase";
 
 const IN = 25.4;
 const model: ModelState = createShowcaseDemoModel("showcase-s521");
@@ -95,7 +95,7 @@ it("reports only BP3's plate wider than its footing, as a warning", () => {
     const engine = new LintEngine();
     engine.build(model, []);
     const mine = new Set<string>(ANCHORAGE_PLATE_IDS);
-    const found = engine.check({ config: DEFAULT_LINT_CONFIG }).filter((f) => f.elementIds.some((id) => mine.has(id)));
+    const found = checkAsBuilt(engine, { config: DEFAULT_LINT_CONFIG }).filter((f) => f.elementIds.some((id) => mine.has(id)));
     expect(found.map((f) => [f.rule, f.severity, f.elementIds])).toEqual([[ANCHOR_REVIEW_RULE_ID, "warning", [bp3]]]);
     expect(found[0]!.message).toMatch(/extends .* past/);
     expect(found.some((f) => f.rule === ANCHOR_GEOMETRY_RULE_ID)).toBe(false);

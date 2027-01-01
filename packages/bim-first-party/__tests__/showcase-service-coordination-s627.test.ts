@@ -9,7 +9,7 @@ import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { HOLE_RULES, serviceContactsOf } from "@permitzip/bim-pack-structural";
 import { defineScript, runScript, sliceModel, structural, units, type ServiceRouteSuggestions } from "@permitzip/bim-script";
 import { measureIn } from "@permitzip/bim-units";
-import { GUEST_STUDY, guestStudy } from "../testing/showcase";
+import { GUEST_STUDY, checkAsBuilt, guestStudy } from "../testing/showcase";
 import { SERVICE_COORDINATION_GROUP, SERVICE_COORDINATION_IDS as ids, SERVICE_COORDINATION_SHEET, S627_CLEARANCE_IN } from "../src/seed/showcase-service-coordination";
 
 const model = guestStudy("showcase-s627", SERVICE_COORDINATION_GROUP);
@@ -26,7 +26,7 @@ describe("Showcase S-627: services through wood framing", () => {
     });
   });
   it("lists each bad one once in the model checks, and the permitted ones not at all", () => {
-    const found = withModelStatePacks(model, () => { const e = new LintEngine(); e.build(model, []); return e.check({ config: DEFAULT_LINT_CONFIG }); })
+    const found = withModelStatePacks(model, () => { const e = new LintEngine(); e.build(model, []); return checkAsBuilt(e, { config: DEFAULT_LINT_CONFIG }); })
       .filter((f) => f.elementIds.some((id) => hosts.includes(id as never)) && f.elementIds.some((id) => Object.values(ids.runs).some((r) => id.startsWith(`${r}-`))));
     expect(found.map((f) => `${f.rule} ${f.elementIds.find((id) => !hosts.includes(id as never))?.replace(/-[sf]\d+$/, "")}`).sort()).toEqual([
       `struct.framing_cut_limits ${ids.runs.flange}`, `struct.framing_cut_limits ${ids.runs.low}`, `struct.framing_cut_limits ${ids.runs.post}`, `struct.framing_cut_review ${ids.runs.square}`,
