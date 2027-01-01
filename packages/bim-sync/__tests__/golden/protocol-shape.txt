@@ -271,6 +271,7 @@ wallsSurfaceBinding = walls:surface_binding
 wallsTopConstraint = walls:top_constraint
 welcomeGzip = model:welcome_gzip
 welcomeParts = model:welcome_parts
+welcomeReuse = model:welcome_reuse
 
 ## Advertised by a model server of this release (serverProtocol())
 ack:unknown_message

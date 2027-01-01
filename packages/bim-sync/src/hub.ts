@@ -1072,7 +1072,9 @@ export class SyncHub {
         // Interest is set before reading the head, so every later commit is filtered the new way.
         if (msg.interest) this.interests.set(conn.id, msg.interest);
         else this.interests.delete(conn.id);
-        await this.sendWelcome(conn, authorizeStarted, { join: true });
+        const held = msg.heldParts?.length && peerHas(msg.protocol, PROTOCOL_FEATURES.welcomeReuse)
+          ? new Set(msg.heldParts) : undefined;
+        await this.sendWelcome(conn, authorizeStarted, { join: true, held });
         const welcomeNow = Date.now();
         const readsCamera = peerHas(this.peers.get(conn.id), PROTOCOL_FEATURES.cameraPose);
         for (const [id, p] of [...this.presence.entries()]) {
@@ -1420,7 +1422,7 @@ export class SyncHub {
    * The model sliced to the connection's areas, with this server's protocol. `join`: the page's first copy, sent on hello.
    * `recovery`: a fresh copy the page was owed (see `recovering`).
    */
-  private async sendWelcome(conn: HubConnection, authorizeStarted: number, { join = false, recovery = false } = {}): Promise<void> {
+  private async sendWelcome(conn: HubConnection, authorizeStarted: number, { join = false, recovery = false, held }: { join?: boolean; recovery?: boolean; held?: ReadonlySet<string> } = {}): Promise<void> {
     const headStarted = performance.now();
     let head: ModelState | undefined;
     let copyGeneration: string | undefined;
@@ -1558,8 +1560,8 @@ export class SyncHub {
           });
         }
         const shared = written.gzip;
-        gzip.start([...shared, ...welcomeChunks([`,${ending.slice(1)}`])]);
-      } else gzip.start(welcomeChunks([data]));
+        gzip.start([...shared, ...welcomeChunks([`,${ending.slice(1)}`])], held);
+      } else gzip.start(welcomeChunks([data]), held);
     } else if (split) {
       const count = Math.ceil(data.length / WELCOME_PART_CHARS);
       sentLength = 0;

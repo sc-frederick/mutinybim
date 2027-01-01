@@ -2,6 +2,8 @@
 /** A binary message starts with two big-endian uint32s (index, count),
  * then exactly one gzip member containing a UTF-8 slice of the welcome. */
 
+import { MAX_HELD_PARTS } from "./protocol";
+
 const HEADER = 8;
 const MAX_PART_BYTES = 1024 * 1024;
 
@@ -9,6 +11,7 @@ interface Part {
   readonly text: string;
   readonly bytes: number;
   compressed?: Promise<Uint8Array>;
+  digest?: string;
 }
 
 /** Keep record groups independent, even if an earlier record changes length. */
@@ -36,7 +39,7 @@ interface Socket {
 }
 
 export interface WelcomeSender {
-  start(parts: readonly Part[]): void;
+  start(parts: readonly Part[], held?: ReadonlySet<string>): void;
   /** Only a replacement welcome drains the previously held messages. */
   cancel(): (() => void) | undefined;
 }
@@ -59,7 +62,7 @@ export function welcomeSender(socket: Socket, plain: (text: string) => void, onS
     return undefined;
   }
 
-  function start(parts: readonly Part[]) {
+  function start(parts: readonly Part[], held?: ReadonlySet<string>) {
     pending = parts.reduce((sum, part) => sum + part.bytes, 0);
     const current = () => active === current && socket.readyState === socket.OPEN;
     active = current;
@@ -81,10 +84,17 @@ export function welcomeSender(socket: Socket, plain: (text: string) => void, onS
         const bytes = await part.compressed;
         if (!current()) return;
         if (!bytes) throw new Error("Could not compress the model");
-        const frame = Buffer.allocUnsafe(HEADER + bytes.length);
+        // Compare only against the exact bytes already selected for this reader.
+        // A claim never looks up a record, a revision or somebody else's cache.
+        let payload = bytes;
+        if (held) {
+          const digest = part.digest ??= "sha384:" + process.getBuiltinModule("node:crypto").createHash("sha384").update(bytes).digest("hex");
+          if (held.has(digest)) payload = Buffer.from(digest);
+        }
+        const frame = Buffer.allocUnsafe(HEADER + payload.length);
         frame.writeUInt32BE(index);
         frame.writeUInt32BE(parts.length, 4);
-        frame.set(bytes, HEADER);
+        frame.set(payload, HEADER);
         pending -= part.bytes;
         socket.send(frame, { compress: false });
         if (current()) prepare(index + 4);
@@ -142,19 +152,60 @@ export class WelcomeReads {
   }
 }
 
-export async function readWelcomeChunk(data: ArrayBuffer, reads = new WelcomeReads(), assembled = 0) {
+/** Owned by one SyncClient. Never evict an advertised part during a transfer:
+ * the server may still reference it. Prune old parts after the last frame. */
+export class WelcomeCache {
+  private readonly parts = new Map<string, Uint8Array<ArrayBuffer>>();
+  private readonly used = new Set<string>();
+  private bytes = 0;
+
+  claims(): string[] { return [...this.parts.keys()]; }
+
+  lookup(reference: string) { return this.parts.get(reference); }
+
+  async verify(member: Uint8Array<ArrayBuffer>, reference: string | null) {
+    const bytes = new Uint8Array(await crypto.subtle.digest("SHA-384", member));
+    const digest = "sha384:" + Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+    if (reference && reference !== digest) throw new Error("Wrong model part");
+    return digest;
+  }
+
+  keep(index: number, count: number, member: Uint8Array<ArrayBuffer>, digest: string) {
+    if (index === 0) this.used.clear();
+    if (!this.parts.has(digest) && this.parts.size < MAX_HELD_PARTS && this.bytes + member.buffer.byteLength <= 8 * 1024 * 1024) {
+      this.parts.set(digest, member);
+      this.bytes += member.buffer.byteLength;
+    }
+    if (this.parts.has(digest)) this.used.add(digest);
+    if (index + 1 === count) {
+      for (const [key, old] of this.parts) {
+        if (this.used.has(key)) continue;
+        this.parts.delete(key);
+        this.bytes -= old.buffer.byteLength;
+      }
+    }
+  }
+}
+
+export async function readWelcomeChunk(data: ArrayBuffer, reads = new WelcomeReads(), assembled = 0, cache?: WelcomeCache) {
   if (data.byteLength <= HEADER || data.byteLength > MAX_PART_BYTES) throw new Error("Invalid model part size");
   const header = new DataView(data);
   const index = header.getUint32(0), count = header.getUint32(4);
   if (index >= count || count > 65536) throw new Error("Invalid model part index");
-  const member = new Uint8Array(data, HEADER);
+  // Capture references at arrival, before a preceding transfer can prune
+  // them. Only the ordered consumer updates the cache.
+  const payload = new Uint8Array(data, HEADER);
+  const reference = payload[0] === 0x73 ? new TextDecoder().decode(payload) : null;
+  const member = reference ? cache?.lookup(reference) : payload;
+  if (!member) throw new Error("Missing model part");
   if (member.length < 20 || member[0] !== 31 || member[1] !== 139 || member[2] !== 8 || member[3] !== 0) {
     throw new Error("Invalid gzip header");
   }
   const bytes = new DataView(member.buffer, member.byteOffset + member.length - 4).getUint32(0, true);
   if (!bytes || bytes > MAX_PART_BYTES) throw new Error("Invalid model part size");
-  const text = await reads.inflate(member, bytes, assembled);
-  return { index, count, text, bytes, encoded: member.byteLength };
+  const [text, digest] = await Promise.all([reads.inflate(member, bytes, assembled), cache?.verify(member, reference)]);
+  const keep = cache && digest ? () => cache.keep(index, count, member, digest) : undefined;
+  return { index, count, text, bytes, encoded: member.byteLength, keep };
 }
 
 async function inflate(member: Uint8Array<ArrayBuffer>, expected: number, stopped: () => boolean) {

@@ -32,7 +32,7 @@ import { ASK_SERVER_TYPES, type AskApproval, type AskClientMessage, type AskRepo
 import { ASKS_FEATURE } from "./meetings/ask-protocol";
 import { MEETINGS_FEATURE, meetingServerMessageSchema, type MeetingAct, type MeetingServerMessage } from "./meetings/protocol";
 import { presenceSchema, type ClientMessage, type Presence, type ServerMessage, type WelcomeMessage } from "./protocol";
-import { readWelcomeChunk, WelcomeReads } from "./welcome-gzip";
+import { readWelcomeChunk, WelcomeReads, WelcomeCache } from "./welcome-gzip";
 import { clientProtocol, peerHas, PROTOCOL_FEATURES, type Protocol } from "./protocol-version";
 import { commandDigest } from "./command-digest";
 import { decideWithUpgrades, sendsGroundRole } from "./upgrade-policy";
@@ -399,6 +399,9 @@ export class SyncClient implements SyncAdapter {
   private readonly sentAt = new Map<string, number>();
   private binary = false;
   private reads = new WelcomeReads();
+  // A client belongs to one actor and one model (including its branch).
+  private cache = new WelcomeCache();
+  private cacheScope?: string;
   private reading: Promise<void> | null = null;
   /** The parts of a large welcome received so far on this connection. */
   private welcomeParts: { count: number; chunks: string[]; length: number } | null = null;
@@ -461,6 +464,7 @@ export class SyncClient implements SyncAdapter {
 
   /** Replace the login token sent on the next hello (access tokens expire; refresh before reconnecting). */
   setToken(token: string | undefined): void {
+    if (!token || token !== this.token) this.cache = new WelcomeCache();
     this.token = token;
   }
 
@@ -474,6 +478,7 @@ export class SyncClient implements SyncAdapter {
    * once; the server sends only partitions not already held.
    */
   setInterest(interest: Interest): void {
+    this.cache = new WelcomeCache();
     this.interest = interest;
     this.pendingArea = null;
     if (this.confirmed) {
@@ -509,7 +514,8 @@ export class SyncClient implements SyncAdapter {
     if (this.meter && !this.reportTimer) this.reportTimer = setInterval(() => this.sendReport(), this.auth.reportEveryMs ?? REPORT_EVERY_MS);
   }
 
-  closed(): void {
+  closed(code?: number): void {
+    if (code && code >= 4000) this.cache = new WelcomeCache();
     this.resetReads();
     this.copyGeneration = undefined;
     this.welcomeParts = null;
@@ -747,8 +753,9 @@ export class SyncClient implements SyncAdapter {
     // A refusal ends the download it arrives behind, and the host closes the line right after it.
     if (typeof data === "string" && (!previous || data.startsWith('{"type":"denied"'))) return text(data);
     const raw = typeof data === "string" ? data : null;
+    const cache = globalThis.crypto?.subtle ? this.cache : undefined;
     const decoded = this.binary && data instanceof ArrayBuffer
-      ? readWelcomeChunk(data, reads, this.welcomeParts?.length ?? 0).catch((error: unknown) => ({ error }))
+      ? readWelcomeChunk(data, reads, this.welcomeParts?.length ?? 0, cache).catch((error: unknown) => ({ error }))
       : null;
     const next = (previous ?? Promise.resolve()).then(async () => {
       if (reads !== this.reads) return;
@@ -761,10 +768,12 @@ export class SyncClient implements SyncAdapter {
         if ("error" in result) throw result.error;
         part = result;
         reads.release(part);
+        part.keep?.();
         welcome = this.addPart(part, this.welcomeParts, part.bytes);
         if (!welcome && !this.welcomeParts) throw new Error("Invalid model transfer");
       } catch (error) {
         console.error("[bim-sync] failed to read the model transfer", error);
+        this.cache = new WelcomeCache();
         this.resetReads();
         this.transport.close();
         return;
@@ -808,10 +817,14 @@ export class SyncClient implements SyncAdapter {
           console.error("[bim-sync] asked for a branch, the server answered with another model; not shown", { asked: this.auth.modelId, got: msg.model.modelId, branch: msg.branch?.modelId ?? null });
           if (this.heartbeat) clearInterval(this.heartbeat);
           this.heartbeat = null;
+          this.cache = new WelcomeCache();
           this.setStatus("denied");
           this.events.onDenied?.(NO_SUCH_MODEL);
           return;
         }
+        const scope = JSON.stringify([msg.model.modelId, msg.branch?.modelId, msg.actor ?? this.actor, msg.canWrite, msg.canManage, msg.interest]);
+        if (this.cacheScope && this.cacheScope !== scope) this.cache = new WelcomeCache();
+        this.cacheScope = scope;
         const priorWelcomedBase = this.welcomedBranchBase;
         this.branchRef = msg.branch ?? null;
         this.welcomedBranchBase = msg.branch ? { modelId: msg.branch.modelId, baseRevision: msg.branch.baseRevision } : null;
@@ -877,6 +890,7 @@ export class SyncClient implements SyncAdapter {
         return;
       }
       case "model_access":
+        this.cache = new WelcomeCache();
         this.writeAccess = msg.canWrite;
         this.events.onWriteAccess?.(msg.canWrite, msg.canManage);
         if (this.markReceiptOnly(msg.canWrite)) {
@@ -1127,6 +1141,7 @@ export class SyncClient implements SyncAdapter {
         return;
       case "denied":
         this.resetReads();
+        this.cache = new WelcomeCache();
         if (this.heartbeat) clearInterval(this.heartbeat);
         this.heartbeat = null;
         this.setStatus("denied");
@@ -1453,6 +1468,7 @@ export class SyncClient implements SyncAdapter {
   }
 
   dispose(): void {
+    this.cache = new WelcomeCache();
     this.resetReads();
     this.welcomeParts = null;
     if (this.heartbeat) clearInterval(this.heartbeat);
@@ -1589,6 +1605,15 @@ export class SyncClient implements SyncAdapter {
     // In particular, don't let an old authority silently strip an unknown exactCopy field on resend.
     if (msg.type === "command" && msg.request.command.type === "batch_edits" && msg.request.command.exactCopy !== undefined &&
         (!peerHas(this.serverProtocol, PROTOCOL_FEATURES.exactBatchCopyGeneration) || !this.copyGeneration)) return;
+    if (msg.type === "hello" && this.binary && globalThis.crypto?.subtle) {
+      const heldParts = this.cache.claims();
+      if (heldParts.length) {
+        const protocol = clientProtocol([PROTOCOL_FEATURES.welcomeGzip, PROTOCOL_FEATURES.welcomeReuse]);
+        const hello = JSON.stringify({ ...msg, protocol, heldParts });
+        // Keep room for the token, features and interest under the hosts' pre-auth limit.
+        if (new TextEncoder().encode(hello).length <= 64 * 1024) return this.transport.send(hello);
+      }
+    }
     this.transport.send(JSON.stringify(msg));
   }
 

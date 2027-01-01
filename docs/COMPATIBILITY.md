@@ -82,6 +82,26 @@ the connection is encrypted. An editor who can also watch another
 person’s traffic could change text in the model and compare download
 sizes to confirm a guess about text they cannot read.
 
+### Resuming a download
+
+On reconnect, a client can offer `model:welcome_reuse` with
+`model:welcome_gzip` and include `heldParts` in its hello. This is a list
+of at most 384 strings of the form `sha384:` followed by 96 lowercase hex
+digits. Each digest covers one gzip member, excluding the eight-byte
+header. Clients omit the list if the hello would exceed 64 KiB.
+
+The server authorizes and filters the complete welcome again. Only when
+the exact member it would send matches a claim can it send the ASCII
+digest in place of that member, following the same index and count.
+Anything else travels in full. A host that ignores the list still works.
+
+The client keeps up to 8 MiB of verified compressed parts in memory per
+model session, including parts received before a disconnect. It checks
+referenced members again before use. If one is missing or damaged it
+clears the cache and reconnects without claims. Ending the session,
+changing identity, access or area, or switching models or branches
+discards the cache.
+
 ## Deprecation
 
 Keep a deprecated kit function callable while scripts migrate. Name the

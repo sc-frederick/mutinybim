@@ -1,8 +1,10 @@
 /** @jest-environment node */
+import { createHash } from "node:crypto";
+import { clientMessageSchema } from "../src/protocol";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { asElementId, asRevision, DEFAULT_SETTINGS, type ModelState } from "@permitzip/bim-kernel";
 import { AgentSession, clientProtocol, InMemoryCommitStore, PROTOCOL_FEATURES, Sequencer, SyncClient, SyncHub, welcomeSender } from "../src";
-import { readWelcomeChunk, WelcomeReads, welcomeChunks } from "../src/welcome-gzip";
+import { readWelcomeChunk, WelcomeReads, WelcomeCache, welcomeChunks } from "../src/welcome-gzip";
 
 const actor = { id: "sam", kind: "human", name: "Sam" } as const;
 const model: ModelState = {
@@ -367,4 +369,132 @@ test.each([
     expect(hello).toContain(PROTOCOL_FEATURES.welcomeParts);
     expect(hello.includes(PROTOCOL_FEATURES.welcomeGzip)).toBe(gzip);
   } finally { session.close(); }
+});
+
+/** Use a fresh hub for every send, as after a server restart. */
+async function download(request: string, filter?: (raw: string) => string): Promise<ArrayBuffer[]> {
+  const hub = await serve();
+  let finish!: () => void;
+  const flushed = new Promise<void>(resolve => { finish = resolve; });
+  const { conn, frames } = line(undefined, text => { if (text === "end") finish(); });
+  const reader = { ...conn, filterBeforeSplit: filter };
+  hub.join(reader);
+  await hub.handle(reader, request);
+  reader.send("end");
+  await flushed;
+  hub.leave(reader);
+  return frames.flatMap(frame => typeof frame === "string" ? [] : [Uint8Array.from(frame).buffer]);
+}
+
+const reference = (frame: ArrayBuffer) => new Uint8Array(frame)[8] === 0x73;
+
+test("cut, retry on a restarted server, then reconnect unchanged and forget claims on access loss", async () => {
+  const sent: string[] = [];
+  let advance!: () => void;
+  const part = () => new Promise<void>(resolve => { advance = resolve; });
+  const client = new SyncClient({ send: raw => sent.push(raw), close: jest.fn() }, actor, {
+    onModelArriving: () => advance(),
+  });
+  function request() {
+    client.opened(true);
+    return sent.pop() ?? "";
+  }
+  async function read(frames: ArrayBuffer[]) {
+    for (const frame of frames) {
+      const arrived = part();
+      client.receiveSocket(frame);
+      await arrived;
+    }
+  }
+  try {
+    const cold = await download(request());
+    expect(cold.some(reference)).toBe(false);
+    const half = Math.floor(cold.length / 2);
+    expect(half).toBeGreaterThan(0);
+    await read(cold.slice(0, half));
+    expect(client.confirmedModel()).toBeNull();
+    client.closed();
+    const retry = await download(request());
+    expect(retry.slice(0, half).every(reference)).toBe(true);
+    expect(retry.slice(half).some(reference)).toBe(false);
+    await read(retry);
+    expect(client.confirmedModel()).toEqual(model);
+    client.closed();
+    const warm = await download(request());
+    // A new in-memory store assigns a new copy generation in the suffix.
+    expect(warm.slice(0, -1).every(reference)).toBe(true);
+    expect(reference(warm[warm.length - 1]!)).toBe(false);
+    await read(warm);
+    expect(client.confirmedModel()).toEqual(model);
+    client.closed(4403);
+    expect(request()).not.toContain("heldParts");
+    await read(cold);
+    client.receive(JSON.stringify({ type: "model_access", canWrite: false }));
+    client.closed();
+    expect(request()).not.toContain("heldParts");
+    await read(cold);
+    client.setToken("different");
+    client.closed();
+    expect(request()).not.toContain("heldParts");
+  } finally { client.dispose(); }
+});
+
+test("only this reader's filtered bytes can match, including when another reader names their exact digest", async () => {
+  const original = await download(hello());
+  const digests = original.map(frame => "sha384:" + createHash("sha384").update(new Uint8Array(frame, 8)).digest("hex"));
+  const claims = (heldParts: string[], reuse = true) => JSON.stringify({
+    ...JSON.parse(hello()), heldParts,
+    protocol: clientProtocol([PROTOCOL_FEATURES.welcomeGzip, ...(reuse ? [PROTOCOL_FEATURES.welcomeReuse] : [])]),
+  });
+  expect((await download(claims(digests, false))).some(reference)).toBe(false);
+  expect((await download(claims(["sha384:" + "0".repeat(96)]))).some(reference)).toBe(false);
+  const hide = (raw: string) => raw.replaceAll("Visible", "Public");
+  const authorized = await download(hello(), hide);
+  const attempted = await download(claims(digests), hide);
+  expect(attempted.length).toBeGreaterThan(1);
+  expect(attempted.some(reference)).toBe(false);
+  const payload = (frames: ArrayBuffer[]) => JSON.parse(frames.map(frame => gunzipSync(new Uint8Array(frame, 8)).toString()).join("")).model;
+  expect(payload(attempted)).toEqual(payload(authorized));
+  expect(JSON.stringify(payload(attempted))).not.toContain("Visible");
+  expect(clientMessageSchema.safeParse(JSON.parse(claims(digests))).success).toBe(true);
+  for (const invalid of [Array(385).fill(digests[0]), ["sha384:" + "0".repeat(97)], ["sha384:" + "X".repeat(96)]]) {
+    expect(clientMessageSchema.safeParse(JSON.parse(claims(invalid))).success).toBe(false);
+  }
+});
+
+test("a lost reference breaks the line and the next hello asks for complete parts", async () => {
+  const sent: string[] = [];
+  let finish!: () => void;
+  const closed = new Promise<void>(resolve => { finish = resolve; });
+  const client = new SyncClient({ send: raw => sent.push(raw), close: () => finish() }, actor);
+  try {
+    client.opened(true);
+    const frame = new Uint8Array(111);
+    frame[7] = 2;
+    frame.set(new TextEncoder().encode("sha384:" + "a".repeat(96)), 8);
+    client.receiveSocket(frame.buffer);
+    await closed;
+    client.closed();
+    client.opened(true);
+    expect(sent.at(-1)).not.toContain("heldParts");
+  } finally { client.dispose(); }
+});
+
+test("the client limits retained bytes and verifies the cached bytes again on a hit", async () => {
+  const cache = new WelcomeCache();
+  const data = gzipSync("member");
+  const original = new Uint8Array(8 + data.length);
+  original[7] = 2;
+  original.set(data, 8);
+  (await readWelcomeChunk(original.buffer, undefined, 0, cache)).keep?.();
+  const [digest] = cache.claims();
+  expect(digest).toMatch(/^sha384:/);
+  const frame = new Uint8Array(111);
+  frame[7] = 2;
+  frame.set(new TextEncoder().encode(digest), 8);
+  original[12] = 1; // Valid gzip with a different timestamp.
+  await expect(readWelcomeChunk(frame.buffer, undefined, 0, cache)).rejects.toThrow("Wrong model part");
+  const large = new WelcomeCache();
+  for (let i = 0; i < 10; i++) large.keep(i, 10, new Uint8Array(1024 * 1024), String(i));
+  expect(large.claims()).toHaveLength(8);
 });

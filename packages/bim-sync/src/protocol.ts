@@ -221,6 +221,8 @@ export const presenceSchema = z.object({
 });
 export type Presence = z.infer<typeof presenceSchema>;
 
+export const MAX_HELD_PARTS = 384;
+
 export const clientMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("hello"),
@@ -233,6 +235,7 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
     interest: interestSchema.optional(),
     /** What this client reads (protocol-version.ts). Absent: version 1, no features. */
     protocol: protocolSchema.optional(),
+    heldParts: z.array(z.string().length(103).regex(/^sha384:[a-f0-9]{96}$/)).max(MAX_HELD_PARTS).optional(),
   }),
   /** Change the loaded areas; the server sends only partitions not already covered. */
   z.object({ type: z.literal("interest"), interest: interestSchema }),

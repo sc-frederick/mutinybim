@@ -45,8 +45,8 @@ void startViewer({
         client.opened(!isLoopbackHost(url.hostname));
       });
       socket.addEventListener("message", (e) => client.receiveSocket(e.data));
-      socket.addEventListener("close", () => {
-        client.closed();
+      socket.addEventListener("close", event => {
+        client.closed(event.code);
         setTimeout(() => void connect(), backoff);
         backoff = Math.min(backoff * 2, 8000);
       });

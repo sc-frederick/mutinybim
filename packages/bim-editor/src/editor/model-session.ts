@@ -1943,6 +1943,7 @@ export class ModelSession {
     }
     if (this.disposed || this.halted || this.client !== client || this.authority !== authority || this.attempts !== attempt) return
     if (!token) {
+      client.setToken(undefined)
       console.error('[building-model] no host session; not connecting live editing', { modelId: authority.modelId })
       this.events.onProblem(connectionProblem('signed_out'))
       this.scheduleReconnect()
@@ -1983,7 +1984,7 @@ export class ModelSession {
     socket.addEventListener('close', (e) => {
       if (this.socket !== socket) return
       this.socket = null
-      client.closed()
+      client.closed(e.code)
       if (!opened) {
         console.error('[building-model] live editing connection failed to open', { url: authority.url, modelId: authority.modelId, attempt: this.attempts, code: e.code })
       } else if (this.accepted && !this.connectTimer) {

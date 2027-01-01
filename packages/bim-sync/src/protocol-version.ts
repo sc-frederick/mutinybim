@@ -59,6 +59,8 @@ export const PROTOCOL_FEATURES = {
   welcomeParts: "model:welcome_parts",
   /** Opt in only on a transport that passes binary frames to the welcome decoder. */
   welcomeGzip: "model:welcome_gzip",
+  /** A reconnect can name gzip members still held by this client. */
+  welcomeReuse: "model:welcome_reuse",
   /** The authority checks a reviewed batch's expected head at commit time. */
   scriptExactReview: "script:exact_action_review",
   /** Unknown or unreadable messages are answered with an `error` carrying `code` (never dropped). */
