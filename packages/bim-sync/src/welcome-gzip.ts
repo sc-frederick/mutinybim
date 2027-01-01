@@ -27,7 +27,18 @@ export function welcomeChunks(groups: readonly string[]): Part[] {
       at = end;
     }
   }
-  return parts;
+  // Leave room for the per-reader suffix. On large models combine nearby
+  // groups so the existing bounded hello can name every gzip member. Keep
+  // the same byte ceiling as a worst-case 256 Ki-character UTF-8 fragment.
+  const stride = Math.ceil(parts.length / (MAX_HELD_PARTS - 1));
+  if (stride <= 1) return parts;
+  const packed: Part[] = [];
+  for (const [i, part] of parts.entries()) {
+    const prior = packed.at(-1);
+    if (!prior || i % stride === 0 || prior.bytes + part.bytes > 768 * 1024) packed.push(part);
+    else packed[packed.length - 1] = { text: prior.text + part.text, bytes: prior.bytes + part.bytes };
+  }
+  return packed;
 }
 
 interface Socket {
@@ -135,9 +146,12 @@ export class WelcomeReads {
     this.pending -= part.bytes + part.encoded;
   }
 
-  async inflate(member: Uint8Array<ArrayBuffer>, bytes: number, assembled: number) {
-    this.pending += bytes + member.byteLength;
+  reserve(bytes: number, encoded: number, assembled: number): void {
+    this.pending += bytes + encoded;
     if (assembled + this.pending > 512 * 1024 * 1024) throw new Error("Model too large");
+  }
+
+  async inflate(member: Uint8Array<ArrayBuffer>, bytes: number) {
     // Cap live zlib contexts even for thousands of tiny messages.
     if (this.active >= 128) await new Promise<void>(resolve => this.waiting.push(resolve));
     else this.active++;
@@ -195,6 +209,7 @@ export async function readWelcomeChunk(data: ArrayBuffer, reads = new WelcomeRea
   // Capture references at arrival, before a preceding transfer can prune
   // them. Only the ordered consumer updates the cache.
   const payload = new Uint8Array(data, HEADER);
+  if (payload[0] === 0x73 && payload.length !== 103) throw new Error("Invalid model reference");
   const reference = payload[0] === 0x73 ? new TextDecoder().decode(payload) : null;
   const member = reference ? cache?.lookup(reference) : payload;
   if (!member) throw new Error("Missing model part");
@@ -203,7 +218,8 @@ export async function readWelcomeChunk(data: ArrayBuffer, reads = new WelcomeRea
   }
   const bytes = new DataView(member.buffer, member.byteOffset + member.length - 4).getUint32(0, true);
   if (!bytes || bytes > MAX_PART_BYTES) throw new Error("Invalid model part size");
-  const [text, digest] = await Promise.all([reads.inflate(member, bytes, assembled), cache?.verify(member, reference)]);
+  reads.reserve(bytes, member.byteLength, assembled);
+  const [text, digest] = await Promise.all([reads.inflate(member, bytes), cache?.verify(member, reference)]);
   const keep = cache && digest ? () => cache.keep(index, count, member, digest) : undefined;
   return { index, count, text, bytes, encoded: member.byteLength, keep };
 }

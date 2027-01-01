@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import { createHash } from "node:crypto";
 import { joinPieces, writeInPieces } from "../src/hub";
-import { clientMessageSchema } from "../src/protocol";
+import { clientMessageSchema, MAX_HELD_PARTS } from "../src/protocol";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { asElementId, asRevision, DEFAULT_SETTINGS, type ModelState } from "@permitzip/bim-kernel";
 import { AgentSession, clientProtocol, InMemoryCommitStore, PROTOCOL_FEATURES, Sequencer, SyncClient, SyncHub, welcomeSender } from "../src";
@@ -527,4 +527,69 @@ test("early insertions and deletions preserve later pieces and the exact seriali
     expect(joinPieces(pieces)).toBe(JSON.stringify(edited));
     expect(pieces.slice(2)).toEqual(original.slice(2));
   }
+});
+
+test.each(["denied", "area", "bad part", "handoff", "access check"])("claims after %s", async event => {
+  const send = jest.fn(), close = jest.fn();
+  const client = new SyncClient({ send, close }, actor);
+  try {
+    client.opened(true);
+    client.receiveSocket(binaryPart("{", 0, 2));
+    await client["reading"];
+    expect(client["cache"].claims()).toHaveLength(1);
+    if (event === "denied") client.receive(JSON.stringify({ type: "denied", reason: "access revoked" }));
+    if (event === "area") client.setInterest({ areas: [{ level: "L1" }] });
+    if (event === "bad part") {
+      client.receiveSocket(new ArrayBuffer(8));
+      await client["reading"];
+      expect(close).toHaveBeenCalledTimes(1);
+    }
+    client.closed(event === "handoff" ? 4001 : event === "access check" ? 4002 : 1006);
+    client.opened(true);
+    expect(send.mock.calls.at(-1)?.[0].includes("heldParts")).toBe(event === "handoff" || event === "access check");
+  } finally { client.dispose(); }
+});
+
+test("omit claims that would take a hello past the authority's pre-auth limit", () => {
+  const sent: string[] = [];
+  const client = new SyncClient({ send: raw => sent.push(raw), close: jest.fn() }, actor);
+  try {
+    const cache = client["cache"];
+    for (let i = 0; i <= MAX_HELD_PARTS; i++) {
+      cache.keep(i, MAX_HELD_PARTS + 1, new Uint8Array(1), "sha384:" + i.toString(16).padStart(96, "0"));
+    }
+    expect(cache.claims()).toHaveLength(MAX_HELD_PARTS);
+    client.opened(true);
+    expect(sent[0]).toContain("heldParts");
+    client.closed();
+    client.setToken("é".repeat(15000));
+    client.opened(true);
+    expect(sent[1]).not.toContain("heldParts");
+    expect(Buffer.byteLength(sent[1] ?? "")).toBeLessThanOrEqual(65536);
+  } finally { client.dispose(); }
+});
+
+test("a reference is captured before an earlier transfer prunes the cache", async () => {
+  const cache = new WelcomeCache();
+  const frame = binaryPart("retained", 0, 2);
+  (await readWelcomeChunk(frame, undefined, 0, cache)).keep?.();
+  const [digest] = cache.claims();
+  const ref = new Uint8Array(111);
+  ref[7] = 2;
+  ref.set(new TextEncoder().encode(digest), 8);
+  const pending = readWelcomeChunk(ref.buffer, undefined, 0, cache);
+  cache.keep(0, 1, new Uint8Array(1), "other");
+  expect(cache.claims()).not.toContain(digest);
+  const part = await pending;
+  expect(part.text).toBe("retained");
+  expect(cache.claims()).not.toContain(digest);
+  part.keep?.();
+  expect(cache.claims()).toContain(digest);
+});
+
+test("large model groups fit the existing claim count without truncating text or digests", () => {
+  const groups = Array.from({ length: 1080 }, (_, i) => "é" + i);
+  const parts = welcomeChunks(groups);
+  expect(parts.length + 1).toBeLessThanOrEqual(MAX_HELD_PARTS);
+  expect(parts.map(part => part.text).join("")).toBe(groups.join(""));
 });

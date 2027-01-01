@@ -526,7 +526,9 @@ export class SyncClient implements SyncAdapter {
     // The authority refreshes expiring credentials. Hosted sign-out also
     // uses 4401, so only keep parts for the explicit renewal notice.
     const refreshing = code === 4401 && reason === "sign-in expiring";
-    if (code && code >= 4000 && !refreshing) this.forgetWelcome();
+    // Handoff and temporary admission failures both retry full authorization.
+    const retrying = code === 4001 || code === 4002;
+    if (code && code >= 4000 && !refreshing && !retrying) this.forgetWelcome();
     this.resetReads();
     this.copyGeneration = undefined;
     this.welcomeParts = null;
@@ -779,9 +781,9 @@ export class SyncClient implements SyncAdapter {
         if ("error" in result) throw result.error;
         part = result;
         reads.release(part);
-        part.keep?.();
         welcome = this.addPart(part, this.welcomeParts, part.bytes);
         if (!welcome && !this.welcomeParts) throw new Error("Invalid model transfer");
+        part.keep?.();
       } catch (error) {
         console.error("[bim-sync] failed to read the model transfer", error);
         this.forgetWelcome();

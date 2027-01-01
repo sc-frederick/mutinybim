@@ -27,12 +27,13 @@ function connecting(takesMs: number | null) {
   }
   Object.assign(globalThis, { WebSocket: Socket })
   const received: string[] = []
+  const closed = jest.fn()
   const session = Object.assign(Object.create(ModelSession.prototype), {
     reconnectRandom: () => 0.5, disposed: false, halted: false, attempts: 0, status: 'connecting', reconnectMs: 500, silenceMs: STALE_CONNECTION_MS,
     askedSince: null, unanswered: [], socket: null, connectTimer: null, reconnectTimer: null,
     authority: { url: 'ws://127.0.0.1/sync', modelId: 'm-slow' }, getToken: async () => 'token', events: { onProblem: jest.fn() },
     client: {
-      setToken: jest.fn(), closed: jest.fn(), publishPresence: jest.fn(), awaitingModel: false,
+      setToken: jest.fn(), closed, publishPresence: jest.fn(), awaitingModel: false,
       receiveSocket(raw: string, receive: (text: string) => void) { receive(raw) },
       receive(raw: string) {
         received.push(raw)
@@ -44,7 +45,7 @@ function connecting(takesMs: number | null) {
   }) as { askedSince: number | null; openSocket(): Promise<void>; checkLiveness(): void }
   void session.openSocket()
   const timer = setInterval(() => session.checkLiveness(), LIVENESS_CHECK_MS)
-  return { sockets, received, session, stop: () => clearInterval(timer) }
+  return { sockets, received, session, closed, stop: () => clearInterval(timer) }
 }
 
 const realSocket = globalThis.WebSocket
@@ -125,4 +126,12 @@ it('shows download progress and the connected wait without hiding pending edits'
   }
   expect(statusBadge('catching_up', { ...save, pending: 1 }, modelArriving(0.42)).label).toContain('kept on this computer')
   expect(statusBadge('offline', save, modelArriving(0.42)).label).toContain('Reconnecting')
+})
+
+it('forwards the exact close code and reason to the model client', async () => {
+  const { sockets, closed, stop } = connecting(null)
+  await jest.advanceTimersByTimeAsync(0)
+  sockets[0]!.emit('close', { code: 4401, reason: 'sign-in expiring' })
+  expect(closed).toHaveBeenCalledWith(4401, 'sign-in expiring')
+  stop()
 })

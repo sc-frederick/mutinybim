@@ -101,7 +101,13 @@ referenced members again before use. If one is missing or damaged it
 clears the cache and reconnects without claims. Ending the session,
 changing identity, access or area, or switching models or branches
 discards the cache. Renewing an expiring token for the same person
-keeps the parts. Hosts must end the session when changing accounts.
+keeps the parts. A model handoff (4001) or temporary access-check failure
+(4002) also keeps them for the next authorized download. A denial always
+clears them. Hosts must end the session when changing accounts.
+
+For large models the sender groups adjacent fragments before compression
+so more records fit in the bounded list of claims. Each claim still names
+one complete gzip member by its full digest.
 
 ## Deprecation
 
