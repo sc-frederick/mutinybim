@@ -744,7 +744,8 @@ export class SyncClient implements SyncAdapter {
   receiveSocket(data: unknown, text: (raw: string) => void = raw => this.receive(raw)): void {
     const reads = this.reads;
     const previous = this.reading;
-    if (typeof data === "string" && !previous) return text(data);
+    // A refusal ends the download it arrives behind, and the host closes the line right after it.
+    if (typeof data === "string" && (!previous || data.startsWith('{"type":"denied"'))) return text(data);
     const raw = typeof data === "string" ? data : null;
     const decoded = this.binary && data instanceof ArrayBuffer
       ? readWelcomeChunk(data, reads, this.welcomeParts?.length ?? 0).catch((error: unknown) => ({ error }))
@@ -1125,6 +1126,7 @@ export class SyncClient implements SyncAdapter {
         console.error("[bim-sync] server error", { code: msg.code ?? null, messageType: msg.messageType ?? null, message: msg.message });
         return;
       case "denied":
+        this.resetReads();
         if (this.heartbeat) clearInterval(this.heartbeat);
         this.heartbeat = null;
         this.setStatus("denied");

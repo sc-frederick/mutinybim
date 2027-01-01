@@ -299,6 +299,28 @@ test("a later decode failure is observed immediately, even when an old socket's 
   } finally { client.dispose(); }
 });
 
+test("a refusal behind parts still being read reaches the page, and the download cannot undo it", async () => {
+  const held: ((text: string) => void)[] = [];
+  jest.spyOn(WelcomeReads.prototype, "inflate").mockImplementation(() => new Promise(resolve => { held.push(resolve); }));
+  const onDenied = jest.fn(), onView = jest.fn();
+  const client = new SyncClient({ send: jest.fn(), close: jest.fn() }, actor, { onDenied, onView });
+  try {
+    client.opened(true);
+    const raw = JSON.stringify({ type: "welcome", model: { ...model, elements: {} } });
+    client.receiveSocket(binaryPart(raw.slice(0, 9), 0, 2));
+    client.receiveSocket(binaryPart(raw.slice(9), 1, 2));
+    const pending = client["reading"];
+    client.receiveSocket(JSON.stringify({ type: "denied", reason: "access removed" }));
+    client.closed();
+    expect(onDenied).toHaveBeenCalledWith("access removed");
+    held[0]!(raw.slice(0, 9));
+    held[1]!(raw.slice(9));
+    await pending;
+    expect(onView).not.toHaveBeenCalled();
+    expect(client.confirmedModel()).toBeNull();
+  } finally { client.dispose(); }
+});
+
 test("in-flight and completed out-of-order parts share the assembled model's byte budget", async () => {
   const reads = new WelcomeReads();
   const part = binaryPart("a".repeat(1024), 0, 2);
