@@ -593,3 +593,22 @@ test("large model groups fit the existing claim count without truncating text or
   expect(parts.length + 1).toBeLessThanOrEqual(MAX_HELD_PARTS);
   expect(parts.map(part => part.text).join("")).toBe(groups.join(""));
 });
+
+test("a text reconnect omits even previously verified model parts", async () => {
+  const sent: string[] = [];
+  const client = new SyncClient({ send: raw => sent.push(raw), close: jest.fn() }, actor);
+  try {
+    client.opened(true);
+    client.receiveSocket(binaryPart("{", 0, 2));
+    await client["reading"];
+    client.closed();
+    client.opened(false);
+    expect(sent[1]).toContain(PROTOCOL_FEATURES.welcomeParts);
+    expect(sent[1]).not.toContain(PROTOCOL_FEATURES.welcomeGzip);
+    expect(sent[1]).not.toContain(PROTOCOL_FEATURES.welcomeReuse);
+    expect(sent[1]).not.toContain("heldParts");
+    client.closed();
+    client.opened(true);
+    expect(sent[2]).toContain("heldParts");
+  } finally { client.dispose(); }
+});
