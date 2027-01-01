@@ -19,7 +19,7 @@ class Socket {
 const sockets: Socket[] = []
 const realSocket = globalThis.WebSocket
 const authority = { url: 'ws://example.test/sync', modelId: 'jitter' }
-const client = () => ({ setToken: jest.fn(), closed: jest.fn(), opened: jest.fn(), publishPresence: jest.fn(), dispose: jest.fn() })
+const client = () => ({ setToken: jest.fn(), receiveSocket: jest.fn(), closed: jest.fn(), opened: jest.fn(), publishPresence: jest.fn(), dispose: jest.fn() })
 type TestSession = {
   scheduleReconnect(): void
   openSocket(): Promise<void>

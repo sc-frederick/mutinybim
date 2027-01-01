@@ -700,7 +700,9 @@ export class SyncClient implements SyncAdapter {
       return null;
     }
     if (parsed.type !== "welcome_part") return parsed;
-    return this.addPart(parsed, pending);
+    const welcome = this.addPart(parsed, pending);
+    if (welcome || this.welcomeParts) this.events.onModelArriving?.((parsed.index + 1) / parsed.count);
+    return welcome;
   }
 
   private addPart({ count, index, text }: { count: number; index: number; text: string }, pending: SyncClient["welcomeParts"]) {
@@ -713,7 +715,6 @@ export class SyncClient implements SyncAdapter {
     transfer.chunks.push(text);
     if (transfer.chunks.length < count) {
       this.welcomeParts = transfer;
-      this.events.onModelArriving?.(transfer.chunks.length / count);
       return null;
     }
     // A fragment envelope may only carry a welcome. Never dispatch another envelope recursively.
@@ -725,7 +726,6 @@ export class SyncClient implements SyncAdapter {
       return null;
     }
     if (!isServerMessage(whole) || whole.type !== "welcome" || !whole.model) return null;
-    this.events.onModelArriving?.(1);
     return whole;
   }
 
@@ -738,19 +738,32 @@ export class SyncClient implements SyncAdapter {
     const next = (previous ?? Promise.resolve()).then(async () => {
       if (generation !== this.socketGeneration) return;
       if (typeof data === "string") return text(data);
-      if (!this.binary || !(data instanceof ArrayBuffer)) throw new Error("Unexpected binary message");
-      const part = await readWelcomeChunk(data);
-      if (generation !== this.socketGeneration) return;
-      if ((part.index ? this.welcomeParts?.length ?? 0 : 0) + part.text.length > 512 * 1024 * 1024) throw new Error("Model too large");
-      const welcome = this.addPart(part, this.welcomeParts);
+      let part, welcome;
+      try {
+        if (!this.binary || !(data instanceof ArrayBuffer)) throw new Error("Unexpected binary message");
+        part = await readWelcomeChunk(data);
+        if (generation !== this.socketGeneration) return;
+        if ((part.index ? this.welcomeParts?.length ?? 0 : 0) + part.text.length > 512 * 1024 * 1024) throw new Error("Model too large");
+        welcome = this.addPart(part, this.welcomeParts);
+        if (!welcome && !this.welcomeParts) throw new Error("Invalid model transfer");
+      } catch (error) {
+        if (generation !== this.socketGeneration) return;
+        console.error("[bim-sync] failed to read the model transfer", error);
+        this.socketGeneration++;
+        this.transport.close();
+        return;
+      }
+      this.events.onModelArriving?.((part.index + 1) / part.count);
       if (welcome) this.act(welcome);
-      else if (!this.welcomeParts) throw new Error("Invalid model transfer");
+    }).catch(error => {
+      // Surface listener failures like synchronous WebSocket callbacks. Keep
+      // the read queue usable, since another download cannot fix a handler.
+      if (typeof reportError === "function") reportError(error);
+      else queueMicrotask(() => { throw error; });
     });
     this.reading = next;
     void next.then(() => {
       if (this.reading === next) this.reading = null;
-    }, () => {
-      if (this.reading === next) this.transport.close();
     });
   }
 

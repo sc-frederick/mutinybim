@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
+import { modelSocketCompression } from "./model-socket-compression";
 import {
   NO_MODEL_ACCESS,
   NO_SUCH_MODEL,
@@ -884,8 +885,7 @@ const PRE_AUTH_MAX_QUEUED = 8;
 const wss = new WebSocketServer({
   noServer: true,
   maxPayload: MAX_WS_PAYLOAD,
-  // Only outgoing welcomes use gzip. Never inflate a peer's messages.
-  perMessageDeflate: false,
+  perMessageDeflate: modelSocketCompression,
 });
 
 function deny(socket: WebSocket, reason: string, code = 4003): void {
@@ -896,6 +896,7 @@ function deny(socket: WebSocket, reason: string, code = 4003): void {
 
 function onConnection(socket: WebSocket, req: IncomingMessage, urlModel: string | null, urlProject: string | null): void {
   counters.connections += 1;
+  if ((req.headers["sec-websocket-extensions"] ?? "").includes("permessage-deflate")) counters.compressed += 1;
   const id = randomUUID();
   let live: { runtime: ModelRuntime; conn: LiveConn } | null = null;
   let helloAt = 0;
@@ -914,18 +915,17 @@ function onConnection(socket: WebSocket, req: IncomingMessage, urlModel: string 
     clearTimeout(authTimer);
     authTimer = null;
   };
-  function sentWelcome(compressed: boolean) {
+  function sentWelcome() {
     if (welcomed) return;
     welcomed = true;
-    if (compressed) counters.compressed += 1;
     sample(cold ? timings.joinColdMs : timings.joinWarmMs, performance.now() - helloAt);
   }
-  const sender = welcomeSender(socket, presenceSender(socket, req.socket), () => sentWelcome(true));
+  const sender = welcomeSender(socket, presenceSender(socket, req.socket), sentWelcome);
   const hubConn = {
     ...sender,
     id,
     send: (data: string) => {
-      if (data.startsWith('{"type":"welcome"')) sentWelcome(false);
+      if (data.startsWith('{"type":"welcome"')) sentWelcome();
       sender.send(data);
     },
   };

@@ -2,7 +2,7 @@
 import { gzipSync, gunzipSync } from "node:zlib";
 import { asElementId, asRevision, DEFAULT_SETTINGS, type ModelState } from "@permitzip/bim-kernel";
 import { clientProtocol, InMemoryCommitStore, PROTOCOL_FEATURES, Sequencer, SyncClient, SyncHub, welcomeSender } from "../src";
-import { welcomeChunks } from "../src/welcome-gzip";
+import { readWelcomeChunk, welcomeChunks } from "../src/welcome-gzip";
 
 const actor = { id: "sam", kind: "human", name: "Sam" } as const;
 const model: ModelState = {
@@ -145,4 +145,70 @@ test.each(["truncated", "corrupt", "oversized"])("a %s gzip part breaks only its
     expect(close).toHaveBeenCalledTimes(1);
     expect(client.confirmedModel()).toBeNull();
   } finally { client.dispose(); }
+});
+
+test("listener failures surface without closing the socket or losing queued messages", async () => {
+  const calls: unknown[] = [];
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "reportError");
+  Object.defineProperty(globalThis, "reportError", { configurable: true, value: (error: unknown) => calls.push(error) });
+  const close = jest.fn();
+  const viewError = new Error("view listener");
+  const textError = new Error("text listener");
+  let finish!: () => void;
+  const done = new Promise<void>(resolve => { finish = resolve; });
+  const client = new SyncClient({ send: jest.fn(), close }, actor, {
+    onView() { throw viewError; },
+    onWriteAccess(canWrite) { if (canWrite === false) finish(); },
+  });
+  try {
+    client.opened(true);
+    const hub = await serve();
+    const { conn, socket } = line(data => client.receiveSocket(Uint8Array.from(data).buffer), raw => {
+      if (raw === "throws") client.receiveSocket(raw, () => { throw textError; });
+      else client.receiveSocket(raw);
+    });
+    const sent = jest.spyOn(socket, "send");
+    hub.join(conn);
+    await hub.handle(conn, hello());
+    conn.send("throws");
+    conn.send(JSON.stringify({ type: "model_access", canWrite: false }));
+    await done;
+    expect(sent).toHaveBeenCalledWith(expect.any(Uint8Array), { compress: false });
+    expect(calls).toEqual([viewError, textError]);
+    expect(close).not.toHaveBeenCalled();
+    expect(client.confirmedModel()).toEqual(model);
+  } finally {
+    client.dispose();
+    if (prior) Object.defineProperty(globalThis, "reportError", prior);
+    else Reflect.deleteProperty(globalThis, "reportError");
+  }
+});
+
+test("a shared revision keeps each reader's permissions and filtered content separate", async () => {
+  const hub = await serve();
+  async function read(id: string, canWrite: boolean, label?: string) {
+    let finish!: () => void;
+    const done = new Promise<void>(resolve => { finish = resolve; });
+    const { conn, frames } = line(undefined, text => { if (text === "end") finish(); });
+    const reader = { ...conn, id, filterBeforeSplit: label ? (raw: string) => raw.replaceAll("Visible", label) : undefined };
+    hub.join(reader, { actorId: id, canWrite, canManage: canWrite, canonicalActor: { ...actor, id } });
+    await hub.handle(reader, JSON.stringify({ ...JSON.parse(hello()), actor: { ...actor, id } }));
+    reader.send("end");
+    await done;
+    hub.leave(reader);
+    return JSON.parse(frames.flatMap(frame => typeof frame === "string" ? [] : [gunzipSync(frame.subarray(8)).toString()]).join(""));
+  }
+  const copies = await Promise.all([read("ann", true), read("bob", false), read("cy", false, "Hidden"), read("di", false, "Masked")]);
+  expect(copies.map(w => [w.actor.id, w.canWrite, w.model.elements.L0.name.split(" ")[0]])).toEqual([
+    ["ann", true, "Visible"], ["bob", false, "Visible"], ["cy", false, "Hidden"], ["di", false, "Masked"],
+  ]);
+});
+
+test.each(["another member", "padding", "junk", "wrong checksum", "empty"])("reject a gzip part with %s", async kind => {
+  const bytes = gzipSync(kind === "empty" ? "" : "abc");
+  if (kind === "wrong checksum") bytes.writeUInt32LE(0, bytes.length - 8);
+  const extra = kind === "another member" ? gzipSync("def") : kind === "padding" ? Buffer.alloc(8) : kind === "junk" ? Buffer.from("JUNK") : Buffer.alloc(0);
+  const frame = Uint8Array.from(Buffer.concat([Buffer.alloc(8), bytes, extra]));
+  frame[7] = 2;
+  await expect(readWelcomeChunk(frame.buffer)).rejects.toThrow();
 });

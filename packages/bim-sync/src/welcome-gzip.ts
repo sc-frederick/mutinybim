@@ -31,7 +31,7 @@ interface Socket {
   readonly readyState: number;
   readonly OPEN: number;
   readonly bufferedAmount: number;
-  send(data: Uint8Array): void;
+  send(data: Uint8Array, options: { compress: false }): void;
   terminate(): void;
 }
 
@@ -86,7 +86,7 @@ export function welcomeSender(socket: Socket, plain: (text: string) => void, onS
         frame.writeUInt32BE(parts.length, 4);
         frame.set(bytes, HEADER);
         pending -= part.bytes;
-        socket.send(frame);
+        socket.send(frame, { compress: false });
         if (current()) prepare(index + 4);
       }
       if (!current()) return;
@@ -117,15 +117,36 @@ export async function readWelcomeChunk(data: ArrayBuffer) {
   const header = new DataView(data);
   const index = header.getUint32(0), count = header.getUint32(4);
   if (index >= count || count > 65536) throw new Error("Invalid model part index");
-  if (typeof process !== "undefined" && typeof process.getBuiltinModule === "function") {
-    const { gunzip } = process.getBuiltinModule("node:zlib");
-    const output = await new Promise<Uint8Array>((resolve, reject) => {
-      gunzip(new Uint8Array(data, HEADER), { maxOutputLength: MAX_PART_BYTES, chunkSize: 256 * 1024 },
-        (error, bytes) => error ? reject(error) : resolve(bytes));
-    });
-    return { index, count, text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(output) };
+  const text = await inflate(new Uint8Array(data, HEADER));
+  return { index, count, text };
+}
+
+async function inflate(member: Uint8Array<ArrayBuffer>) {
+  // The sender emits the fixed ten-byte gzip header without optional fields.
+  if (member.length < 20 || member[0] !== 31 || member[1] !== 139 || member[2] !== 8 || member[3] !== 0) {
+    throw new Error("Invalid gzip header");
   }
-  const reader = new Blob([new Uint8Array(data, HEADER)]).stream().pipeThrough(new DecompressionStream("gzip")).getReader();
+  if (typeof process !== "undefined" && typeof process.getBuiltinModule === "function") {
+    // Node 22 gunzip and DecompressionStream accept concatenated members.
+    // Stop at the first deflate end marker and verify its exact trailer.
+    const { createInflateRaw, crc32 } = process.getBuiltinModule("node:zlib");
+    const stream = createInflateRaw({ chunkSize: 64 * 1024 });
+    const body = member.subarray(10, -8);
+    const trailer = new DataView(member.buffer, member.byteOffset + member.length - 8);
+    stream.end(body);
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of stream) {
+      if (!Buffer.isBuffer(chunk) || (size += chunk.length) > MAX_PART_BYTES) throw new Error("Invalid model part size");
+      chunks.push(chunk);
+    }
+    const output = Buffer.concat(chunks, size);
+    if (stream.bytesWritten !== body.length || !size || size !== trailer.getUint32(4, true) || crc32(output) !== trailer.getUint32(0, true)) {
+      throw new Error("Invalid gzip trailer");
+    }
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(output);
+  }
+  const reader = new Blob([member]).stream().pipeThrough(new DecompressionStream("gzip")).getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let text = "", bytes = 0;
   for (;;) {
@@ -140,5 +161,5 @@ export async function readWelcomeChunk(data: ArrayBuffer) {
   }
   text += decoder.decode();
   if (!text) throw new Error("Empty model part");
-  return { index, count, text };
+  return text;
 }

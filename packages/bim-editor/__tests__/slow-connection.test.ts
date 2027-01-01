@@ -33,6 +33,7 @@ function connecting(takesMs: number | null) {
     authority: { url: 'ws://127.0.0.1/sync', modelId: 'm-slow' }, getToken: async () => 'token', events: { onProblem: jest.fn() },
     client: {
       setToken: jest.fn(), closed: jest.fn(), publishPresence: jest.fn(), awaitingModel: false,
+      receiveSocket(raw: string, receive: (text: string) => void) { receive(raw) },
       receive(raw: string) {
         received.push(raw)
         this.awaitingModel = JSON.parse(raw).type === 'welcome_part'
