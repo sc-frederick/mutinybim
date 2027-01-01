@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { createHash } from "node:crypto";
+import { joinPieces, writeInPieces } from "../src/hub";
 import { clientMessageSchema } from "../src/protocol";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { asElementId, asRevision, DEFAULT_SETTINGS, type ModelState } from "@permitzip/bim-kernel";
@@ -372,13 +373,13 @@ test.each([
 });
 
 /** Use a fresh hub for every send, as after a server restart. */
-async function download(request: string, filter?: (raw: string) => string): Promise<ArrayBuffer[]> {
+async function download(request: string, filter?: (raw: string) => string, canWrite?: boolean): Promise<ArrayBuffer[]> {
   const hub = await serve();
   let finish!: () => void;
   const flushed = new Promise<void>(resolve => { finish = resolve; });
   const { conn, frames } = line(undefined, text => { if (text === "end") finish(); });
   const reader = { ...conn, filterBeforeSplit: filter };
-  hub.join(reader);
+  hub.join(reader, canWrite === undefined ? undefined : { actorId: actor.id, canWrite, reportWriteAccess: true });
   await hub.handle(reader, request);
   reader.send("end");
   await flushed;
@@ -433,7 +434,23 @@ test("cut, retry on a restarted server, then reconnect unchanged and forget clai
     client.closed();
     expect(request()).not.toContain("heldParts");
     await read(cold);
-    client.setToken("different");
+    client.closed(4401, "sign-in expiring");
+    client.setToken("refreshed");
+    const renewed = request();
+    expect(renewed).toContain("heldParts");
+    expect(renewed).toContain("refreshed");
+    // Access can change while disconnected, without a model_access event.
+    const downgraded = await download(renewed, undefined, false);
+    expect(downgraded.some(reference)).toBe(true);
+    await read(downgraded);
+    expect(client.canWrite()).toBe(false);
+    client.closed();
+    expect(request()).not.toContain("heldParts");
+    await read(await download(hello(), undefined, false));
+    client.closed(4401, "You signed out.");
+    expect(request()).not.toContain("heldParts");
+    await read(cold);
+    client.setToken(undefined);
     client.closed();
     expect(request()).not.toContain("heldParts");
   } finally { client.dispose(); }
@@ -497,4 +514,17 @@ test("the client limits retained bytes and verifies the cached bytes again on a 
   const large = new WelcomeCache();
   for (let i = 0; i < 10; i++) large.keep(i, 10, new Uint8Array(1024 * 1024), String(i));
   expect(large.claims()).toHaveLength(8);
+});
+
+test("early insertions and deletions preserve later pieces and the exact serialized model", () => {
+  const message = { type: "welcome", model };
+  const original = writeInPieces(message);
+  expect(original.length).toBeGreaterThan(3);
+  const { L1: removed, ...rest } = model.elements;
+  for (const elements of [rest, { first: removed!, ...model.elements }]) {
+    const edited = { ...message, model: { ...model, elements } };
+    const pieces = writeInPieces(edited);
+    expect(joinPieces(pieces)).toBe(JSON.stringify(edited));
+    expect(pieces.slice(2)).toEqual(original.slice(2));
+  }
 });

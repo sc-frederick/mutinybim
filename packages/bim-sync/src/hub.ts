@@ -171,8 +171,14 @@ function pauseAfterCopy(records: number, tookMs: number): void {
   pausing = pauseTurns(tookMs >= LONG_COPY_MS);
 }
 
-/** Records written, and filtered, as one piece of a welcome. */
-const RECORDS_PER_PIECE = 250;
+// Prefer stable boundaries so inserting or removing a record doesn't move
+// every later one. FNV-1a selects about one id in 128, never for identity.
+function endsPiece(id: string): boolean {
+  let hash = 2166136261;
+  for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);
+  return ((hash ^ (hash >>> 16)) & 127) === 0;
+}
+
 const ELEMENTS_HERE = `elements-${globalThis.crypto.randomUUID()}`;
 
 /** The message without its records, then the records in order, each piece JSON of its own. `joinPieces` makes the message of them. */
@@ -180,8 +186,16 @@ export function writeInPieces(message: { readonly type?: string; readonly model:
   const { elements } = message.model;
   const ids = Object.keys(elements);
   const pieces = [JSON.stringify({ ...message, model: { ...message.model, elements: ELEMENTS_HERE } })];
-  for (let at = 0; at < ids.length; at += RECORDS_PER_PIECE) {
-    pieces.push(JSON.stringify(Object.fromEntries(ids.slice(at, at + RECORDS_PER_PIECE).map((id) => [id, elements[id]]))));
+  for (let at = 0; at < ids.length;) {
+    const limit = Math.min(at + 640, ids.length);
+    let end = Math.min(at + 112, limit);
+    while (end < limit) {
+      const id = ids[end - 1];
+      if (id === undefined || endsPiece(id)) break;
+      end++;
+    }
+    pieces.push(JSON.stringify(Object.fromEntries(ids.slice(at, end).map((id) => [id, elements[id]]))));
+    at = end;
   }
   return pieces;
 }

@@ -46,7 +46,7 @@ void startViewer({
       });
       socket.addEventListener("message", (e) => client.receiveSocket(e.data));
       socket.addEventListener("close", event => {
-        client.closed(event.code);
+        client.closed(event.code, event.reason);
         setTimeout(() => void connect(), backoff);
         backoff = Math.min(backoff * 2, 8000);
       });

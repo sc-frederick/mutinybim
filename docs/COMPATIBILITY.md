@@ -100,7 +100,8 @@ model session, including parts received before a disconnect. It checks
 referenced members again before use. If one is missing or damaged it
 clears the cache and reconnects without claims. Ending the session,
 changing identity, access or area, or switching models or branches
-discards the cache.
+discards the cache. Renewing an expiring token for the same person
+keeps the parts. Hosts must end the session when changing accounts.
 
 ## Deprecation
 

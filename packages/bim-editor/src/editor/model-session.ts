@@ -1984,7 +1984,7 @@ export class ModelSession {
     socket.addEventListener('close', (e) => {
       if (this.socket !== socket) return
       this.socket = null
-      client.closed(e.code)
+      client.closed(e.code, e.reason)
       if (!opened) {
         console.error('[building-model] live editing connection failed to open', { url: authority.url, modelId: authority.modelId, attempt: this.attempts, code: e.code })
       } else if (this.accepted && !this.connectTimer) {
