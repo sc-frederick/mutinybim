@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { escapeStopsPick } from '../escape-step'
 import type { ElementId, SourceCandidates, Vec2 } from '@permitzip/bim-kernel'
 import { GRIP_IDLE, gripFirstUseHint, gripHint, gripStep, gripTarget, type GripDrop, type GripState } from './grip-controller'
 import { useGripFirstUse } from './use-grip-first-use'
@@ -57,8 +58,7 @@ export function PlanConnectGrip({ elementId, answer, at, paperMmPerPx, paperOf, 
   useEffect(() => {
     if (state.kind === 'idle') return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.stopPropagation()
+      if (!escapeStopsPick(e, 'stopPropagation')) return
       set(gripStep(live.current, { type: 'escape' }).state)
       hint('Connect cancelled; nothing changed.')
     }

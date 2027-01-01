@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
+import { controlOwnsKey, escapeStopsPick } from '../escape-step'
 import {
   elementsOfKind,
   isCalibrated,
@@ -207,11 +208,14 @@ export function SpacesPlanLayer({ projectId, model, view, paperOf, paperPerPixel
       if (e.key === 'Shift') setShift(e.type === 'keydown')
       if (e.type !== 'keydown') return
       if (e.key === 'Escape') {
-        e.stopPropagation()
+        if (!escapeStopsPick(e, 'stopPropagation')) return
         setCorners([])
         hint('Stopped drawing; nothing changed.')
         onCancel()
-      } else if (e.key === 'Enter') {
+        return
+      }
+      if (controlOwnsKey(e)) return
+      if (e.key === 'Enter') {
         e.preventDefault()
         finish(corners)
       } else if (e.key === 'Backspace' && corners.length > 0) {

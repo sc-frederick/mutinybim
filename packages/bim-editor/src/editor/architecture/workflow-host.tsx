@@ -24,7 +24,7 @@ import { DRAFTING_GRID_MM, snapPoint, wallsNear, type Snap } from './tools/snap'
 import { toolTypeFor } from './tools/tool-types'
 import { linkedReferenceWords, linkedSnapNear } from '../linked-reference/linked-reference-store'
 import { useLinkedReferenceState } from '../linked-reference/use-linked-reference'
-import { typingInField } from '../input/typing-in-field'
+import { controlOwnsKey } from '../escape-step'
 
 /** How near (screen pixels) the pointer must come to snap. */
 const SNAP_PX = 12
@@ -228,7 +228,7 @@ export function WorkflowHost({ services, outlet }: WorkflowHostProps): ReactNode
   useEffect(() => {
     if (!armed || !ctx) return undefined
     const key = (e: KeyboardEvent) => {
-      if (!TOOL_KEYS.has(e.key) || typingInField(e.target) || e.metaKey || e.ctrlKey) return
+      if (!TOOL_KEYS.has(e.key) || controlOwnsKey(e) || e.metaKey || e.ctrlKey) return
       const d = draftRef.current
       if (!d) return
       e.preventDefault()

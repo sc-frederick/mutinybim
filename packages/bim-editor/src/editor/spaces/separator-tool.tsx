@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { escapeStopsPick } from '../escape-step'
 import { spaceAt, type ElementId, type ModelState, type Vec2, type ViewOnPaper } from '@permitzip/bim-kernel'
 import { orthogonal, tracePointAt } from './trace-geometry'
 
@@ -49,8 +50,7 @@ export function SeparatorTool({ model, levelId, view, z, toPaper, paperOf, hint,
     hint('Separation line: click on one wall, then on the wall across the room. Shift keeps it square. Esc stops.')
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Shift') setShift(e.type === 'keydown')
-      if (e.type !== 'keydown' || e.key !== 'Escape') return
-      e.stopPropagation()
+      if (e.type !== 'keydown' || !escapeStopsPick(e, 'stopPropagation')) return
       hint('Stopped; nothing changed.')
       onCancel()
     }

@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useLayoutEffect, useRef } from 'react'
+import { escapeStopsPick } from '../escape-step'
 import type { ModelViewer3D } from '@permitzip/bim-viewer-3d'
 import { snapLevelHeight, viewerSurfacePicker, type SurfaceHit, type SurfacePicker } from './surface-pick'
 
@@ -73,8 +74,7 @@ export function useLevelPick({
         })
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.stopPropagation()
+      if (!escapeStopsPick(e, 'stopPropagation')) return
       handlers.current.hint(null)
       handlers.current.onCancel()
     }

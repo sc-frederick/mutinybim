@@ -7,7 +7,7 @@ import { clientOnly as dynamic } from '@permitzip/bim-editor/client-only'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SheetTitle } from '../../contracts/building-model/sheet-title'
 import { toast } from 'sonner'
-import { escapeLeavesField, leftFieldHint } from '../escape-step'
+import { controlOwnsKey, escapeLeavesField, leftFieldHint } from '../escape-step'
 import { CircleHelp, Scan, ChevronDown, Eye, EyeOff, KeyRound, Circle, Cloud, Minus, MousePointer2, MoveHorizontal, PaintBucket, PenTool, Printer, Puzzle, Rainbow, Repeat, ShieldAlert, Spline, Square, SquareDashed, TableProperties, Tag, Trash2, Type, Hexagon, Waves, Waypoints, ZoomIn, ZoomOut } from 'lucide-react'
 import { MAX_NOTE_ABOUT_ELEMENTS, noteAlignColumnFor, noteAlignGroupColumns, noteHasRefs, noteIn2dView, geometryAt, gridArcOf, viewPlacement, DEFAULT_ANNOTATION_CROP_OFFSET_MM, DEFAULT_NOTE_SIZE_MM, ELEV_RADIUS_MM, HEAD_RADIUS_MM, NORTH_ARROW_RADIUS_MM, boxToPaper, paperToBox, LEADER_ARROWS, NOTE_LIMITS, DEFAULT_PLAN_SCALE, paperSizeText, unitSystemOf, type UnitSystem, calloutBoundaryPolygon, calloutHead, calloutLeaderAnchor, calloutSyncCommands, canonicalJson, drawDimension, elementsOfKind, elevationMarkCenter, enlargedPlanCommands, gridBubbleEndpoints, isMarkupViewType, layoutDraft, leaderPrimitives, leaderStart, noteAutoShoulderPaper, noteContentFingerprint, noteLabel, noteLeadersAfterMove, noteText, normalizeParagraphs, paragraphsForCommand, polygonBounds, projectMarkupToPaper, referencingSheet, resolveBlockTableScheduleView, resolveNote, sectionMarkEndpoints, tagLines, graphicsProfileOf,
   tagLinkedDetail,
@@ -1317,8 +1317,7 @@ export function DrawingCanvas({ target, drawingAliases, onTagAll, model, shapes,
     const onLengthKey = (e: KeyboardEvent) => {
       if (!draftInput.active || noteEdit || tracing || (placing && modelView) || plineSketch || boundary ||
           e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return
-      if (e.target instanceof HTMLElement && (e.target.matches('input, textarea, select') || e.target.isContentEditable)) return
-      if (keyOwnedByPicker(e.target, paperRef.current)) return
+      if (controlOwnsKey(e) || keyOwnedByPicker(e.target, paperRef.current)) return
       if (draftInput.handleKey(e.key) || (draftInput.preview.typedLength && e.key.length === 1)) {
         e.preventDefault()
         e.stopPropagation()
@@ -1326,16 +1325,19 @@ export function DrawingCanvas({ target, drawingAliases, onTagAll, model, shapes,
     }
     const onKey = (e: KeyboardEvent) => {
       const tag = e.target instanceof HTMLElement ? e.target.tagName : ''
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target instanceof HTMLElement && e.target.isContentEditable) || noteEdit) {
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || (tag === 'SELECT' && e.key === 'Escape') || (e.target instanceof HTMLElement && e.target.isContentEditable) || noteEdit) {
         // Esc in a drawing tool's option field leaves the field; the next Esc stops the tool.
-        const field = noteEdit ? null : escapeLeavesField(e, tool !== 'select')
+        // Place, Draw space and Ceiling handle Esc in capture. Blurring
+        // a property here can turn a canceled action into a save.
+        if (tracing || (placing && modelView)) return
+        const field = noteEdit ? null : escapeLeavesField(e, tag === 'SELECT' || tool !== 'select')
         if (field) {
           field.blur()
-          toast(leftFieldHint(tool))
+          if (tool !== 'select') toast(leftFieldHint(tool))
         }
         return
       }
-      if (e.key.length === 1 && keyOwnedByPicker(e.target, paperRef.current)) return
+      if (controlOwnsKey(e, !!(plineSketch || boundary)) || (e.key.length === 1 && keyOwnedByPicker(e.target, paperRef.current))) return
       // The Draw space and Place layers own Enter, Backspace and Esc while they are on.
       if (tracing || (placing && modelView)) return
       if (keyTakenByModelTool(e)) return

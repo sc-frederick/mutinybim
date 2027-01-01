@@ -662,6 +662,9 @@ export function SheetScheduleInlineEditor({
       role="dialog"
       aria-label={`Edit ${cell.heading} in ${grid.viewName}`}
       data-testid="sheet-schedule-inline-editor"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !e.defaultPrevented) handleKeyDown(e)
+      }}
       data-cell-row={cell.rowIndex}
       data-cell-col={cell.colIndex}
       data-column-id={cell.columnId}

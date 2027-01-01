@@ -7,6 +7,8 @@
  * Choose Select in the ribbon"; in 3D a focused Route field swallowed it.
  */
 
+import { typingInField } from './input/typing-in-field'
+
 /** Tools, as the person names what they are doing. */
 const DOING: Readonly<Record<string, string>> = {
   route: 'routing',
@@ -22,13 +24,32 @@ export function doingWord(tool: string): string {
   return DOING[tool] ?? 'using this tool'
 }
 
-/** Menus, lists and dialogs answer their own Esc (they close); a field inside one is never ours to leave. */
-const OWNS_ESCAPE = '[role="dialog"],[role="alertdialog"],[role="listbox"],[role="menu"],[data-radix-popper-content-wrapper]'
+/** Menus, dialogs and inline edits that cancel on Esc must see it before a tool can blur the field. */
+const OWNS_KEYS = '[data-inline-edit],[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-radix-popper-content-wrapper]'
 
 /** Keep picker keystrokes inside the popup, even before focus leaves its trigger. */
 export function pickerOwnsKey(target: EventTarget | null): boolean {
   return typeof Element !== 'undefined' && target instanceof Element &&
     !!target.closest('[role="listbox"],[role="combobox"][aria-expanded="true"]')
+}
+
+function ownsEscape(target: EventTarget | null): boolean {
+  return pickerOwnsKey(target) || (typeof Element !== 'undefined' && target instanceof Element &&
+    !!target.closest(`${OWNS_KEYS},[aria-haspopup][aria-expanded="true"]`))
+}
+
+/** Give text, inline actions and popups their keys before a drawing tool consumes them. */
+export function controlOwnsKey(e: KeyboardEvent, allowSelectEnter = false): boolean {
+  // Saving or cancelling can unmount the field while the key is still down.
+  if (e.repeat && (e.key === 'Enter' || e.key === 'Escape')) return true
+  if (typingInField(e.target) && !(allowSelectEnter && e.key === 'Enter' && e.target instanceof HTMLSelectElement)) return true
+  if (!(e.target instanceof Element)) return false
+  // A closed picker returns focus to its trigger. By the time Enter
+  // bubbles to the 3D view the same key may already have reopened it.
+  if (e.key === 'Escape' || e.eventPhase === Event.CAPTURING_PHASE) {
+    if (ownsEscape(e.target)) return true
+  } else if (e.target.closest(OWNS_KEYS)) return true
+  return !!e.target.closest('[data-view-actions]') && (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown')
 }
 
 /** React also bubbles keystrokes from a portal through its logical parent. */
@@ -50,7 +71,16 @@ function isField(target: EventTarget | null): target is HTMLElement {
  */
 export function escapeLeavesField(e: { readonly key: string; readonly target: EventTarget | null; readonly defaultPrevented: boolean }, toolActive: boolean): HTMLElement | null {
   if (e.key !== 'Escape' || e.defaultPrevented || !toolActive || !isField(e.target)) return null
-  return e.target.closest(OWNS_ESCAPE) ? null : e.target
+  return ownsEscape(e.target) ? null : e.target
+}
+
+/** A picker runs in capture. Never blur a field before it can cancel its own edit. */
+export function escapeStopsPick(e: KeyboardEvent, consume: 'stopPropagation' | 'preventDefault'): boolean {
+  if (e.key !== 'Escape' || e.repeat || e.defaultPrevented || ownsEscape(e.target)) return false
+  // Preserve each picker's capture behavior. Passing a consumed Escape
+  // on to a form can submit it on blur or close a pane with unsaved text.
+  e[consume]()
+  return true
 }
 
 /** What the hint says after Esc left a field. */

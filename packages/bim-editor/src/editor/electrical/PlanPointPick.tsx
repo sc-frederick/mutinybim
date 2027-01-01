@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { escapeStopsPick } from '../escape-step'
 import type { Vec2 } from '@permitzip/bim-kernel'
 import { ToolHintBar } from '../ToolHintBar'
 
@@ -25,11 +26,10 @@ export function PlanPointPick({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.preventDefault()
+      if (!escapeStopsPick(e, 'preventDefault')) return
       onCancel()
     }
-    // Capture: the pick owns Esc while it is armed, ahead of menus that kept focus.
+    // The pick owns Esc once any menu or inline edit has closed.
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [onCancel])

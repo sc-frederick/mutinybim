@@ -55,7 +55,7 @@ import {
 } from '../electrical/WireContextMenu'
 import { matchesWire, type WireSelection } from '../electrical/WireProperties'
 import { parseLength } from '../views-sheets/draft/draft-input'
-import { clipOf, clipWords, copiedHint, currentClip, pasteCommand, pasteIds, rememberClip, typingIn } from '../views-sheets/draft/copy-paste'
+import { clipOf, clipWords, copiedHint, currentClip, pasteCommand, pasteIds, rememberClip } from '../views-sheets/draft/copy-paste'
 import { snapMemberMove } from '../architecture/member-move'
 import type { ModelEditBridge } from './bridge'
 import { PlanSymbolGrips } from './PlanSymbolGrips'
@@ -81,7 +81,7 @@ import { drawingCursorClass } from '../place-planned-live'
 import { gripFor, submitGripDrop, type GripDrop } from '../connect-grip/grip-controller'
 import { dragWallFace, newElementId } from '../placement'
 import { ROUTE_CHECK_COLOUR, routeTicksAcross } from './route-ticks'
-import { drawingEscapeStep, escapeLeavesField, leftFieldHint, stoppedToolHint } from '../escape-step'
+import { controlOwnsKey, drawingEscapeStep, escapeLeavesField, leftFieldHint, stoppedToolHint } from '../escape-step'
 import { DrawingPlusSpots } from './DrawingPlusSpots'
 
 // The "+" grip loads on demand: nothing of it is in the plan's first paint.
@@ -678,7 +678,7 @@ export function ModelDrawingLayer({ backgrounds, model, view, bridge, paperOf, p
   const pointerAt = useRef<Vec2 | null>(null)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || typingIn(e.target)) return
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || controlOwnsKey(e)) return
       const key = e.key.toLowerCase()
       if (key === 'c') {
         // Only the drawing the pointer is over answers, so a sheet with several plans copies once.
@@ -721,6 +721,10 @@ export function ModelDrawingLayer({ backgrounds, model, view, bridge, paperOf, p
         emitHint(leftFieldHint(bridge.tool))
         return
       }
+      // On a printed plan Enter also finishes Route from its own settings.
+      const routeEnter = routing && e.key === 'Enter' && !e.repeat && !e.isComposing && !e.defaultPrevented &&
+        e.target instanceof HTMLInputElement && e.target.closest('[data-route-settings]')
+      if (!routeEnter && controlOwnsKey(e)) return
       if (drag?.kind === 'run' && !e.metaKey && !e.ctrlKey && (LENGTH_KEY.test(e.key) || e.key === 'Backspace' || (e.key === 'Enter' && drag.typed))) {
         e.preventDefault()
         e.stopPropagation()

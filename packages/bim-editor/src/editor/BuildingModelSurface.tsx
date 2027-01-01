@@ -250,7 +250,7 @@ import { clearLinkedReference, setLinkedReferenceError, setLinkedReferenceLoadin
 import { linkedPickVisibility } from './linked-display/linked-pick-visibility'
 import { contextMenuSurface } from './views-sheets/context-menu-surface'
 import { useLinkedReferenceLoader } from './linked-reference/use-linked-reference'
-import { clipOf, copiedHint, currentClip, pasteBlocked, pasteIds, pasteNear, rememberClip, subscribeClip, typingIn } from './views-sheets/draft/copy-paste'
+import { clipOf, copiedHint, currentClip, pasteBlocked, pasteIds, pasteNear, rememberClip, subscribeClip } from './views-sheets/draft/copy-paste'
 import { isDetailShape, type DetailShape } from './ribbon/annotate-tab'
 import type { PrintChoice } from './views-sheets/ViewsSheetsDialogs'
 import { DrawingSetRequests } from './views-sheets/DrawingSetRequests'
@@ -264,7 +264,7 @@ import { newViewDisplay, useViewDisplayPrefsFrom } from './views-sheets/use-view
 import { useViewCameraMemoryFrom } from './views-sheets/use-view-camera-memory'
 import { CameraPlacement, cameraMemoryKey, framingSignature, startsGameWalk } from './views-sheets/view-camera-memory'
 import { FREE_3D_KEY } from '../contracts/building-model/view-camera-prefs'
-import { VIEW_TYPE_LABEL, isDrawingOnlyView, newId, sameOpen, type CreatableViewType, type OpenItem, type ProjectHubSection, type SubmitCommand } from './views-sheets/types'
+import { VIEW_TYPE_LABEL, isDrawingOnlyView, newId, sameOpen, viewRenameRefusal, type CreatableViewType, type OpenItem, type ProjectHubSection, type SubmitCommand } from './views-sheets/types'
 import { useSheetPager } from './views-sheets/SheetPager'
 import { DocumentTabBar } from './views-sheets/DocumentTabBar'
 import { pdfDrop, usePdfTabs } from './views-sheets/pdf-tabs'
@@ -322,7 +322,8 @@ import { pinWalkWallPull, wallPullRefusal } from './wall-change-revision'
 import { place3dView } from './walk/show-view-3d'
 import { NewVersionNotice, reloadWaitReason } from './page-build/NewVersionNotice'
 import { toolBlocker } from './tool-readiness'
-import { escapeLeavesField, leftFieldHint } from './escape-step'
+import { escapeLeavesField, escapeStopsPick, leftFieldHint } from './escape-step'
+import { handKeyboardToDrawing } from './menu-close'
 import { drawingToolStopsModelTool, stoppedByModelTool } from './tool-switch'
 import { TopDownPlanMemory, openWholeModel } from './open-whole-model'
 import { groupSelectionKeys } from './selection-keys'
@@ -821,6 +822,7 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
   const applyInheritRef = useRef<(pick: InheritPick) => void>(() => undefined)
   /** The live session once it has a model (state, so render can read levels and types from it). */
   const [live, setLive] = useState<ModelSession | null>(null)
+  const [openedCopy, setOpenedCopy] = useState<symbol | null>(null)
   const publishActivity = useCallback((activity: Presence['activity']) => live?.publishActivity(activity), [live])
 
   const actor = useMemo<Actor>(() => ({ id: userId, name: userName, kind: 'human' }), [userId, userName])
@@ -862,11 +864,17 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
   useEffect(() => {
     const container = canvasRef.current
     if (!openConfig || !container || !addOnsReady) return
+    let copy: symbol | undefined
     const session = new ModelSession(container, actor, {
       onPhase: setPhase,
       onReferenceLoaded: (info) => setReferences((prev) => [...prev.filter((r) => r.id !== info.id), info]),
       onReferenceRemoved: (id) => setReferences((prev) => prev.filter((r) => r.id !== id)),
       onModel: (accepted, current, changedIds) => {
+        if (copy !== session.openedCopy()) {
+          copy = session.openedCopy()
+          setOpenedCopy(copy)
+          setRequest((r) => r?.kind === 'rename_view' ? null : r)
+        }
         loadsLayer.noteChanged(changedIds)
         modelStore.publish(current, changedIds)
         viewStore.publish(session.currentView(), null)
@@ -1569,7 +1577,10 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
     if (!session || switchAuthorityUrl === null || switchModelId === null) return
     const stayingOn = session.liveModelId()
     const why = session.reconnect({ url: switchAuthorityUrl, modelId: switchModelId })
-    if (!why) return
+    if (!why) {
+      if (stayingOn !== switchModelId) setRequest((r) => r?.kind === 'rename_view' ? null : r)
+      return
+    }
     setProposalFocus(null)
     toast(why)
     openBranch(stayingOn ? (parseBranchModelId(stayingOn)?.branchId ?? null) : null)
@@ -3300,6 +3311,9 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
         }
         return
       }
+      // A press can outlive the editor it just closed. Other controls,
+      // including Save to View in the lighting popover, keep model shortcuts.
+      if (e.repeat && (e.key === 'Enter' || e.key === 'Escape')) return
       const session = sessionRef.current
       if ((e.metaKey || e.ctrlKey) && (e.key === 'z' || e.key === 'Z' || e.key === 'y')) {
         e.preventDefault()
@@ -4002,8 +4016,7 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
       pointer.y = e.clientY
     }
     const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.preventDefault()
+      if (!escapeStopsPick(e, 'preventDefault')) return
       setInPlacePick(false)
       setToolHint('Model in place cancelled.')
     }
@@ -4154,7 +4167,7 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
   useEffect(() => {
     if (showDrawing) return
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || typingIn(e.target)) return
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || typingInField(e.target)) return
       const key = e.key.toLowerCase()
       if (key === 'c' && selectedIds.length > 0) {
         e.preventDefault()
@@ -4715,6 +4728,15 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
     else if (entry.inModel) editProjectPart(entry.definition)
     else setPartEditor({ definition: entry.definition })
   }
+  const renameView = (view: ViewElement, name: string, modelId: string) => {
+    if (!canEdit) return blockedReason || 'This view is read only.'
+    const session = sessionRef.current
+    if (!session || session.openedCopy() !== openedCopy) return 'The model changed. Reopen the view to rename it.'
+    const client = session.syncChannel()
+    const why = viewRenameRefusal(view, modelId, client?.view(), client?.confirmedModel())
+    if (why) return why
+    return submitWithUndo({ type: 'rename_view', viewId: view.id, name }, `rename to ${name}`)
+  }
   const rail = useStableHandlers<SurfaceRailProps>({
     store: modelStore,
     onOpenChecklist: () => setCoordinationOpen(true),
@@ -4733,7 +4755,8 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
       workflowServices.openViewRail?.(railId, viewId)
     },
     onRequest: onPanelRequest,
-    onRenameView: (view, name) => submitWithUndo({ type: 'rename_view', viewId: view.id, name }, `rename to ${name}`),
+    openedCopy,
+    onRenameView: renameView,
     spaces: spacesOpen
       ? {
           levelId: spacesLevelId,
@@ -5836,7 +5859,7 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
                         references={currentReferences.map((r) => ({ id: r.id, label: r.label, discipline: r.discipline }))}
                         display="drawing"
                         onDisplay={() => {}}
-                        onRename={() => setRequest({ kind: 'rename_view', view })}
+                        onRename={() => setRequest({ kind: 'rename_view', view, modelId: shownModel.modelId })}
                         background={backgroundStates[view.id]}
                         hostLevelId={vpLevelId}
                         levelName={canonicalViewLevel(shownModel, view.props?.level) ?? null}
@@ -5879,7 +5902,7 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
                       references={currentReferences.map((r) => ({ id: r.id, label: r.label, discipline: r.discipline }))}
                       display={openView ? viewDisplay : 'drawing'}
                       onDisplay={openView ? chooseDisplay : () => {}}
-                      onRename={() => setRequest({ kind: 'rename_view', view: inspectedView })}
+                      onRename={() => setRequest({ kind: 'rename_view', view: inspectedView, modelId: shownModel.modelId })}
                       background={backgroundStates[inspectedView.id]}
                       hostLevelId={inspectedLevelId}
                       levelName={canonicalViewLevel(shownModel, inspectedView.props?.level) ?? null}
@@ -6567,7 +6590,7 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
                     references={currentReferences.map((r) => ({ id: r.id, label: r.label, discipline: r.discipline }))}
                     display={openView ? viewDisplay : 'drawing'}
                     onDisplay={openView ? chooseDisplay : () => {}}
-                    onRename={() => setRequest({ kind: 'rename_view', view: inspectedView })}
+                    onRename={() => model && setRequest({ kind: 'rename_view', view: inspectedView, modelId: model.modelId })}
                     phaseFields={viewPhaseFields(inspectedView)}
                     crop3d={inspectedView.viewType === 'three_d' ? crop3dControls : undefined}
                     elements={model?.elements}
@@ -6686,7 +6709,7 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
                     <ChevronDown className="size-3" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-44" data-testid="angle-snap-menu">
+                <DropdownMenuContent align="end" className="w-44" data-testid="angle-snap-menu" {...(tool === 'route' && { onCloseAutoFocus: handKeyboardToDrawing })}>
                   <DropdownMenuLabel className="text-xs">Angle snap</DropdownMenuLabel>
                   <DropdownMenuSeparator />
                   {ANGLE_SNAP_OPTIONS.map((opt) => {
@@ -7204,7 +7227,7 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
         </ModelFromStore>
       )}
       {request?.kind === 'rename_view' && (
-        <RenameViewDialog view={request.view} onCancel={() => setRequest(null)} onRename={(name) => submitWithUndo({ type: 'rename_view', viewId: request.view.id, name }, `rename to ${name}`)} />
+        <RenameViewDialog view={request.view} onCancel={() => setRequest(null)} onRename={(name) => renameView(request.view, name, request.modelId)} />
       )}
       {request?.kind === 'delete_view' && (
         <ModelFromStore store={modelStore}>

@@ -4,6 +4,7 @@
 import { fireEvent, render } from '@testing-library/react'
 import { asElementId, asRevision, builtinPartType, DEFAULT_SETTINGS, drawView, executeCommand, viewOnPaper, type Command, type ModelState, type Primitive, type ViewElement } from '@permitzip/bim-kernel'
 import { installFirstPartyAddOns } from '@permitzip/bim-first-party'
+import { PartsPanel } from '../src/editor/PartsPanel'
 import { PlaceOnDrawingLayer } from '../src/editor/planned/PlaceOnDrawingLayer'
 
 if (typeof globalThis.PointerEvent === 'undefined') {
@@ -53,6 +54,9 @@ it('preserves symbol text rotationDeg in the 90° placement ghost, matching the 
     </svg>,
   )
 
+  // Typing a view name must not rotate the placement ghost.
+  const { getByRole } = render(<input aria-label="Rename view" />)
+  expect(fireEvent.keyDown(getByRole('textbox'), { key: 'r' })).toBe(true)
   const hit = container.querySelector('[data-testid="place-on-drawing-hit"]')!
   fireEvent.pointerMove(hit, { clientX: 100, clientY: 100, shiftKey: true })
 
@@ -81,4 +85,27 @@ it('preserves symbol text rotationDeg in the 90° placement ghost, matching the 
   for (const p of planTexts) {
     if (p.kind === 'text') expect(p.rotate).toBe(-90)
   }
+
+  // Place still accepts R in its numeric height field. Search keeps the letter.
+  const level = model.elements.L1
+  if (level?.kind !== 'level') throw new Error('Expected placement level')
+  const panel = render(<PartsPanel catalog={[]} levels={[level]} selectedTypeId={null} levelId={level.id} heightFt="9"
+    onSelectType={jest.fn()} onLevel={jest.fn()} onHeight={jest.fn()} onAddLevel={() => null} onStop={jest.fn()} />)
+  const height = panel.getByLabelText('Height (ft)')
+  height.focus()
+  expect(fireEvent.keyDown(height, { key: 'r' })).toBe(false)
+  expect(container.querySelector('[data-testid="place-on-drawing-ghost"]')?.getAttribute('data-rotation')).toBe('180')
+  const search = panel.getByLabelText('Search parts')
+  search.focus()
+  expect(fireEvent.keyDown(search, { key: 'r' })).toBe(true)
+
+  // After picking the part, focus returns to the closed ribbon menu.
+  const menu = render(<button aria-haspopup="menu" aria-expanded="false">Trades</button>).getByRole('button', { name: 'Trades' })
+  menu.focus()
+  expect(fireEvent.keyDown(menu, { key: 'r' })).toBe(false)
+  const phase = render(<button role="combobox" aria-label="Phase" aria-haspopup="listbox" aria-expanded="false" aria-controls="phase-list">Existing</button>).getByRole('combobox', { name: 'Phase' })
+  phase.focus()
+  expect(fireEvent.keyDown(phase, { key: 'r' })).toBe(false)
+  phase.setAttribute('aria-expanded', 'true')
+  expect(fireEvent.keyDown(phase, { key: 'r' })).toBe(true)
 })

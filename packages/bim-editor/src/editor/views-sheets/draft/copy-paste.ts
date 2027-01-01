@@ -132,9 +132,3 @@ export function pasteNear(clip: PartClip, at: Vec2 | null, newId: (sourceId: str
 export function pasteBlocked(clip: PartClip | null, editBlocked: string | null): string | null {
   return editBlocked ?? (clip ? null : 'Nothing copied yet: select what to copy and press Ctrl+C (⌘C on a Mac).')
 }
-
-/** True when a key press belongs to a text field, so Ctrl+C / Ctrl+V there copy text, not parts. */
-export function typingIn(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  return target.isContentEditable || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT'
-}

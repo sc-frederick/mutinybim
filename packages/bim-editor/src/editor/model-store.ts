@@ -121,7 +121,9 @@ export function selectModelForZones(zones: ReadonlySet<string>): ModelSelector<M
     const follows = s.version === lastVersion + 1
     lastVersion = s.version
     const model = s.model
-    if (!model || !prev || !s.changedIds || !follows) return model
+    // An identical fork can have no changed documents and still need
+    // a new model id for commands and local editing state.
+    if (!model || !prev || model.modelId !== prev.modelId || !s.changedIds || !follows) return model
     for (const id of s.changedIds) {
       const now = model.elements[id]
       const before = prev.elements[id]

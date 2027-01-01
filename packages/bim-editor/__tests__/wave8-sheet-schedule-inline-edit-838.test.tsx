@@ -254,13 +254,15 @@ describe('Wave 8 (#838.2): Inline schedule editing directly on sheets', () => {
     expect(screen.queryByTestId('sheet-schedule-inline-editor')).not.toBeInTheDocument()
   })
 
-  it('cancels edits on Escape without calling submit', () => {
+  it.each(['input', 'save'])('cancels edits on Escape from %s without calling submit', (from) => {
     const { submit } = renderSheet()
     fireEvent.doubleClick(screen.getByTestId('viewport-hit-Door Finish Schedule'))
 
     const input = screen.getByTestId('sheet-schedule-cell-input') as HTMLInputElement
     fireEvent.change(input, { target: { value: 'Unsaved Draft' } })
-    fireEvent.keyDown(input, { key: 'Escape' })
+    const control = from === 'save' ? screen.getByTestId('sheet-schedule-commit') : input
+    control.focus()
+    fireEvent.keyDown(control, { key: 'Escape' })
 
     expect(submit).not.toHaveBeenCalled()
     expect(screen.queryByTestId('sheet-schedule-inline-editor')).not.toBeInTheDocument()

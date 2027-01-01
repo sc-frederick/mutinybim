@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
+import { escapeStopsPick } from '../escape-step'
 import { boundingElementWords, lengthText, previewRoomPlacement, previewWallGapRepair, spaceAt, unitSystemOf, type Command, type ElementId, type ModelState, type Vec2, type ViewOnPaper, type WallGapRepairPreview } from '@permitzip/bim-kernel'
 import { Button, Card } from '@permitzip/bim-ui'
 import { measureIn } from '@permitzip/bim-units'
@@ -83,8 +84,7 @@ export function WallsRoomTool({ model, levelId, view, z, paperPerPixel, toPaper,
   }, [hint])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.stopPropagation()
+      if (!escapeStopsPick(e, 'stopPropagation')) return
       if (reviewing) {
         setPending(null)
         hint('Wall extension cancelled. Nothing changed.')

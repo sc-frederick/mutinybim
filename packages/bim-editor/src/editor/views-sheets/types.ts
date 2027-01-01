@@ -1,4 +1,4 @@
-import type { Command, ViewElement } from '@permitzip/bim-kernel'
+import type { Command, ModelState, ViewElement } from '@permitzip/bim-kernel'
 
 /** Sections of the full-page Procore-style Project Hub tab. */
 export type ProjectHubSection = 'storybook' | 'schedule' | 'pricing' | 'coordination' | 'change-orders' | 'governance' | 'versions' | 'pull-requests'
@@ -13,6 +13,20 @@ export type OpenItem =
 
 /** Send one command; null when it is on its way, or the plain reason it was refused. */
 export type SubmitCommand = (command: Command, undoLabel?: string) => string | null
+
+export function viewRenameRefusal(view: ViewElement, modelId: string, live: ModelState | null | undefined, confirmed: ModelState | null | undefined): string | null {
+  if (live?.modelId !== modelId) return 'The model changed. Reopen the view to rename it.'
+  const current = live.elements[view.id]
+  if (current?.kind !== 'view' || current.deleted) return 'This view is no longer available.'
+  if (current.name !== view.name) return `This view is now “${current.name}”. Cancel and reopen it to rename it.`
+  // A pending edit is replayed over a collaborator's saved name. A second
+  // rename would use that newer revision without showing the name it replaces.
+  const saved = confirmed?.elements[view.id]
+  // A new local view has no saved name to overwrite. Its rename queues after creation.
+  if (confirmed?.modelId === modelId && !saved) return null
+  if (saved?.kind !== 'view' || saved.deleted || saved.name !== current.name) return 'A change to this view is still saving. Wait for it to finish, then try again.'
+  return null
+}
 
 export type CreatableViewType = 'floor_plan' | 'ceiling_plan' | 'section' | 'elevation' | 'three_d' | 'detail'
 

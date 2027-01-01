@@ -18,6 +18,7 @@ import { placementName } from './parts-list/placement-target'
 import { PartPreview } from './parts-list/PartPreview'
 import { GroupedPartsList } from './parts-list/GroupedPartsList'
 import { MM_PER_FT } from './placement'
+import { handKeyboardToDrawing } from './menu-close'
 
 interface Props {
   catalog: readonly CatalogEntry[]
@@ -99,7 +100,7 @@ export function PartsPanel({ catalog, levels, selectedTypeId, selectedPart, onSe
               <SelectTrigger id="bm-place-level" size="sm">
                 <SelectValue placeholder="Choose" />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent onCloseAutoFocus={handKeyboardToDrawing}>
                 <SelectGroup>
                   {levels.map((l) => (
                     <SelectItem key={l.id} value={l.id}>
@@ -127,7 +128,7 @@ export function PartsPanel({ catalog, levels, selectedTypeId, selectedPart, onSe
         <SelectTrigger size="sm" aria-label="Category">
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent onCloseAutoFocus={handKeyboardToDrawing}>
           <SelectGroup>
             <SelectItem value="all">All categories</SelectItem>
             {categories.map(([key, label]) => (

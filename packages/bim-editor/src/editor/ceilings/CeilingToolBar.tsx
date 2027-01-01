@@ -30,7 +30,14 @@ export function CeilingToolBar({ settings, parsed, onChange, last, onStop }: Pro
   const slopes = formSlopes(settings.form)
   const set = (patch: Partial<CeilingToolSettings>) => onChange({ ...settings, ...patch })
   return (
-    <div className="flex flex-col gap-2 rounded-lg border border-border bg-background p-3 shadow-md" role="toolbar" aria-label="Ceiling tool" data-testid="ceiling-tool-bar">
+    <div className="flex flex-col gap-2 rounded-lg border border-border bg-background p-3 shadow-md" role="toolbar" aria-label="Ceiling tool" data-ceiling-settings data-testid="ceiling-tool-bar"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && e.target instanceof HTMLInputElement) {
+          e.stopPropagation()
+          e.target.blur()
+        }
+      }}
+    >
       <div className="flex flex-wrap items-end gap-3">
         <Field className="w-auto">
           <FieldLabel>Make it by</FieldLabel>

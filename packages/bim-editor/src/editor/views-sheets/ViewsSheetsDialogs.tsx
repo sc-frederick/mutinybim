@@ -562,7 +562,7 @@ export function RenameViewDialog({ view, onCancel, onRename }: { view: ViewEleme
   const { error, busy, run } = useSave(onCancel)
   return (
     <Dialog open onOpenChange={(open) => !open && onCancel()}>
-      <DialogContent>
+      <DialogContent data-inline-edit>
         <form
           className="flex flex-col gap-4"
           onSubmit={(e) => {

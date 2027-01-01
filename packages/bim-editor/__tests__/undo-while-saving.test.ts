@@ -12,6 +12,7 @@ import * as sync from '@permitzip/bim-sync'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { twoLevels } from '../../bim-kernel/__tests__/a13a-fixtures'
 import { describeCommand, ModelSession, type SessionEvents } from '../src/editor/model-session'
+import { viewRenameRefusal } from '../src/editor/views-sheets/types'
 
 /** A busy computer can take a while. */
 jest.setTimeout(120_000)
@@ -180,6 +181,31 @@ describe('while a newer edit is still saving', () => {
     await p.saved()
     expect(p.now()).toBe('a Plan 0')
   })
+})
+
+test('a new view can be renamed before its creation is confirmed', async () => {
+  const p = await open()
+  expect(p.sam.submitCommand({ type: 'create_view', viewId: 'new', name: 'Copy', viewType: 'detail' })).toBeNull()
+  const model = p.sam.syncChannel()?.view()
+  const view = model?.elements.new
+  if (!model || view?.kind !== 'view') throw new Error('Missing local copy')
+  expect(p.sam.confirmedModel()?.elements.new).toBeUndefined()
+  expect(viewRenameRefusal(view, model.modelId, model, p.sam.confirmedModel())).toBeNull()
+  expect(p.sam.submitCommand({ type: 'rename_view', viewId: view.id, name: 'Detail' })).toBeNull()
+  await waitFor(() => expect(p.sam.confirmedModel()?.elements.new).toMatchObject({ name: 'Detail' }))
+})
+
+test('a pending rename cannot mask a collaborator’s confirmed name on the next save', async () => {
+  const p = await open()
+  const key = p.rename('Local')
+  p.loseEdit(key)
+  await p.alex({ type: 'rename_view', viewId: 'v', name: 'Other' })
+  await waitFor(() => expect(p.sam.confirmedModel()?.elements.v).toMatchObject({ name: 'Other' }))
+  const predicted = p.sam.syncChannel()?.view()
+  const view = predicted?.elements.v
+  if (!predicted || view?.kind !== 'view') throw new Error('Missing plan')
+  expect(view.name).toBe('Local')
+  expect(viewRenameRefusal(view, predicted.modelId, predicted, p.sam.confirmedModel())).toMatch(/sav/i)
 })
 
 describe('pressed quickly', () => {

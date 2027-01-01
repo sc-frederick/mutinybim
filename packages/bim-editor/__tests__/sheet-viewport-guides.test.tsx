@@ -33,6 +33,18 @@ function sheet() {
   return { gesture, submit }
 }
 
+test('Delete on dialog Cancel leaves the selected viewport in place', () => {
+  const { submit } = sheet()
+  const popup = render(<div role="dialog" aria-label="Rename view"><button>Cancel</button></div>)
+  const cancel = screen.getByRole('button', { name: 'Cancel' })
+  cancel.focus()
+  for (const key of ['Delete', 'Backspace']) fireEvent.keyDown(cancel, { key })
+  expect(submit).not.toHaveBeenCalled()
+  popup.unmount()
+  fireEvent.keyDown(document.body, { key: 'Delete' })
+  expect(submit).toHaveBeenCalledWith(expect.objectContaining({ type: 'remove_viewport', viewportId: 'vp-Left' }), expect.anything())
+})
+
 test('sliding along a viewport edge does not change its crop', () => {
   const { gesture, submit } = sheet()
   gesture('viewport-grips-Left-w', 26, 150, 0, 12)

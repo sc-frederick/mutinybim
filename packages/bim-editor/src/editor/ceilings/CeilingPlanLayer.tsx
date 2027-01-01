@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
+import { controlOwnsKey, escapeStopsPick } from '../escape-step'
 import { modelToPaperPoint, spaceAt, spaceOutlines, viewModelLevel, type Command, type ModelState, type Vec2, type ViewOnPaper } from '@permitzip/bim-kernel'
 import { newElementId } from '../placement'
 import { orthogonal, roomSnapSegments, snapPoint, tracePointAt, type SnapKind } from '../spaces/trace-geometry'
@@ -111,12 +112,17 @@ export function CeilingPlanLayer({ model, view, paperOf, paperPerPixel, submit, 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Shift') setShift(e.type === 'keydown')
       if (e.type !== 'keydown') return
+      const setting = e.target instanceof HTMLInputElement && e.target.closest('[data-ceiling-settings]')
       if (e.key === 'Escape') {
-        e.stopPropagation()
+        if (setting || !escapeStopsPick(e, 'stopPropagation')) return
         setCorners([])
         hint('Stopped the Ceiling tool; nothing changed.')
         onCancel()
-      } else if (drawing && e.key === 'Enter') {
+        return
+      }
+      // The tool's own height and slope fields can finish an outline.
+      if (controlOwnsKey(e) && !(setting && e.key === 'Enter' && !e.repeat && !e.isComposing)) return
+      if (drawing && e.key === 'Enter') {
         e.preventDefault()
         finish(corners)
       } else if (drawing && e.key === 'Backspace' && corners.length > 0) {

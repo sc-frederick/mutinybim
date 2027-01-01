@@ -2,7 +2,7 @@
 
 import type { EditorFileTree } from '@permitzip/bim-editor-host'
 import { ModelFiles } from './ModelFiles'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { ArrowUpDown, Box, ChartColumn, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Compass, FileText, Folder, FolderOpen, Layers, MoreHorizontal, Network, PenLine, Play, Plus, Printer, Scissors, Search, SquareDashed, Stamp, TableProperties, type LucideIcon } from 'lucide-react'
 import { MAY_BE_ON_SEVERAL_SHEETS, canonicalViewLevel, compareSheetNumbers, compareViews, compareViewsByLevel, disciplineLabel, documentIndex, formScheduleSupport, linkedDetailStaleness, listDisciplines, resolveViewProps, sheetsByNumber, type ModelState, type Sheet, type StoredDiagramKind, type ViewElement } from '@permitzip/bim-kernel'
 import { Badge } from '../../ui/badge'
@@ -40,7 +40,7 @@ export type PanelRequest =
   | { readonly kind: 'new_diagram'; readonly diagramKind: StoredDiagramKind }
   | { readonly kind: 'new_sheet' }
   | { readonly kind: 'new_schedule' }
-  | { readonly kind: 'rename_view'; readonly view: ViewElement }
+  | { readonly kind: 'rename_view'; readonly view: ViewElement; readonly modelId: string }
   | { readonly kind: 'duplicate_view'; readonly view: ViewElement }
   | { readonly kind: 'save_detail'; readonly view: ViewElement }
   | { readonly kind: 'detail_revision'; readonly view: ViewElement }
@@ -76,8 +76,9 @@ interface Props {
   readonly fileTree?: { tree: EditorFileTree; scope: string; writable: boolean }
   readonly onOpen: (item: OpenItem) => void
   readonly onRequest: (request: PanelRequest) => void
-  /** Inline rename on double-click of a view row; returns refusal reason or null. Falls back to `rename_view` dialog when omitted. */
-  readonly onRenameView?: (view: ViewElement, name: string) => string | null
+  /** Rename from the row menu. Returns a refusal or null. Falls back to the dialog when omitted. */
+  readonly openedCopy?: symbol | null
+  readonly onRenameView?: (view: ViewElement, name: string, modelId: string) => string | null
   /** Who is looking: their own working 3D view is listed, other people's are not. */
   readonly userId?: string
   /** The rail draws the title and the New button in its section header. */
@@ -231,7 +232,7 @@ const VIEW_CATEGORY_ORDER: Readonly<Record<string, number>> = {
   Diagrams: 60,
 }
 
-export function ViewsSheetsPanel({ fileTree, playbackForView, onOpenPlayback, model, canEdit, blockedReason, open, onOpen, onRequest, onRenameView, userId, headerless = false }: Props) {
+export function ViewsSheetsPanel({ fileTree, playbackForView, onOpenPlayback, model, canEdit, blockedReason, open, onOpen, onRequest, openedCopy, onRenameView, userId, headerless = false }: Props) {
   const host = useOptionalEditorHost()
   // Where the host prints no sets, say so on the buttons before anyone presses them.
   const setsUnavailable = host ? drawingSetsUnavailableReason(host.data, host.capabilities) : null
@@ -239,11 +240,20 @@ export function ViewsSheetsPanel({ fileTree, playbackForView, onOpenPlayback, mo
   // A filter temporarily replaces the tree. Keep expansion choices here so clearing
   // the search or toggling a parent restores the same set of expanded groups.
   const [query, setQuery] = useState('')
+  // Filtering and regrouping can unmount a row while a conflicting name is being copied.
+  // A restored copy may have the same model id, view ids and names.
+  const [edits, setEdits] = useState(() => ({
+    scope: { modelId: model?.modelId, openedCopy }, drafts: new Map<string, RenameDraft>(),
+  }))
+  const { scope, drafts } = edits
+  if (scope.modelId !== model?.modelId || scope.openedCopy !== openedCopy) {
+    setEdits({ scope: { modelId: model?.modelId, openedCopy }, drafts: new Map() })
+  }
   const [overrides, setOverrides] = useState<ReadonlyMap<string, boolean>>(new Map())
   const [bulkOpen, setBulkOpen] = useState<boolean | null>(null)
-  function groupState(id: string, defaultOpen = true) {
+  function groupState(id: string, defaultOpen = true, hasDraft = false) {
     return {
-      open: overrides.get(id) ?? bulkOpen ?? defaultOpen,
+      open: hasDraft || (overrides.get(id) ?? bulkOpen ?? defaultOpen),
       onOpenChange: (next: boolean) => setOverrides((prev) => new Map(prev).set(id, next)),
     }
   }
@@ -295,6 +305,8 @@ export function ViewsSheetsPanel({ fileTree, playbackForView, onOpenPlayback, mo
   // the sheet already has viewports, so dragging views onto a new sheet stays direct.
   const openSheetViewportCount = open.kind === 'sheet' ? (index?.viewportsBySheet.get(open.id)?.length ?? 0) : 0
   const viewsState = groupState('views', open.kind !== 'sheet' || visibleViews.length <= 20 || openSheetViewportCount === 0)
+  // Pin the active edit without changing the user's Collapse all setting.
+  const showViews = viewsState.open || drafts.size > 0
   const sheetsState = groupState('sheets')
   const allCollapsed = !viewsState.open && !sheetsState.open
   function toggleCollapseAll() {
@@ -432,7 +444,7 @@ export function ViewsSheetsPanel({ fileTree, playbackForView, onOpenPlayback, mo
   // On large projects, mount just the group headings and the active branch.
   // The list can grow to hundreds of interactive rows, each with its own menu.
   const viewGroup = (label: string, items: readonly ViewElement[], parent?: string) =>
-    groupState(parent ? `folder:${JSON.stringify([parent, label])}` : `views:${viewGroupBy}:${label}`, visibleViews.length <= 20 || (open.kind === 'view' && items.some((v) => v.id === open.id)))
+    groupState(parent ? `folder:${JSON.stringify([parent, label])}` : `views:${viewGroupBy}:${label}`, visibleViews.length <= 20 || items.some((v) => open.kind === 'view' && v.id === open.id), items.some((v) => drafts.has(v.id)))
   const sheetGroup = (key: string, items: readonly Sheet[]) =>
     groupState(`sheets:${key}`, sheets.length <= 20 || (open.kind === 'sheet' && items.some((s) => s.id === open.id)))
 
@@ -444,18 +456,34 @@ export function ViewsSheetsPanel({ fileTree, playbackForView, onOpenPlayback, mo
       const text = fields.join(' ').toLowerCase()
       return words.every((word) => text.includes(word))
     }
+    // Keep edits accessible through further remote renames. An unmatched
+    // draft isn't a search hit and must never become the target of Enter.
+    const otherDrafts: ViewElement[] = []
+    const views = visibleViews.filter((v) => {
+      const props = effectivePropsOf(v)
+      const hit = matches([v.name, viewCategoryHeading(v), props.browserGroup, disciplineDisplayLabel(props.discipline), viewLevelLabel(model, v), viewBoundElementLabel(model, v), sheetNumberOf.get(v.id)])
+      if (!hit && drafts.has(v.id)) otherDrafts.push(v)
+      return hit
+    }).sort(sortViews)
     return {
-      views: visibleViews.filter((v) => {
-        const props = effectivePropsOf(v)
-        return matches([v.name, viewCategoryHeading(v), props.browserGroup, disciplineDisplayLabel(props.discipline), viewLevelLabel(model, v), viewBoundElementLabel(model, v), sheetNumberOf.get(v.id)])
-      }).sort(sortViews),
+      views,
+      otherDrafts,
       sheets: sheets.filter((sheet) => matches([sheet.number, sheet.title, sheetGroupLabel(sheet.props?.group, sheet.props?.discipline, sheet.number)])),
     }
-  }, [terms, visibleViews, sheets, model, effectivePropsOf, sheetNumberOf, sortViews])
+  }, [terms, visibleViews, sheets, model, effectivePropsOf, sheetNumberOf, sortViews, drafts])
 
-  const renderView = (view: ViewElement) => (
+  const setDraft = (id: string, draft: RenameDraft | null) => setEdits((prev) => {
+    // The menu can finish closing after a restore or branch change.
+    if (prev.scope !== scope) return prev
+    const next = new Map(prev.drafts)
+    if (draft) next.set(id, draft)
+    else next.delete(id)
+    return { scope, drafts: next }
+  })
+  const renderView = (view: ViewElement) => model && (
     <ViewRow
       key={view.id}
+      modelId={model.modelId}
       view={view}
       playback={onOpenPlayback && playbackForView?.(view)}
       onOpenPlayback={onOpenPlayback}
@@ -470,6 +498,8 @@ export function ViewsSheetsPanel({ fileTree, playbackForView, onOpenPlayback, mo
       onOpen={() => onOpen({ kind: 'view', id: view.id })}
       onRequest={onRequest}
       onRenameView={onRenameView}
+      draft={drafts.get(view.id)}
+      setDraft={(draft) => setDraft(view.id, draft)}
     />
   )
   const renderSheet = (sheet: Sheet) => (
@@ -530,6 +560,19 @@ export function ViewsSheetsPanel({ fileTree, playbackForView, onOpenPlayback, mo
           />
         </div>
       )}
+      {Array.from(drafts, ([id, draft]) => visibleViews.some(view => view.id === id) ? null : (
+        <div key={id} className="px-2 py-1 text-xs" data-inline-edit onKeyDown={(e) => {
+          e.stopPropagation()
+          if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+            e.preventDefault()
+            setDraft(id, null)
+          }
+        }}>
+          <Input ref={draft.focus.field} value={draft.name} readOnly aria-label={`Rename view ${draft.original}`} />
+          <p role="alert">This view is no longer available. Copy your draft before cancelling.</p>
+          <RenameCancel draft={draft} setDraft={(next) => setDraft(id, next)} />
+        </div>
+      ))}
       {!model ? (
         <Empty className="border p-3">
           <EmptyHeader>
@@ -543,15 +586,15 @@ export function ViewsSheetsPanel({ fileTree, playbackForView, onOpenPlayback, mo
             {results.views.length + results.sheets.length === 0 ? 'No matching views or sheets' : `${results.views.length} ${results.views.length === 1 ? 'view' : 'views'} · ${results.sheets.length} ${results.sheets.length === 1 ? 'sheet' : 'sheets'}`}
           </p>
           {results.sheets.map(renderSheet)}
-          {results.views.map(renderView)}
+          {results.views.concat(results.otherDrafts).map(renderView)}
         </div>
       ) : (
         <>
-          <Collapsible {...viewsState} data-testid="views-section">
+          <Collapsible open={showViews} onOpenChange={viewsState.onOpenChange} data-testid="views-section">
             <div className="flex items-center justify-between gap-1" data-testid="views-browser-controls">
               <CollapsibleTrigger asChild>
                 <Button variant="ghost" size="sm" className={cn(HEADING_CLASS, 'text-[11px] tracking-wider text-muted-foreground uppercase')} data-testid="views-section-toggle">
-                  {viewsState.open ? <ChevronDown data-icon="inline-start" /> : <ChevronRight data-icon="inline-start" />}
+                  {showViews ? <ChevronDown data-icon="inline-start" /> : <ChevronRight data-icon="inline-start" />}
                   Views
                   <span className="ml-1 text-xs font-normal text-muted-foreground tabular-nums">{visibleViews.length}</span>
                 </Button>
@@ -800,7 +843,48 @@ const VIEW_ICONS: Record<ViewElement['viewType'], LucideIcon> = {
   profile: PenLine, three_d: Box, detail: PenLine, schedule: TableProperties, chart: ChartColumn,
 }
 
+// One ref per edit. A regroup can replace a focused row between two
+// keystrokes. Restore its selection only if focus left with the row.
+function renameFocus() {
+  let opening = true
+  let selection: [number, number] | null = null
+  const field = (input: HTMLInputElement | null) => {
+    if (!input) return
+    if (opening) input.focus()
+    else if (selection && document.activeElement === document.body) {
+      input.focus()
+      input.setSelectionRange(...selection)
+    }
+    opening = false
+    selection = null
+    return () => {
+      if (document.activeElement === input) selection = [input.selectionStart ?? 0, input.selectionEnd ?? 0]
+    }
+  }
+  let cancelFocused = false
+  const cancel = (button: HTMLButtonElement | null) => {
+    if (!button) return
+    if (cancelFocused && document.activeElement === document.body) button.focus()
+    cancelFocused = false
+    return () => { cancelFocused = document.activeElement === button }
+  }
+  return { field, cancel }
+}
+
+type RenameDraft = { original: string; name: string; error?: string; keepCancel?: boolean; focus: ReturnType<typeof renameFocus> }
+
+function RenameCancel({ draft, setDraft }: { draft: RenameDraft; setDraft: (next: RenameDraft | null) => void }) {
+  // Undo in another editor can clear the warning while Cancel has focus.
+  // Keep the button until the user types again or dismisses the draft.
+  return (
+    <Button ref={draft.focus.cancel} size="xs" variant="outline"
+      onFocus={() => { if (!draft.keepCancel) setDraft({ ...draft, keepCancel: true }) }}
+      onClick={() => setDraft(null)}>Cancel</Button>
+  )
+}
+
 function ViewRow({
+  modelId,
   view,
   playback,
   onOpenPlayback,
@@ -815,6 +899,8 @@ function ViewRow({
   onOpen,
   onRequest,
   onRenameView,
+  draft,
+  setDraft,
 }: {
   view: ViewElement
   playback?: ViewPlayback | null
@@ -829,58 +915,77 @@ function ViewRow({
   blockedReason: string
   onOpen: () => void
   onRequest: (request: PanelRequest) => void
-  onRenameView?: (view: ViewElement, name: string) => string | null
+  onRenameView?: Props['onRenameView']
+  modelId: string
+  draft?: RenameDraft
+  setDraft: (draft: RenameDraft | null) => void
 }) {
   const Icon = view.props?.diagram ? Network : VIEW_ICONS[view.viewType] ?? Layers
-  const [renaming, setRenaming] = useState(false)
-  const [draftName, setDraftName] = useState(view.name)
-  const draggable = canEdit && (onSheet === null || MAY_BE_ON_SEVERAL_SHEETS[view.viewType]) && !renaming
+  const draggable = canEdit && (onSheet === null || MAY_BE_ON_SEVERAL_SHEETS[view.viewType]) && !draft
   const viewTypeLabel = VIEW_TYPE_LABEL[view.viewType]
   const levelSuffix = viewRowLevelSuffix(view.name, levelName, groupedByLevel)
   const boundElementSuffix = boundElementName?.trim() || null
   const metaParts = [boundElementSuffix, levelSuffix].filter((part): part is string => Boolean(part))
   const tooltipHeading = metaParts.length > 0 ? `${view.name} (${metaParts.join(' · ')})` : view.name
 
+  const skipBlur = useRef(false)
   const beginInlineRename = () => {
-    if (!canEdit) return
+    if (!canEdit || draft) return
     if (!onRenameView) {
-      onRequest({ kind: 'rename_view', view })
+      onRequest({ kind: 'rename_view', view, modelId })
       return
     }
-    setDraftName(view.name)
-    setRenaming(true)
+    skipBlur.current = false
+    setDraft({ original: view.name, name: view.name, focus: renameFocus() })
   }
 
+  const stale = draft && draft.original !== view.name
+  const problem = stale ? `This view is now “${view.name}”. Copy your draft before cancelling.` : !canEdit ? blockedReason : draft?.error
   const commitInlineRename = () => {
-    const trimmed = draftName.trim()
-    setRenaming(false)
-    if (!trimmed || trimmed === view.name || !onRenameView) return
-    onRenameView(view, trimmed)
+    if (!draft || stale || !canEdit || !onRenameView) return
+    const name = draft.name.trim()
+    if (!name || name === draft.original) return setDraft(null)
+    const error = onRenameView(view, name, modelId)
+    setDraft(error ? { ...draft, error } : null)
   }
 
   return (
     <Item size="xs" className={cn(ROW_CLASS, active && ACTIVE_ROW)} data-testid={`view-row-${view.id}`}>
-      {renaming ? (
-        <Input
-          value={draftName}
-          onChange={(e) => setDraftName(e.target.value)}
-          onBlur={commitInlineRename}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault()
-              commitInlineRename()
-            } else if (e.key === 'Escape') {
-              e.preventDefault()
-              setRenaming(false)
-              setDraftName(view.name)
-            }
-          }}
-          maxLength={120}
-          aria-label={`Rename view ${view.name}`}
-          className="h-7 min-w-0 flex-1 px-1.5 text-xs"
-          autoFocus
-          data-testid={`view-rename-input-${view.id}`}
-        />
+      {draft ? (
+        <div className="min-w-0 flex-1" data-inline-edit onKeyDown={(e) => {
+          e.stopPropagation()
+          if (e.nativeEvent.isComposing) return
+          if (e.key === 'Escape') {
+            e.preventDefault()
+            skipBlur.current = true
+            setDraft(null)
+          } else if (e.key === 'Enter' && e.target instanceof HTMLInputElement) {
+            e.preventDefault()
+            skipBlur.current = true
+            if (!e.repeat) commitInlineRename()
+          }
+        }}>
+          <Input
+            value={draft.name}
+            readOnly={!!stale || !canEdit}
+            onChange={(e) => {
+              skipBlur.current = false
+              setDraft({ original: draft.original, name: e.target.value, focus: draft.focus })
+            }}
+            onBlur={() => { if (!draft.error && !draft.keepCancel && !skipBlur.current) commitInlineRename() }}
+            maxLength={120}
+            aria-label={`Rename view ${view.name}`}
+            className="h-7 min-w-0 px-1.5 text-xs"
+            ref={draft.focus.field}
+            data-testid={`view-rename-input-${view.id}`}
+          />
+          {(problem || draft.keepCancel) && (
+            <div className="py-1 text-xs">
+              {problem && <p role="alert" className="break-words">{problem}</p>}
+              <RenameCancel draft={draft} setDraft={setDraft} />
+            </div>
+          )}
+        </div>
       ) : (
         <Tooltip>
           <TooltipTrigger asChild>
@@ -919,7 +1024,7 @@ function ViewRow({
           </TooltipContent>
         </Tooltip>
       )}
-      {!renaming && playback && onOpenPlayback && (
+      {!draft && playback && onOpenPlayback && (
         <Button type="button" size="sm" variant="outline" className="h-7 shrink-0 gap-1 px-1 text-xs"
           aria-label={`Open ${playback.label} playback for ${view.name}`}
           title={`Open ${view.name} in 3D, then press Play`}
@@ -946,20 +1051,20 @@ function ViewRow({
           {onSheet}
         </Badge>
       )}
-      <ItemActions className={ROW_ACTIONS}>
+      {!draft && <ItemActions className={ROW_ACTIONS}>
         <RowMenu
           label={`Actions for view ${view.name}`}
           canEdit={canEdit}
           blockedReason={blockedReason}
           items={[
-            { label: 'Rename…', onSelect: () => beginInlineRename() },
+            { label: 'Rename…', afterClose: true, onSelect: beginInlineRename },
             { label: 'Duplicate', onSelect: () => onRequest({ kind: 'duplicate_view', view }) },
             ...(view.viewType === 'detail' ? [{ label: 'Save as reusable detail…', onSelect: () => onRequest({ kind: 'save_detail', view }) }] : []),
             ...(view.viewType === 'detail' && (view.props as { detailSource?: unknown } | undefined)?.detailSource ? [{ label: 'Library revision…', onSelect: () => onRequest({ kind: 'detail_revision', view }) }] : []),
             { label: 'Delete…', destructive: true, onSelect: () => onRequest({ kind: 'delete_view', view }) },
           ]}
         />
-      </ItemActions>
+      </ItemActions>}
     </Item>
   )
 }
@@ -1086,19 +1191,30 @@ function SheetRowMenu({
   )
 }
 
-function RowMenu({ label, canEdit, blockedReason, items }: { label: string; canEdit: boolean; blockedReason: string; items: ReadonlyArray<{ label: string; destructive?: boolean; onSelect: () => void }> }) {
+function RowMenu({ label, canEdit, blockedReason, items }: { label: string; canEdit: boolean; blockedReason: string; items: ReadonlyArray<{ label: string; destructive?: boolean; afterClose?: boolean; onSelect: () => void }> }) {
+  // Wait for the menu to release focus before mounting the inline editor.
+  const pending = useRef<(() => void) | null>(null)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon-xs" aria-label={label}>
+        <Button variant="ghost" size="icon-xs" aria-label={label} data-view-actions>
           <MoreHorizontal />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent align="end" onCloseAutoFocus={(event) => {
+        if (!pending.current) return
+        event.preventDefault()
+        const action = pending.current
+        pending.current = null
+        action()
+      }}>
         {!canEdit && <DropdownMenuLabel className="max-w-56 text-xs font-normal text-muted-foreground">{blockedReason}</DropdownMenuLabel>}
         <DropdownMenuGroup>
           {items.map((item) => (
-            <DropdownMenuItem key={item.label} disabled={!canEdit} className={item.destructive ? 'text-danger-600' : undefined} onSelect={item.onSelect}>
+            <DropdownMenuItem key={item.label} disabled={!canEdit} className={item.destructive ? 'text-danger-600' : undefined} onSelect={() => {
+              if (item.afterClose) pending.current = item.onSelect
+              else item.onSelect()
+            }}>
               {item.label}
             </DropdownMenuItem>
           ))}

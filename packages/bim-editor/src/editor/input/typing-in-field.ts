@@ -2,5 +2,5 @@
 export function typingInField(target: EventTarget | null): boolean {
   if (typeof Element === 'undefined' || !(target instanceof Element)) return false
   return (target instanceof HTMLElement && target.isContentEditable) ||
-    target.closest('input, textarea, select, [role="textbox"], [role="searchbox"]') !== null
+    target.closest('[data-inline-edit], input, textarea, select, [role="textbox"], [role="searchbox"]') !== null
 }

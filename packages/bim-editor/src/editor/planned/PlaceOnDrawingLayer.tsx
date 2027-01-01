@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
+import { controlOwnsKey, escapeStopsPick } from '../escape-step'
 import { asElementId, drawPartSymbol, localBounds, modelToPaperPoint, partToWorld, resolveGeometry, snapsToWall, type SheetReference, type Command, type ModelState, type PartInstance, type PartTypeDefinition, type PartTypeElement, type Vec2, type ViewOnPaper, type WorkFrame } from '@permitzip/bim-kernel'
 import { WALL_FACE_SNAP_MM, wallCutHeight, ALIGN_SNAP_MM, POINT_SNAP_MM, drawingPlacementCommand, drawingPlacementTarget, newElementId, type DrawingPlacementSpec, type DrawingPlacementTarget } from '../placement'
 import { snapDragHint, useSnapGridMm } from '../snap-grid'
@@ -62,10 +63,13 @@ export function PlaceOnDrawingLayer({ backgrounds, model, view, spec, paperOf, s
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        e.stopPropagation()
+        if (!escapeStopsPick(e, 'stopPropagation')) return
         hint(`Stopped placing ${name}; nothing changed.`)
         onCancel()
       } else if ((e.key === 'r' || e.key === 'R') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        // R turns the preview from Place's height field. Search and Rename keep the letter.
+        const height = e.target instanceof HTMLInputElement && e.target.id === 'bm-place-height'
+        if (e.isComposing || (!height && controlOwnsKey(e))) return
         e.preventDefault()
         setRotationDeg((d) => (d + 90) % 360)
       }

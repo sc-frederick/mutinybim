@@ -16,7 +16,7 @@ import { RouteDefaultsControl } from './RouteDefaultsControl'
 import { proposedSystemName } from './system-name'
 import type { RouteDefaultsApi } from './use-route-defaults'
 import { SLOPE_CHOICES, systemKindOfChoice } from './route-slope'
-import { CLOSES_AT_ONCE } from './menu-close'
+import { CLOSES_AT_ONCE, handKeyboardToDrawing } from './menu-close'
 import { AddLevel } from './PartsPanel'
 import { RISE_STYLES, isRiseStyle, riseStyleLabel, riseStylesFor, type RiseStyle } from './route-rise'
 import {
@@ -130,7 +130,7 @@ export function RoutePanel({ choices, units = DEFAULT_UNIT_SYSTEM, onChange, sys
   const riseNow = riseWhyNot(choices.riseStyle)
   const newKind = choices.system.startsWith('new:') ? (kinds.find((k) => `new:${k.kind}` === choices.system)?.kind ?? null) : null
   return (
-    <div className="flex flex-col gap-3" data-testid="route-panel">
+    <div className="flex flex-col gap-3" data-route-settings data-testid="route-panel">
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm font-medium">Route {choices.kind}</span>
         <Button variant="ghost" size="icon-sm" aria-label="Stop routing" onClick={onStop}>
@@ -162,7 +162,7 @@ export function RoutePanel({ choices, units = DEFAULT_UNIT_SYSTEM, onChange, sys
           <SelectTrigger id="bm-route-system" size="sm" data-testid="route-system">
             <SelectValue />
           </SelectTrigger>
-          <SelectContent className={CLOSES_AT_ONCE}>
+          <SelectContent className={CLOSES_AT_ONCE} onCloseAutoFocus={handKeyboardToDrawing}>
             {mine.length > 0 && (
               <SelectGroup>
                 <SelectLabel>In this model</SelectLabel>
@@ -223,7 +223,7 @@ export function RoutePanel({ choices, units = DEFAULT_UNIT_SYSTEM, onChange, sys
                 <SelectTrigger id="bm-route-pipe-type" size="sm" data-testid="route-pipe-type">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent className={CLOSES_AT_ONCE}>
+                <SelectContent className={CLOSES_AT_ONCE} onCloseAutoFocus={handKeyboardToDrawing}>
                   <SelectGroup>
                     {typesHere.map((t) => (
                       <SelectItem key={t.name} value={t.name}>
@@ -245,7 +245,7 @@ export function RoutePanel({ choices, units = DEFAULT_UNIT_SYSTEM, onChange, sys
               <SelectTrigger id="bm-route-mat" size="sm" data-testid="route-material">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent className={CLOSES_AT_ONCE}>
+              <SelectContent className={CLOSES_AT_ONCE} onCloseAutoFocus={handKeyboardToDrawing}>
                 {pipeMaterialChoices().map((m) => (
                   <SelectGroup key={m.material}>
                     <SelectLabel>{m.label}</SelectLabel>
@@ -270,7 +270,7 @@ export function RoutePanel({ choices, units = DEFAULT_UNIT_SYSTEM, onChange, sys
             <SelectTrigger id="bm-route-level" size="sm">
               <SelectValue placeholder={levels.length === 0 ? 'No levels yet' : 'Choose'} />
             </SelectTrigger>
-            <SelectContent className={CLOSES_AT_ONCE}>
+            <SelectContent className={CLOSES_AT_ONCE} onCloseAutoFocus={handKeyboardToDrawing}>
               <SelectGroup>
                 {levels.map((l) => (
                   <SelectItem key={l.id} value={l.id}>
@@ -316,7 +316,7 @@ export function RoutePanel({ choices, units = DEFAULT_UNIT_SYSTEM, onChange, sys
               <SelectTrigger id="bm-route-slope" size="sm" data-testid="route-slope-value">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent className={CLOSES_AT_ONCE}>
+              <SelectContent className={CLOSES_AT_ONCE} onCloseAutoFocus={handKeyboardToDrawing}>
                 <SelectGroup>
                   <SelectItem value={SYSTEM_DEFAULT}>System rule ({systemSlopeText(choices, kindNow, systems, catalog ?? NO_CATALOG)})</SelectItem>
                   {SLOPE_CHOICES.map((s) => (
@@ -483,7 +483,7 @@ function FamilySelect({ id, label, value, families, onChange, testId }: { id: st
         <SelectTrigger id={id} size="sm" data-testid={testId}>
           <SelectValue />
         </SelectTrigger>
-        <SelectContent className={CLOSES_AT_ONCE}>
+        <SelectContent className={CLOSES_AT_ONCE} onCloseAutoFocus={handKeyboardToDrawing}>
           <SelectGroup>
             <SelectItem value={SYSTEM_DEFAULT}>The system&apos;s default</SelectItem>
             {families.map((f) => (
